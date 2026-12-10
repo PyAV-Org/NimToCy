@@ -1,0 +1,3 @@
+signedness.nim(11, 18) Error: `==` compares an enum value (Kind) with a signed integer (int), which Nim does not; C may store the enum as unsigned, so a negative value compares as huge: give the integer the enum's type
+signedness.nim(12, 13) Error: `<` compares a signed integer (int) with an unsigned one (unsigned int), which Nim does not: C would convert the signed one, so a negative value compares as huge; convert one side
+signedness.nim(13, 13) Error: `>=` compares a signed integer (Py_ssize_t) with an unsigned one (size_t), which Nim does not: C would convert the signed one, so a negative value compares as huge; convert one side

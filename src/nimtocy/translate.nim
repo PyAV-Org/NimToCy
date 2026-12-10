@@ -2367,6 +2367,87 @@ proc sliceCode(t: var Translator; n: PNode; size = ""): string =
 
 proc callExpr(t: var Translator; n: PNode): (string, int)
 
+proc intRange(ty: CyType): (bool, int, int) =
+  ## (signed, smallest size, largest size) in bytes of a C integer type
+  ## across platforms, or size 0 when unknown.
+  var ty = stripConst(ty)
+  while ty != nil and ty.kind == tkNamed and ty.base != nil and
+      ty.cName notin ["int8_t", "uint8_t", "int16_t", "uint16_t", "int32_t",
+        "uint32_t", "int64_t", "uint64_t"]:
+    ty = stripConst(ty.base)
+  if ty == nil or not ty.isInt: return (true, 0, 0)
+  case ty.cName
+  of "char", "signed char": (true, 1, 1)
+  of "unsigned char": (false, 1, 1)
+  of "short": (true, 2, 2)
+  of "unsigned short": (false, 2, 2)
+  of "int": (true, 4, 4)
+  of "unsigned int": (false, 4, 4)
+  of "long": (true, 4, 8)
+  of "unsigned long": (false, 4, 8)
+  of "long long": (true, 8, 8)
+  of "unsigned long long": (false, 8, 8)
+  of "Py_ssize_t", "ssize_t", "ptrdiff_t", "intptr_t": (true, 4, 8)
+  of "size_t", "uintptr_t": (false, 4, 8)
+  of "int8_t": (true, 1, 1)
+  of "uint8_t": (false, 1, 1)
+  of "int16_t": (true, 2, 2)
+  of "uint16_t": (false, 2, 2)
+  of "int32_t": (true, 4, 4)
+  of "uint32_t": (false, 4, 4)
+  of "int64_t", "intmax_t": (true, 8, 8)
+  of "uint64_t", "uintmax_t": (false, 8, 8)
+  else: (true, 0, 0)
+
+proc checkIntCompare(t: var Translator; n: PNode) =
+  ## Nim compares neither a signed with an unsigned integer nor an enum
+  ## with an integer; C does, converting the signed side to unsigned (a
+  ## `-Wsign-compare` warning, and a wrong answer for a negative value).
+  let a = t.typeOfExpr(n[1])
+  let b = t.typeOfExpr(n[2])
+  if a == nil or b == nil: return
+  let literal = n[1].kind in nkIntLit..nkUInt64Lit or
+    n[2].kind in nkIntLit..nkUInt64Lit
+  let ea = t.typeInfoOf(a)
+  let eb = t.typeInfoOf(b)
+  let aEnum = ea != nil and ea.kind == okEnum
+  let bEnum = eb != nil and eb.kind == okEnum
+  let op = identText(n[0])
+  proc enumMember(t: Translator; x: PNode): bool =
+    ## A member is a C `int`: only an enum variable or field may be stored
+    ## as unsigned (when the enum has no negative member).
+    var s: Sym = nil
+    if x.kind in {nkIdent, nkAccQuoted}: s = t.lookup(identText(x))
+    elif x.kind == nkDotExpr and x[0].kind in {nkIdent, nkAccQuoted}:
+      let iface = t.modules.getOrDefault(identText(x[0]))
+      if iface != nil: s = iface.globals.getOrDefault(norm(identText(x[1])))
+    s != nil and s.kind == syEnumField
+  if aEnum != bEnum and not literal:
+    let (e, other, eNode, oNode) =
+      if aEnum: (a, b, n[1], n[2]) else: (b, a, n[2], n[1])
+    let (signed, lo, _) = intRange(other)
+    if lo > 0 and signed and not t.enumMember(eNode) and
+        not t.enumMember(oNode):
+      t.fail(n, "`" & op & "` compares an enum value (" & e.cName &
+        ") with a signed integer (" & other.cName & "), which Nim does " &
+        "not; C may store the enum as unsigned, so a negative value " &
+        "compares as huge: give the integer the enum's type")
+    return
+  if literal: return
+  let (sa, loA, hiA) = intRange(a)
+  let (sb, loB, hiB) = intRange(b)
+  if loA == 0 or loB == 0 or sa == sb: return
+  # C first promotes a type smaller than int to int, which is signed; then
+  # the signed side becomes unsigned unless it is the larger type.
+  let (uHi, sLo) = if sa: (hiB, loA) else: (hiA, loB)
+  if uHi >= 4 and uHi >= sLo:
+    t.fail(n, "`" & op & "` compares a signed integer (" &
+      (if sa: a.cName else: b.cName) & ") with an unsigned one (" &
+      (if sa: b.cName else: a.cName) & "), which Nim does not: C would " &
+      "convert the signed one, so a negative value compares as huge; " &
+      "convert one side")
+
+
 proc unwrap(n: PNode): PNode =
   result = n
   while result.kind in {nkStmtList, nkStmtListExpr, nkPar} and result.len == 1:
@@ -3487,6 +3568,7 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
     if op in ["==", "!="]:
       if n[2].kind == nkNilLit: return t.nilCompare(n[1], op == "!=")
       if n[1].kind == nkNilLit: return t.nilCompare(n[2], op == "!=")
+    if op in ["==", "!=", "<", "<=", ">", ">="]: t.checkIntCompare(n)
     if op in ["and", "or", "xor"]:
       let bitwise = t.isBitwise(n)
       let (pyOp, prec) =
