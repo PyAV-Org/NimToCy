@@ -526,6 +526,13 @@ proc includedModules*(): seq[string] =
   ## which need not stand on their own.
   includedFiles
 
+var importSites: Table[string, seq[(int, string)]]
+
+proc moduleImports*(): Table[string, seq[(int, string)]] =
+  ## For each module seen so far, by file: the line of each of its import
+  ## statements that names a `.nim` module, and that module's file.
+  importSites
+
 var entryBoundUses = 0
   ## counts the uses of an interface that is `loading` or `entryBound`
 
@@ -957,6 +964,11 @@ proc findModule(t: Translator; path: seq[string]): string =
     let f = dir / rel
     if fileExists(f): return absolutePath(f)
 
+proc noteImport(t: Translator; n: PNode; file: string) =
+  let me = if t.filename.isAbsolute: t.filename else: t.dir / t.filename
+  let site = (lineOf(n), file)
+  if site notin importSites.mgetOrPut(me, @[]): importSites[me].add site
+
 proc loadIface(t: var Translator; file: string): Iface =
   if file notin t.loaded: t.loaded.add file
   if file in ifaceCache:
@@ -1032,7 +1044,9 @@ proc addImport(t: var Translator; n: PNode; path: seq[string]; alias: string) =
     t.pyImports.add "import " & mods.join(".") & asPart
     return
   let file = t.findModule(path)
-  if file.len > 0: t.useIface(t.loadIface(file), local)
+  if file.len > 0:
+    t.noteImport(n, file)
+    t.useIface(t.loadIface(file), local)
   else: t.cModules[local] = path[0]
   if path.len == 1:
     t.cimportsPxd.add "cimport " & path[0] & asPart
@@ -1111,6 +1125,7 @@ proc collectImport(t: var Translator; n: PNode) =
     else:
       let m = path.join(".")
       let file = t.findModule(path)
+      if file.len > 0: t.noteImport(n, file)
       let iface = if file.len > 0: t.loadIface(file) else: nil
       let pyLine = "from cython.cimports." & m & " import "
       var known, listed: seq[string]
@@ -5493,7 +5508,6 @@ proc translate*(module: PNode; filename = "input.nim"; dir = "";
                                  ("libc.stdint", "uintptr_t", "uintptr_t"),
                                  ("libc.stdint", "intmax_t", "intmax_t"),
                                  ("libc.stdint", "uintmax_t", "uintmax_t"),
-                                 ("libc.stddef", "ptrdiff_t", "ptrdiff_t"),
                                  ("libc.math", "INFINITY", "INFINITY"),
                                  ("libc.math", "NAN", "NAN")] &
       stdintLimits.mapIt(("libc.stdint", it, it)) &

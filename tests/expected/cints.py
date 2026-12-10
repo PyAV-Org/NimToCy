@@ -3,7 +3,6 @@
 
 import cython
 from cython.cimports.libc.stdint import int32_t, int64_t, uintptr_t
-from cython.cimports.libc.stddef import ptrdiff_t
 
 
 @cython.cfunc
@@ -11,10 +10,10 @@ from cython.cimports.libc.stddef import ptrdiff_t
 def distance(
     a: cython.pointer[cython.char],
     b: cython.pointer[cython.char],
-) -> ptrdiff_t:
+) -> cython.ptrdiff_t:
     first: uintptr_t = cython.cast(uintptr_t, a)
     last: uintptr_t = cython.cast(uintptr_t, b)
-    return cython.cast(ptrdiff_t, last - first)
+    return cython.cast(cython.ptrdiff_t, last - first)
 
 
 @cython.cfunc

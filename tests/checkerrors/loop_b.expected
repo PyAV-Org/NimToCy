@@ -1,0 +1,2 @@
+loop_b.nim(8, 11) Error: undeclared field: 'cots'
+loop_a.nim(10, 26) Error: type mismatch

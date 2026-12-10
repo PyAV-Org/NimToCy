@@ -9,6 +9,7 @@
 ## permissive operators; C types are Nim's own `cint`, `ptr T`, ...
 
 {.experimental: "dotOperators".}
+{.experimental: "callOperator".}
 
 import std/bitops
 export bitops   # bitand/bitor/bitxor/bitnot: Python's `& | ^ ~`
@@ -163,6 +164,25 @@ template `.`*(o: PyObject; field: untyped): PyObject = PyObject()
 template `.=`*(o: PyObject; field: untyped; value: typed) = discard
 template `.()`*(o: PyObject; field: untyped; args: varargs[untyped]): PyObject =
   PyObject()
+template `()`*(o: PyObject; args: varargs[untyped]): PyObject = PyObject()
+  ## a call of a Python object
+
+# --- Python classes ---------------------------------------------------------
+
+type PyClassOf*[T] = object
+  ## A class as a value: Python's `C(args)`, `C.attr`, `C[key]` and `C`
+  ## itself, where to Nim `C` is a type. For a `{.pyclass.}` and for what is
+  ## imported from Python, the checker reads `C` where a value is expected
+  ## as `CPyClass`, which it declares as a `PyClassOf[C]`.
+
+template `()`*[T](c: PyClassOf[T]; args: varargs[untyped]): T = default(T)
+# (What a class's attribute or method gives is taken for an instance, as an
+# enum's member or an alternate constructor is: still any Python object.)
+template `.`*[T](c: PyClassOf[T]; field: untyped): T = default(T)
+template `.()`*[T](c: PyClassOf[T]; field: untyped;
+                   args: varargs[untyped]): T = default(T)
+proc `[]`*[T](c: PyClassOf[T]; key: auto): T = discard
+converter classObject*[T](c: PyClassOf[T]): PyObject = discard
 
 proc `+`*(a: PyObject; b: auto): PyObject = discard
 proc `-`*(a: PyObject; b: auto): PyObject = discard

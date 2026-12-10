@@ -81,8 +81,15 @@ for file in sources("tests/errors"):
 
 echo "nim checker"
 let examples = root / "examples"
+proc checkOne(file: string; defines: seq[string]): (string, int) =
+  ## As the command line checks a file: with the modules it imports, and
+  ## which of them import each other, as the translator found them.
+  let res = checkFiles(@[file], importedModules(), @[examples], defines,
+    cache = false, imports = moduleImports())
+  (res.output, res.code)
+
 for (file, _) in generated:
-  let (output, code) = checkFile(file, @[examples], @["nimtocyTest"])
+  let (output, code) = checkOne(file, @["nimtocyTest"])
   check code == 0 and output.len == 0, "check " & file.relativePath(root)
   if code != 0 or output.len > 0: echo output.indent(8)
 block:
@@ -90,12 +97,19 @@ block:
   let bad = sources("tests/checkerrors")
   var files: seq[string]
   for (file, _) in generated: files.add file
-  let res = checkFiles(files & bad, @[], @[examples], @["nimtocyTest"],
-    cache = false)
+  for file in bad:
+    # (for the translator to see what they import; their mistakes are the
+    # checker's to find)
+    try:
+      discard translate(parseNim(readFile(file), file).tree,
+        file.extractFilename, dir = file.parentDir)
+    except TranslateError: discard
+  let res = checkFiles(files & bad, importedModules(), @[examples],
+    @["nimtocyTest"], cache = false, imports = moduleImports())
   check res.code != 0 and res.failed == bad, "check all the files in one run"
   if res.failed != bad: echo res.output.indent(8)
 for file in sources("tests/checkerrors"):
-  let (output, code) = checkFile(file, @[examples])
+  let (output, code) = checkOne(file, @[])
   let expectedPath = file.changeFileExt("expected")
   if update:
     var lines: seq[string]

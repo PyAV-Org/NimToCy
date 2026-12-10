@@ -113,9 +113,13 @@ proc libcType*(name: string): CyType =
   ## Integer typedefs from libc (`from libc/stdint import int64_t`).
   case name
   of "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t",
-      "uint32_t", "uint64_t", "intptr_t", "uintptr_t", "ptrdiff_t",
-      "ssize_t", "size_t", "intmax_t", "uintmax_t":
+      "uint32_t", "uint64_t", "intptr_t", "uintptr_t", "intmax_t",
+      "uintmax_t":
     CyType(kind: tkNamed, cName: name, pyName: name, isInt: true)
+  of "ptrdiff_t", "ssize_t", "size_t":
+    # Cython's own: a `ptrdiff_t` cimported from `libc.stddef` is another
+    # type to it than the one a .pxd names.
+    prim(name, "cython." & name, isInt = true)
   else: nil
 
 proc pythonType*(normalized: string): CyType =

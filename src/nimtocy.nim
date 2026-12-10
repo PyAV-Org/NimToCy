@@ -131,7 +131,7 @@ proc main(): int =
     var res: CheckResult
     try:
       res = checkFiles(checked, importedModules().filterIt(it notin checked),
-        paths, defines)
+        paths, defines, imports = moduleImports())
     except OSError as e:
       stderr.writeLine "nimtocy: " & e.msg
       return 1

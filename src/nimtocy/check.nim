@@ -5,7 +5,10 @@
 ## All the files of a run are checked by one `nim check`, of a module that
 ## imports each of them: a module many of them import is checked once.
 
-import std/[os, osproc, strutils, sequtils, hashes, sets, times]
+import std/[os, osproc, strutils, sequtils, hashes, sets, times, tables,
+  algorithm]
+import compiler/renderer
+import ./parse
 
 const cySource = staticRead("cy.nim")
 const cytypesSource = staticRead("cytypes.nim")
@@ -73,7 +76,9 @@ proc rewritePyImports*(source: string): (string, bool) =
         # `Name` or `Name as Other`
         let words = item.splitWhitespace
         if words.len notin [1, 3]: continue
-        lets.add "let " & words[^1] & " = pyImport(" & module & ")." & words[0]
+        # A class, to use as a type and (as `NamePyClass`) as a value.
+        lets.add "type " & words[^1] & " = PyObject; let " & words[^1] &
+          "PyClass = PyClassOf[PyObject]()"
       line = indent & lets.join("; ")
       changed = true
   # `raise ValueError("...")`: see `pyRaised` in cy.nim. (Not a bare
@@ -163,9 +168,372 @@ proc errorFile(line: string): string =
   if open > 0 and line[open + 1 ..< at].allCharsInSet(Digits + {',', ' '}):
     result = line[0 ..< open]
 
+# --- import cycles ------------------------------------------------------------
+#
+# Nim reads a module that imports the one importing it before that one is
+# done: it sees only what was declared above the `import`. The modules of a
+# cycle are therefore checked as one module, made of their imports, then
+# their types in one type section (so that they can name each other), then
+# the rest of each. The file of each of them only exports that module.
+
+type
+  Origin = tuple
+    file: string      ## "" for a line that is in no file
+    line: int
+    shift: int        ## columns added before the line's text
+
+  Imports* = Table[string, seq[(int, string)]]
+    ## for each module, by file: the line of each import statement that
+    ## names a `.nim` module, and that module's file
+
+proc cycles(files: seq[string]; imports: Imports): seq[seq[string]] =
+  ## The groups of two or more of `files` that import each other (strongly
+  ## connected components), each in the order of `files`.
+  var index, low: Table[string, int]
+  var stack: seq[string]
+  var onStack: HashSet[string]
+  var found: seq[seq[string]]
+  var count = 0
+  proc visit(v: string) =
+    index[v] = count
+    low[v] = count
+    inc count
+    stack.add v
+    onStack.incl v
+    for (_, w) in imports.getOrDefault(v):
+      if w notin files: continue
+      if w notin index:
+        visit(w)
+        low[v] = min(low[v], low[w])
+      elif w in onStack:
+        low[v] = min(low[v], index[w])
+    if low[v] == index[v]:
+      var group: seq[string]
+      while true:
+        let w = stack.pop
+        onStack.excl w
+        group.add w
+        if w == v: break
+      if group.len > 1: found.add group
+  for f in files:
+    if f notin index: visit(f)
+  for group in found:
+    result.add files.filterIt(it in group)
+
+proc mentions(n: PNode; names: openArray[string]): bool =
+  if n.kind == nkIdent: return n.ident.s in names
+  for i in 0 ..< n.safeLen:
+    if mentions(n[i], names): return true
+
+proc forwardDecl(n: PNode): string =
+  ## `proc f(x: T): R {.pragmas.}` for the proc `n`, or "" where Nim takes
+  ## no forward declaration (a generic proc) or `n` is one already.
+  if n.kind notin {nkProcDef, nkFuncDef, nkMethodDef} or
+      n[bodyPos].kind == nkEmpty or n[genericParamsPos].kind != nkEmpty or
+      mentions(n[paramsPos], ["auto", "typedesc", "untyped", "typed",
+        "static", "openArray", "varargs"]):
+    return ""
+  let decl = copyTree(n)
+  decl[bodyPos] = newNode(nkEmpty)
+  renderTree(decl, {renderNoComments}).replace("\n", " ")
+
+# --- classes as values ------------------------------------------------------
+#
+# To Python a class is a value too: `C(args)`, `C.MEMBER`, `(name, C)`. To
+# Nim `C` is a type. For a `{.pyclass.}` and for what a module imports from
+# Python, the checker's copy of a module names `CPyClass`, a `PyClassOf[C]`
+# (see cy.nim), wherever `C` stands for a value.
+
+const classSuffix = "PyClass"
+
+type
+  Module = object
+    file: string
+    lines: seq[string]            ## its text, as the checker reads it
+    tree: PNode
+    classes: seq[(string, int)]   ## its `{.pyclass.}` types, and their lines
+    pyNames: seq[string]          ## what it imports from Python modules
+    drop: HashSet[int]            ## lines that the checker does not read
+
+  Edit = tuple[line, col: int; text: string]
+
+proc declName(n: PNode): string =
+  var name = n
+  while name.kind in {nkPragmaExpr, nkPostfix, nkAccQuoted} and name.len > 0:
+    name = if name.kind == nkPostfix: name[1] else: name[0]
+  if name.kind == nkIdent: result = name.ident.s
+
+proc hasPragma(name: PNode; pragma: string): bool =
+  if name.kind != nkPragmaExpr: return false
+  for p in name[^1]:
+    let head = if p.kind in {nkExprColonExpr, nkCall} and p.len > 0: p[0]
+               else: p
+    if head.kind == nkIdent and cmpIgnoreStyle(head.ident.s, pragma) == 0:
+      return true
+
+proc prepare(file, source: string): Module =
+  result = Module(file: file, lines: source.splitLines,
+    tree: parseNim(source, file).tree)
+  for line in result.lines:
+    if "= PyClassOf[PyObject]()" in line:
+      for piece in line.strip.split("; "):
+        let words = piece.splitWhitespace
+        if words.len > 1 and words[0] == "type": result.pyNames.add words[1]
+  for section in result.tree:
+    if section.kind != nkTypeSection: continue
+    for def in section:
+      if def.kind != nkTypeDef or not hasPragma(def[0], "pyclass"): continue
+      result.classes.add (declName(def[0]), lineOf(def))
+      # A Python class's attributes (`NAME = value`, as an enum's members)
+      # are no fields to Nim: they are attributes of `CPyClass`.
+      var body = def[^1]
+      while body.kind in {nkRefTy, nkPtrTy} and body.len > 0: body = body[0]
+      if body.kind != nkObjectTy or body[^1].kind != nkRecList: continue
+      for field in body[^1]:
+        if field.kind in {nkRecCase, nkRecWhen, nkCommentStmt, nkNilLit} or
+            (field.kind == nkIdentDefs and field[^2].kind != nkEmpty):
+          continue
+        var l = lineOf(field)
+        let indent = result.lines[l - 1].len -
+          result.lines[l - 1].strip(trailing = false).len
+        result.drop.incl l
+        # (with what continues it: a value on more lines, its comment)
+        while l < result.lines.len:
+          let next = result.lines[l]
+          if next.strip.len == 0 or
+              next.len - next.strip(trailing = false).len <= indent: break
+          inc l
+          result.drop.incl l
+
+proc valueEdits(m: Module; classes: HashSet[string]): seq[Edit] =
+  ## Where `m` names one of `classes` as a value.
+  var edits: seq[Edit]
+  proc walk(n: PNode; inType: bool) =
+    case n.kind
+    of nkIdent:
+      if not inType and n.ident.s in classes:
+        let (l, c) = (lineOf(n), colOf(n) - 1)
+        if l in 1 .. m.lines.len and
+            m.lines[l - 1].continuesWith(n.ident.s, c):
+          edits.add (l, c + n.ident.s.len, classSuffix)
+    of nkAccQuoted, nkTemplateDef, nkMacroDef, nkPragma, nkImportStmt,
+        nkFromStmt, nkExportStmt, nkIncludeStmt, nkImportExceptStmt:
+      discard
+    of nkTypeSection:
+      for def in n:
+        if def.kind == nkTypeDef:
+          for i in 1 ..< def.len: walk(def[i], true)
+    of nkIdentDefs, nkConstDef:
+      walk(n[^2], true)
+      walk(n[^1], false)
+    of nkVarTuple:
+      walk(n[^1], false)
+    of nkProcDef, nkFuncDef, nkMethodDef, nkIteratorDef, nkConverterDef,
+        nkLambda, nkDo:
+      walk(n[genericParamsPos], true)
+      let params = n[paramsPos]
+      if params.kind == nkFormalParams:
+        walk(params[0], true)
+        for i in 1 ..< params.len: walk(params[i], false)
+      walk(n[bodyPos], false)
+    of nkPragmaExpr:
+      walk(n[0], inType)
+    of nkPragmaBlock:
+      walk(n[^1], false)
+    of nkBracketExpr:
+      let isCast = n[0].kind == nkIdent and n[0].ident.s in ["cast", "typedesc"]
+      for i in 0 ..< n.len: walk(n[i], inType or (isCast and i > 0))
+    of nkInfix:
+      let op = if n[0].kind == nkIdent: n[0].ident.s else: ""
+      if n.len == 3:
+        walk(n[1], inType)
+        walk(n[2], inType or op in ["of", "is", "isnot", "as"])
+    of nkExceptBranch:
+      for i in 0 ..< n.len - 1:
+        if n[i].kind == nkInfix and n[i].len == 3: walk(n[i][1], true)
+        else: walk(n[i], true)
+      walk(n[^1], false)
+    of nkDotExpr:
+      walk(n[0], inType)
+    of nkExprEqExpr, nkExprColonExpr:
+      walk(n[^1], inType)
+    of nkObjConstr:
+      walk(n[0], true)
+      for i in 1 ..< n.len: walk(n[i], false)
+    of nkCall, nkCommand:
+      let head = if n[0].kind == nkIdent: nimIdentNormalize(n[0].ident.s)
+                 else: ""
+      case head
+      of "isinstance", "issubclass":
+        # (their classes are not read: see cy.nim)
+        if n.len > 1: walk(n[1], false)
+      of "newException", "sizeof", "default", "typeof":
+        if n.len > 1: walk(n[1], true)
+        for i in 2 ..< n.len: walk(n[i], false)
+      else:
+        for c in n: walk(c, inType)
+    of nkPtrTy, nkRefTy, nkVarTy, nkTupleTy, nkTupleClassTy, nkObjectTy,
+        nkProcTy, nkEnumTy, nkDistinctTy, nkOfInherit, nkGenericParams,
+        nkTypeClassTy, nkStaticTy, nkIteratorTy:
+      for c in n: walk(c, true)
+    of nkForStmt:
+      walk(n[^2], false)
+      walk(n[^1], false)
+    else:
+      for i in 0 ..< n.safeLen: walk(n[i], inType)
+  walk(m.tree, false)
+  edits
+
+proc apply(lines: var seq[string]; edits: seq[Edit]) =
+  ## (from the last to the first: an insertion moves what follows it)
+  var sorted = edits.deduplicate
+  sorted.sort(proc (a, b: Edit): int = cmp((b.line, b.col), (a.line, a.col)))
+  for (l, c, text) in sorted:
+    lines[l - 1].insert(text, min(c, lines[l - 1].len))
+
+proc classesAsValues(mods: var seq[Module]; imports: Imports) =
+  ## Rewrites each module for the classes it uses as values: its own, those
+  ## it imports from the others (with their `CPyClass`), and Python's.
+  var byFile: Table[string, int]
+  for i, m in mods: byFile[m.file] = i
+  var allEdits: seq[seq[Edit]]
+  for m in mods:
+    var classes = toHashSet(m.pyNames)
+    for (name, _) in m.classes: classes.incl name
+    var edits: seq[Edit]
+    var targets: Table[int, int]   # an import statement's line -> its module
+    for (line, target) in imports.getOrDefault(m.file):
+      if target in byFile: targets[line] = byFile[target]
+    for n in m.tree:
+      if lineOf(n) notin targets: continue
+      let theirs = mods[targets[lineOf(n)]].classes.mapIt(it[0])
+      if n.kind == nkImportStmt:
+        for name in theirs: classes.incl name
+      elif n.kind == nkFromStmt:
+        # `from m import C` takes `CPyClass` too
+        for i in 1 ..< n.len:
+          if n[i].kind == nkIdent and n[i].ident.s in theirs:
+            classes.incl n[i].ident.s
+            let (l, c) = (lineOf(n[i]), colOf(n[i]) - 1)
+            if m.lines[l - 1].continuesWith(n[i].ident.s, c):
+              edits.add (l, c + n[i].ident.s.len,
+                ", " & n[i].ident.s & classSuffix)
+    allEdits.add edits & valueEdits(m, classes)
+  for i in 0 ..< mods.len: apply(mods[i].lines, allEdits[i])
+
+proc layOut(members: seq[Module]; imports: Imports;
+            origins: var seq[Origin]): string =
+  ## The module the checker reads for `members`: one file, or the files of
+  ## an import cycle. In this order: their imports, their types in one type
+  ## section (so that they can name each other in any order), the values of
+  ## their classes, a forward declaration of each proc (those of two
+  ## members may call each other), then the rest of each. `origins` gets
+  ## where each of its lines is from.
+  var head, types, values, forward, rest: seq[(string, Origin)]
+  var pyImports: HashSet[string]
+  var declared: HashSet[string]   # the types and procs of the members
+  let files = members.mapIt(it.file)
+  for m in members:
+    for n in m.tree:
+      if "= PyClassOf[PyObject]()" in m.lines[lineOf(n) - 1]:
+        continue   # (an import from Python, rewritten)
+      if n.kind == nkTypeSection:
+        for def in n:
+          if def.kind == nkTypeDef: declared.incl declName(def[0])
+      elif n.kind in {nkProcDef, nkFuncDef, nkMethodDef, nkIteratorDef}:
+        declared.incl declName(n[0])
+  for index in 0 ..< members.len:
+    let m = members[index]
+    let file = m.file
+    let lines = m.lines
+    var inside: HashSet[int]
+    for (line, target) in imports.getOrDefault(file):
+      if target in files and target != file: inside.incl line
+    var starts: seq[int]
+    for n in m.tree:
+      # (A section's position is its first entry's: `type`, `const` and
+      # the like are on a line of their own above it.)
+      var start = lineOf(n)
+      while start > 1 and (lines[start - 1].strip.len == 0 or
+          lines[start - 1][0] in {' ', '#'}):
+        dec start
+      starts.add start
+    var pyLines: HashSet[int]
+    proc put(part: var seq[(string, Origin)]; first, last: int) =
+      for l in first .. last:
+        if l notin m.drop: part.add (lines[l - 1], (file, l, 0))
+    if starts.len > 0: put(rest, 1, starts[0] - 1)
+    else: put(rest, 1, lines.len)
+    for (name, line) in m.classes:
+      values.add ("let " & name & classSuffix & "* = PyClassOf[" & name &
+        "]()", (file, line, 0))
+    for i, n in m.tree:
+      let first = starts[i]
+      let last = if i + 1 < starts.len: starts[i + 1] - 1 else: lines.len
+      let line = lines[first - 1]
+      if "= pyImport(" in line or "= PyClassOf[PyObject]()" in line:
+        # (`import py/sys`, rewritten, which may be several statements on
+        # its line: once for the whole module)
+        if first in pyLines: continue
+        pyLines.incl first
+        let indent = line[0 ..< line.len - line.strip(trailing = false).len]
+        var kept: seq[string]
+        for piece in line.strip.split("; "):
+          # (`from py/pkg/member import Class` of a class that a member
+          # declares: the class itself is here)
+          let words = piece.splitWhitespace
+          if words.len > 1:
+            var name = words[1].strip(chars = {'`'})
+            if words[0] == "let" and name.endsWith(classSuffix) and
+                "PyClassOf[" in piece:
+              name.setLen(name.len - classSuffix.len)
+            if name in declared: continue
+          if piece notin pyImports:
+            pyImports.incl piece
+            kept.add piece
+        if kept.len > 0:
+          head.add (indent & kept.join("; "), (file, first, 0))
+        continue
+      if last < first: continue   # (two statements on one line)
+      case n.kind
+      of nkImportStmt, nkFromStmt, nkImportExceptStmt, nkIncludeStmt:
+        # A member's import of another is the module itself.
+        if first notin inside: put(head, first, last)
+      of nkExportStmt:
+        # (What a member declares is the module's own, not to re-export.)
+        var own = false
+        for name in n:
+          if declName(name) in declared: own = true
+        if not own or members.len == 1: put(head, first, last)
+      of nkTypeSection:
+        if line.strip == "type":
+          put(types, first + 1, last)
+        elif line.startsWith("type "):
+          # `type T = object` and its indented fields, two columns in
+          types.add ("  " & line[5 .. ^1], (file, first, -3))
+          for l in first + 1 .. last:
+            if lines[l - 1].strip.len > 0 and l notin m.drop:
+              types.add ("  " & lines[l - 1], (file, l, 2))
+        else:
+          put(rest, first, last)
+      else:
+        let decl = forwardDecl(n)
+        if decl.len > 0: forward.add (decl, (file, lineOf(n), 0))
+        put(rest, first, last)
+  var text = @[reorder]
+  origins = @[("", 0, 0)]
+  for part in [head, @[("type", ("", 0, 0))], types, values, forward, rest]:
+    if types.len == 0 and part.len == 1 and part[0][0] == "type": continue
+    for (line, origin) in part:
+      text.add line
+      origins.add origin
+  text.join("\n") & "\n"
+
 proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
                  extraPaths: seq[string] = @[];
-                 defines: seq[string] = @[]; cache = true): CheckResult =
+                 defines: seq[string] = @[]; cache = true;
+                 imports: Imports = initTable[string, seq[(int, string)]]()
+                 ): CheckResult =
   ## Runs one `nim check` over `files`. `modules` are the other `.nim` files
   ## they import, directly or not: the checker reads a copy of each file, in
   ## which `import py/...` is rewritten (see `rewritePyImports`), and an
@@ -174,6 +542,9 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
   ## With `cache`, a check that passed is not run again while the files,
   ## the options and the Nim compiler stay the same (`NIMTOCY_NO_CACHE=1`
   ## runs it anyway). That takes `modules` to be complete.
+  ##
+  ## `imports` says which of the files import which: those of an import
+  ## cycle are checked as one module (see `mergeCycle`).
   let support = supportDir()
   let nim = nimExe()
   let inputs = files.mapIt(absolutePath(it)).deduplicate
@@ -198,13 +569,34 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
   # A tree of its own for each run: nothing stale can satisfy an import.
   let root = support / ("run" & $getCurrentProcessId())
   removeDir(root)
-  defer: removeDir(root)
+  defer:
+    # (`NIMTOCY_KEEP_CHECK=1` leaves what Nim read, to look at.)
+    if getEnv("NIMTOCY_KEEP_CHECK").len == 0: removeDir(root)
+    else: stderr.writeLine "nimtocy: the checker's files are in " & root
+  # The copy Nim reads of each file, and where each of its lines is from.
+  var origins: Table[string, seq[Origin]]
+  var merged: Table[string, string]   # the module of a file's cycle
+  var mods: seq[Module]
+  for i, f in all: mods.add prepare(f, sources[i])
+  classesAsValues(mods, imports)
+  for c, members in cycles(all, imports):
+    let path = root / ("nimtocy_cycle" & $c & ".nim")
+    var where: seq[Origin]
+    createDir(root)
+    writeFile(path, layOut(members.mapIt(mods[all.find(it)]), imports, where))
+    origins[path] = where
+    for f in members: merged[f] = path
   for i, f in all:
-    createDir(mirrored(root, f).parentDir)
-    # As the translator does, take declarations in any order. (Not for
-    # every module of the run: Nim's own library does not stand it.) The
-    # line this adds is taken off the positions in the messages, below.
-    writeFile(mirrored(root, f), reorder & "\n" & sources[i])
+    let copy = mirrored(root, f)
+    createDir(copy.parentDir)
+    if f in merged:
+      writeFile(copy, "import " & merged[f].changeFileExt("").escape &
+        "\nexport " & merged[f].splitFile.name & "\n")
+      origins[copy] = @[(f, 1, 0), (f, 1, 0), (f, 1, 0)]
+      continue
+    var where: seq[Origin]
+    writeFile(copy, layOut(@[mods[i]], imports, where))
+    origins[copy] = where
   var umbrella = ""
   for i, f in inputs:
     umbrella.add "import " & mirrored(root, f).changeFileExt("").escape &
@@ -239,22 +631,34 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
     args.map(quoteShell).join(" "))
   # Back to the files' own paths. (The temp dir may be reached through a
   # symlink; macOS: /var -> /private/var.)
-  for f in all:
-    let copy = mirrored(root, f)
+  for copy, where in origins:
     for path in [expandFilename(copy), copy]:
+      # `path(line, col)` becomes the position in the file the line is from
       var at = output.find(path & "(")
       while at >= 0:
         let open = at + path.len
         var stop = open + 1
         while stop < output.len and output[stop] in Digits: inc stop
-        var fixed = f & "("
-        if stop > open + 1 and stop < output.len and output[stop] == ',':
-          fixed.add $(parseInt(output[open + 1 ..< stop]) - 1)
+        var fixed = path & "("
+        if stop > open + 1 and stop + 1 < output.len and output[stop] == ',':
+          let line = parseInt(output[open + 1 ..< stop])
+          var colEnd = stop + 2
+          while colEnd < output.len and output[colEnd] in Digits: inc colEnd
+          let origin = if line in 1 .. where.len: where[line - 1]
+                       else: where[^1]
+          if origin.file.len > 0 and colEnd > stop + 2:
+            let col = parseInt(output[stop + 2 ..< colEnd]) - origin.shift
+            fixed = origin.file & "(" & $origin.line & ", " & $max(col, 1)
+            stop = colEnd
+          else:
+            stop = open + 1
         else:
           stop = open + 1
         output = output[0 ..< at] & fixed & output[stop .. ^1]
         at = output.find(path & "(", at + fixed.len)
-      output = output.replace(path, f)
+  for f in all:
+    let copy = mirrored(root, f)
+    output = output.replace(expandFilename(copy), f).replace(copy, f)
   var failed: HashSet[string]
   var lines: seq[string]
   for line in output.strip.splitLines:
