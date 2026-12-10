@@ -87,3 +87,6 @@ assert f.rackSum(f.rackOf(slots)) == 2 * (6 + 14)
 assert f.charIndexes("abc", (9, 9)) == 3 + 1
 assert f.dictPairs({"ab": 2, "c": 3}) == 4 + 3
 assert f.arraySum(1) == (0 + 2 + 6) + (1 + 2 + 3)
+assert f.invertedPairs({"a": 1}) == {1: "a"} and f.afterFirst((7, 8, 9)) == [8, 9]
+assert f.rackProducts(f.rackOf(slots)) == [0, 6, 14] and f.slotNs(slots) == [5, 6, 7]
+assert f.dictKeys({"a": 1}) == ["a"]

@@ -678,3 +678,11 @@ proc arraySum(k: cint): int {.def.} =
     result += i * x
   for x in arr:
     result += x
+
+# The Nim checker has no comprehensions.
+when not defined(nimcheck):
+  proc invertedPairs(d: PyDict): PyDict {.def.} = {for k, v in d: {v: k}}
+  proc afterFirst(t: PyTuple): PyList {.def.} = [for i, x in t: (if i > 0: x)]
+  proc rackProducts(rack: Rack): PyList {.def.} = [for i, s in rack: i * s.n]
+  proc slotNs(slots: PyListOf[Slot]): PyList {.def.} = [for s in slots: s.n]
+  proc dictKeys(d: PyDict): PyList {.def.} = [for k in d.keys: k]

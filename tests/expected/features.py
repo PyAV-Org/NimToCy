@@ -883,3 +883,27 @@ def arraySum(k: cython.int) -> cython.Py_ssize_t:
         x = arr[_i0]
         result += x
     return result
+
+
+def invertedPairs(d: dict):
+    return {v: k for k, v in d.items()}
+
+
+def afterFirst(t: tuple):
+    i: cython.Py_ssize_t
+    return [x for i, x in enumerate(t) if i > 0]
+
+
+def rackProducts(rack: Rack):
+    i: cython.Py_ssize_t
+    s: Slot
+    return [i * s.n for i, s in rack.pairs()]
+
+
+def slotNs(slots: list[Slot]):
+    s: Slot
+    return [s.n for s in slots]
+
+
+def dictKeys(d: dict):
+    return [k for k in d.keys()]

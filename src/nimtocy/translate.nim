@@ -2334,6 +2334,9 @@ proc forTargets(t: var Translator; n: PNode): string =
       parts.add t.ex(v)
   parts.join(", ")
 
+proc comprehensionSource(t: var Translator; n: PNode): string
+proc comprehensionVarTypes(t: var Translator; n: PNode): seq[CyType]
+
 proc comprehension(t: var Translator; forNode: PNode; open, close: string;
                    isDict = false): string =
   ## `[for x in xs: (if c: f(x))]` -> `[f(x) for x in xs if c]`.
@@ -2343,13 +2346,22 @@ proc comprehension(t: var Translator; forNode: PNode; open, close: string;
   # its loop variables are its own, whatever ended block used the names
   let savedClosed = t.fn.closed
   defer: t.fn.closed = savedClosed
+  # A variable typed as a loop's is declared in the function, which Cython
+  # applies to the comprehension's (so that an item's C fields are reachable).
+  t.pushScope()
+  defer: t.popScope()
   while true:
     for v in node.sons[0..^3]:
       for name in (if v.kind == nkVarTuple: v.sons[0..^2] else: @[v]):
         if name.kind in {nkIdent, nkAccQuoted}:
           t.fn.closed.excl norm(identText(name))
     t.noteIter(node[^2])
-    clauses.add "for " & t.forTargets(node) & " in " & t.exPrec(node[^2], 1)
+    if t.fn.active:
+      let types = t.comprehensionVarTypes(node)
+      for i, v in node.sons[0..^3]:
+        if types[i] != nil:
+          t.declareLocal(identText(v), types[i]).immutable = "a loop variable"
+    clauses.add "for " & t.forTargets(node) & " in " & t.comprehensionSource(node)
     body = unwrap(node[^1])
     while body.kind in {nkIfStmt, nkIfExpr} and body.len == 1 and
         body[0].kind in {nkElifBranch, nkElifExpr}:
@@ -3798,6 +3810,79 @@ proc loopItemType(t: var Translator; ty: CyType; scalars = false): CyType =
     if ti != nil and ti.kind == okClass: ty = ti.typ
   if isClass(ty) or scalars and isIntLike(ty): ty else: nil
 
+proc iterMode(t: var Translator; iter: PNode): (string, PNode) =
+  ## A loop's iterator, `xs.pairs` or `keys(d)`, as ("pairs", xs) or
+  ## ("keys", d); ("", iter) for anything else.
+  if iter.kind in {nkCall, nkCommand, nkDotExpr}:
+    let (fn, arg) =
+      if iter.kind == nkDotExpr: (identText(iter[1]), iter[0])
+      elif iter.len == 2: (identText(iter[0]), iter[1])
+      else: ("", nil)
+    if norm(fn) in ["items", "pairs", "keys", "values", "mitems", "mpairs"] and
+        not (iter.kind == nkDotExpr and t.isFieldOf(arg, fn)):
+      return (norm(fn), arg)
+  ("", iter)
+
+proc comprehensionVarTypes(t: var Translator; n: PNode): seq[CyType] =
+  ## The types of a comprehension's variables, as a loop's are typed (nil
+  ## for untyped ones, and for `(a, b)` targets).
+  let vars = n.sons[0..^3]
+  result = newSeq[CyType](vars.len)
+  if vars.anyIt(it.kind == nkVarTuple): return
+  let (mode, src) = t.iterMode(n[^2])
+  let srcType = t.typeOfExpr(src)
+  let ti = if isClass(srcType): t.typeInfoOf(srcType) else: nil
+  if vars.len == 1 and mode in ["", "items"]:
+    var ty: CyType = nil
+    if srcType != nil and srcType.kind == tkPy:
+      ty = srcType.elem
+    elif src.kind in nkCallKinds:
+      let s = t.calleeSym(src)
+      if s != nil and s.isIter: ty = s.typ
+    elif ti != nil:
+      let m = t.memberOf(ti, "items")
+      if m != nil and m.isIter: ty = m.typ
+    result[0] = t.loopItemType(ty)
+  elif vars.len == 2 and mode in ["", "pairs"]:
+    let own = if ti != nil: t.memberOf(ti, "pairs") else: nil
+    if own != nil and own.isIter:
+      let yields = if own.typ != nil: own.typ.elems else: @[]
+      if yields.len == 2:
+        for i in 0 .. 1: result[i] = t.loopItemType(yields[i], scalars = true)
+    elif not isPyKind(srcType, "dict") and
+        (mode == "pairs" or isPySequence(srcType)):
+      result[0] = intType
+      result[1] = t.loopItemType(
+        if srcType != nil and srcType.kind == tkPy: srcType.elem else: nil)
+
+proc comprehensionSource(t: var Translator; n: PNode): string =
+  ## What a comprehension's `for` iterates, as a loop's: `pairs` (written or
+  ## implied by two variables), `keys` and `values`.
+  let vars = n.sons[0..^3]
+  let iter = n[^2]
+  let (mode, src) = t.iterMode(iter)
+  if mode in ["mitems", "mpairs"]:
+    t.fail(iter, mode & " (mutable iteration) is unsupported")
+  let code = t.exPrec(src, 1)
+  let srcType = t.typeOfExpr(src)
+  case mode
+  of "keys": return code & ".keys()"
+  of "values": return code & ".values()"
+  else: discard
+  if vars.len == 2 and vars.allIt(it.kind != nkVarTuple) or mode == "pairs":
+    let ti = if isClass(srcType): t.typeInfoOf(srcType) else: nil
+    let own = if ti != nil: t.memberOf(ti, "pairs") else: nil
+    let arr = stripConst(srcType)
+    if own != nil and own.isIter: code & ".pairs()"
+    elif isPyKind(srcType, "dict"): code & ".items()"
+    elif arr != nil and arr.kind == tkArray:
+      t.fail(iter, "a comprehension over a C array is unsupported; use a loop")
+      code
+    elif mode == "pairs" or isPySequence(srcType): "enumerate(" & code & ")"
+    else: code
+  else:
+    code
+
 proc arrayLoop(t: var Translator; n: PNode; ind: int; arrCode: string;
                arr: CyType; counter: string; item: PNode) =
   ## A loop over a C array's items, counted: Cython cannot iterate an array
@@ -3851,17 +3936,7 @@ proc forStmt(t: var Translator; n: PNode; ind: int) =
     header = "for " & v & " in range(" & rangeArgs.join(", ") & "):"
   else:
     t.noteIter(iter)
-    var src = iter
-    var mode = ""
-    if iter.kind in {nkCall, nkCommand, nkDotExpr}:
-      let (fn, arg) =
-        if iter.kind == nkDotExpr: (identText(iter[1]), iter[0])
-        elif iter.len == 2: (identText(iter[0]), iter[1])
-        else: ("", nil)
-      if norm(fn) in ["items", "pairs", "keys", "values", "mitems", "mpairs"] and
-          not (iter.kind == nkDotExpr and t.isFieldOf(arg, fn)):
-        mode = norm(fn)
-        src = arg
+    let (mode, src) = t.iterMode(iter)
     let seqCode = t.ex(src)
     let srcType = t.typeOfExpr(src)
     let isDict = isPyKind(srcType, "dict")
