@@ -171,6 +171,10 @@ type
     ctProcs: OrderedTable[string, PNode]
       ## `{.compileTime.}` procs: evaluated by Nim, never emitted
     ctCache: Table[string, string]   ## call source -> Python literal
+    defines*: seq[string]   ## `-d:name[=value]`, for `when defined(name)`
+    whenDecls: seq[PNode]
+      ## module-level consts and `{.compileTime.}` procs seen so far, which
+      ## a `when` condition may use
     walrusSym: Sym                   ## `(var x = v; expr)`: x, until its
     walrusValue: string              ## first use in expr, which is `(x := v)`
       ## `let f_t = cython.typedef("int (*f_t)(void *)")`: function pointers
@@ -857,7 +861,7 @@ proc loadIface(t: Translator; file: string): Iface =
   ifaceCache[file] = result   # before collecting: import cycles see it empty
   let parsed = parseNim(readFile(file), file)
   var sub = Translator(filename: file, dir: parentDir(file),
-    searchPaths: t.searchPaths)
+    searchPaths: t.searchPaths, defines: t.defines)
   sub.pushScope()
   sub.collect(parsed.tree)
   for k, ti in sub.types:
@@ -1606,7 +1610,165 @@ proc cythonCall(n: PNode; name: string): bool =
     n[0][0].kind == nkIdent and identText(n[0][0]) == "cython" and
     identText(n[0][1]) == name
 
+proc runNim(t: var Translator; n: PNode; script, what: string): string =
+  ## Runs `script` with `nim e` (NimScript) and returns what it printed, or
+  ## "" after reporting a failure to evaluate `what`.
+  var nim = getEnv("NIMTOCY_NIM")
+  if nim.len == 0: nim = findExe("nim")
+  if nim.len == 0:
+    t.fail(n, what & " needs `nim` on PATH (or set NIMTOCY_NIM)")
+    return
+  let dir = getTempDir() / "nimtocy-ct"
+  createDir(dir)
+  let file = dir / ("ct" & $getCurrentProcessId() & ".nims")
+  writeFile(file, script)
+  var cmd = quoteShell(nim) & " e --hints:off --colors:off"
+  for d in t.defines: cmd.add " " & quoteShell("-d:" & d)
+  let (output, code) = execCmdEx(cmd & " " & quoteShell(file))
+  removeFile(file)
+  result = output.strip(leading = false, chars = {'\n', '\r'})
+  if code != 0 or result.len == 0:
+    # Nim's messages, without its positions, which are in the script
+    var msgs: seq[string]
+    for line in output.splitLines:
+      let at = line.find(") Error: ")
+      if at >= 0: msgs.add line[at + 9 .. ^1]
+    t.fail(n, "compile-time evaluation of " & what & " failed: " &
+      (if msgs.len > 0: msgs.join("; ") else: output.strip))
+    result = ""
+
+proc isCompileTimeProc(n: PNode): bool =
+  n.kind in {nkProcDef, nkFuncDef} and
+    ("compiletime" in pragmaTable(n[4]) or
+     "compiletime" in nameDef(n[0]).pragmas)
+
+proc identsIn(n: PNode; acc: var HashSet[string]) =
+  case n.kind
+  of nkIdent, nkAccQuoted: acc.incl norm(identText(n))
+  of nkCharLit..nkTripleStrLit, nkEmpty, nkNilLit: discard
+  else:
+    for i in 0 ..< n.safeLen: identsIn(n[i], acc)
+
+proc ctScript(t: Translator; uses: PNode): string =
+  ## NimScript declaring the `{.compileTime.}` procs, and the module's
+  ## consts that `uses` refers to (directly or through other consts).
+  var needed: HashSet[string]
+  identsIn(uses, needed)
+  var consts: seq[PNode]
+  var changed = true
+  while changed:
+    changed = false
+    for d in t.whenDecls:
+      if d.kind == nkConstDef and d notin consts and
+          d.sons[0..^3].anyIt(norm(identText(it)) in needed):
+        consts.add d
+        identsIn(d[^1], needed)
+        changed = true
+  for d in t.whenDecls:
+    if d.kind == nkConstDef:
+      if d in consts:
+        result.add "const " & renderTree(d, {renderNoComments}) & "\n"
+    else:
+      result.add renderTree(d, {renderNoComments}).replace(
+        "{.compileTime.}", "") & "\n\n"
+
+proc whenCond(t: var Translator; n: PNode): bool =
+  ## Evaluates a `when` condition, as Nim would when compiling.
+  case n.kind
+  of nkIdent:
+    case norm(identText(n))
+    of "true": return true
+    of "false": return false
+    of "ismainmodule": return false   # an extension module is imported
+    else: discard
+  of nkPar:
+    if n.len == 1: return t.whenCond(n[0])
+  of nkPrefix:
+    if identText(n[0]) == "not": return not t.whenCond(n[1])
+  of nkInfix:
+    case identText(n[0])
+    of "and": return t.whenCond(n[1]) and t.whenCond(n[2])
+    of "or": return t.whenCond(n[1]) or t.whenCond(n[2])
+    else: discard
+  of nkCall, nkCommand:
+    if n[0].kind == nkIdent and norm(identText(n[0])) in
+        ["declared", "declaredinscope", "compiles"]:
+      t.fail(n, "`" & identText(n[0]) & "` can't be evaluated when " &
+        "translating: NimToCy evaluates a `when` condition without the " &
+        "module's other declarations")
+      return false
+  else: discard
+  let cond = renderTree(n, {renderNoComments})
+  let script = t.ctScript(n) & "echo (" & cond & ")\n"
+  var text = t.ctCache.getOrDefault(script)
+  if text.len == 0:
+    text = t.runNim(n, script, "`when " & cond & "`")
+    t.ctCache[script] = text
+  case text
+  of "true": true
+  of "false": false
+  of "": false
+  else:
+    t.fail(n, "a `when` condition must be a bool")
+    false
+
+proc whenBranch(t: var Translator; w: PNode): PNode =
+  ## The body of the branch of `when` statement `w` that is taken, or nil.
+  for br in w:
+    case br.kind
+    of nkElifBranch, nkElifExpr:
+      if t.whenCond(br[0]): return br[1]
+    of nkElse, nkElseExpr: return br[0]
+    else: discard
+
+proc resolveWhens(t: var Translator; n: PNode) =
+  ## Replaces each `when` below `n` by the branch taken.
+  if n.safeLen == 0 or isCompileTimeProc(n): return   # (plain Nim)
+  var sons: seq[PNode]
+  for c in n.sons:
+    if c.kind notin {nkWhenStmt, nkRecWhen}:
+      t.resolveWhens(c)
+      sons.add c
+      continue
+    let b = t.whenBranch(c)
+    if n.kind in {nkStmtList, nkStmtListExpr, nkRecList}:
+      if b != nil:
+        let body = (if b.kind in {nkStmtList, nkRecList}: b
+                    else: newTree(n.kind, b))
+        t.resolveWhens(body)
+        sons.add body.sons
+    elif b == nil:
+      sons.add newTree(nkDiscardStmt, newNode(nkEmpty))
+    else:
+      var b = b
+      if b.kind == nkStmtList and b.len == 1: b = b[0]
+      let wrap = newTree(nkStmtList, b)
+      t.resolveWhens(wrap)
+      sons.add (if wrap.len == 1: wrap[0] else: wrap)
+  n.sons = sons
+
+proc resolveTopWhens(t: var Translator; n: PNode; acc: var seq[PNode]) =
+  ## Module level: in order, so that a condition sees the consts and
+  ## `{.compileTime.}` procs declared before it, also in branches taken.
+  for c in n:
+    if c.kind == nkWhenStmt:
+      let b = t.whenBranch(c)
+      if b != nil:
+        t.resolveTopWhens(if b.kind == nkStmtList: b
+                          else: newTree(nkStmtList, b), acc)
+      continue
+    if c.kind == nkConstSection:
+      for d in c:
+        if d.kind == nkConstDef: t.whenDecls.add d
+    elif isCompileTimeProc(c):
+      t.whenDecls.add c
+    t.resolveWhens(c)
+    acc.add c
+
 proc collect(t: var Translator; module: PNode) =
+  var top: seq[PNode]
+  t.resolveTopWhens(module, top)
+  module.sons = top
   t.computePushed(module)
   for i, n in module:
     case n.kind
@@ -2004,32 +2166,14 @@ proc compileTimeCall(t: var Translator; n: PNode): string =
   let call = renderTree(n, {renderNoComments})
   if call in t.ctCache: return t.ctCache[call]
   result = "None"
-  var nim = getEnv("NIMTOCY_NIM")
-  if nim.len == 0: nim = findExe("nim")
-  if nim.len == 0:
-    t.fail(n, "{.compileTime.} needs `nim` on PATH (or set NIMTOCY_NIM)")
-    return
-  var script = ""
-  for _, p in t.ctProcs:
-    script.add renderTree(p, {renderNoComments}).replace("{.compileTime.}", "") & "\n\n"
-  script.add "let nimtocyValue = " & call & "\n" &
+  let script = t.ctScript(n) & "let nimtocyValue = " & call & "\n" &
     "when nimtocyValue is string: echo \"s\", nimtocyValue\n" &
     "elif nimtocyValue is bool: echo \"b\", nimtocyValue\n" &
     "elif nimtocyValue is SomeFloat: echo \"f\", nimtocyValue\n" &
     "elif nimtocyValue is SomeInteger: echo \"i\", nimtocyValue\n" &
     "else: {.error: \"a {.compileTime.} proc must return a number, bool or string\".}\n"
-  let dir = getTempDir() / "nimtocy-ct"
-  createDir(dir)
-  let file = dir / ("ct" & $getCurrentProcessId() & ".nims")
-  writeFile(file, script)
-  let (output, code) = execCmdEx(quoteShell(nim) & " e --hints:off --colors:off " &
-    quoteShell(file))
-  removeFile(file)
-  let text = output.strip(leading = false, chars = {'\n', '\r'})
-  if code != 0 or text.len == 0:
-    t.fail(n, "compile-time evaluation of `" & call & "` failed:\n" &
-      output.strip.replace(file, t.filename))
-    return
+  let text = t.runNim(n, script, "`" & call & "`")
+  if text.len == 0: return
   let value = text[1..^1]
   result = case text[0]
     of 's': strLit(value)
@@ -3832,8 +3976,6 @@ proc stmt(t: var Translator; n: PNode; ind: int) =
     if n[0].kind == nkEmpty: t.emit(ind, "pass")
     else: t.emit(ind, t.ex(n[0]))
   of nkIfStmt: t.ifStmt(n, ind, tail = false)
-  of nkWhenStmt:
-    t.fail(n, "`when` (compile-time branching) is unsupported")
   of nkWhileStmt:
     t.checkCond(n[0])
     t.emit(ind, "while " & t.ex(n[0]) & ":")
@@ -4569,12 +4711,14 @@ proc forwardDecls(decls: seq[(TypeInfo, seq[string])]): seq[string] =
       elif not ctypedef: result.add "cdef struct " & ti.name
 
 proc translate*(module: PNode; filename = "input.nim"; dir = "";
-                searchPaths: seq[string] = @[]): TranslateResult =
+                searchPaths: seq[string] = @[];
+                defines: seq[string] = @[]): TranslateResult =
   ## Translates a parsed Nim module. Raises `TranslateError` listing every
   ## unsupported construct found, with source positions. `dir` and
   ## `searchPaths` locate cimported `.nim` modules, whose declarations are
   ## used for typing.
-  var t = Translator(filename: filename, dir: dir, searchPaths: searchPaths)
+  var t = Translator(filename: filename, dir: dir, searchPaths: searchPaths,
+    defines: defines)
   t.pushScope()
   t.collect(module)
 

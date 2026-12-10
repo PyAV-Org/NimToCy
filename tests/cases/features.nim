@@ -588,3 +588,28 @@ proc hasTick(on: bool): bool {.def.} =
   var cb: Tick = nil
   if on: cb = tick
   cb != nil
+
+# `when`: only the branch Nim would compile is translated. Conditions may use
+# consts, {.compileTime.} procs and `defined` (the tester passes
+# -d:nimtocyTest).
+const Tier = 2
+proc doubled(x: int): int {.compileTime.} = 2 * x
+
+when Tier > 1:
+  proc tierName(): PyStr {.def.} = "high"
+else:
+  proc tierName(): PyStr {.def.} = "low"
+
+type Rig = ref object of RootObj
+  base: cint
+  when doubled(Tier) == 4:
+    boost: cint
+
+proc rigged(x: cint): cint {.def.} =
+  when defined(nimtocyTest) and not defined(nimtocyNever):
+    result = x + 1
+  else:
+    result = x
+  var r = Rig()
+  r.boost = 2
+  result += (when Tier >= 2: r.boost else: r.base)

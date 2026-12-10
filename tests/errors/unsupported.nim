@@ -1,6 +1,4 @@
 proc f(x: var cint) =
-  when defined(foo):
-    discard
   block outer:
     break outer
 

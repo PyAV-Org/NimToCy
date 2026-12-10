@@ -171,6 +171,7 @@ A class's fields are declared to Cython widest first (64-bit scalars, then point
 - **Limits:** `high(T)` and `low(T)` of an integer type are C's names for them, cimported when used: `high(int32)` is `INT32_MAX`, `low(cint)` is `INT_MIN`, `high(int)` is `PTRDIFF_MAX` (a `Py_ssize_t`), and `low` of an unsigned type is `0`.
 - **Loops:** `for i in a..b`, `a..<b`, `countup` and `countdown` become `range(...)` with a typed counter. `for k, v in x` uses `enumerate` or `.items()` (for dicts).
 - **Indexing:** `x[a..b]`, `x[a..<b]`, `x[a..^1]` and `x[^1]` become Python slices and indexes.
+- **`when`:** the branch Nim would compile is chosen when translating, and only it is translated, in statements, expressions, object fields and at module level (where a branch may declare procs and types). A condition may use `defined(X)` (set with `-d:X`, as with `nim`; platform symbols such as `posix` are the host's), the module's consts and `{.compileTime.}` procs declared before it, and `isMainModule`, which is false (an extension module is imported). Other conditions are evaluated by `nim`, like `{.compileTime.}` calls. `declared` and `compiles` are errors: the evaluation does not see the module's other declarations.
 - **Control flow:** `case` becomes an `if`/`elif` chain; when it names every member of an enum declared in Nim (or both values of a `bool`), the last branch is the `else:`. `try`/`except E as e`/`finally` and `raise newException(E, msg)` map directly.
 - **Builtins:** `echo`, `inc`/`dec`, `len`/`.len`, `add` (`append` on lists, `+=` on strings), `isNil`, `$` and `@[...]`.
 - **Calls:** UFCS calls are resolved. `x.f(y)` (and `x.f`) becomes `f(x, y)` for procs, of this module or imported ones, and stays a method call for methods. Under Nim's rules `id(self)` means `self.id` when the class has an `id` member; `builtins.id(self)` always calls Python's builtin.
@@ -258,6 +259,7 @@ The checker catches mistakes the translator alone can't, such as wrong argument 
 
 - **Python modules:** `import py/math` has no Nim declarations. For the checker it becomes `let math = pyImport("math")`, a dynamic `PyObject`, in a temporary copy with the same line numbers. Error paths still point at your file.
 - **Search paths:** `-p:DIR` adds a search path, for example to find `libav.nim`.
+- **Defines:** `-d:X` defines `X` for `when defined(X)`, in translation and check mode alike.
 - **Checker-only imports:** `import std/...` and `import nimtocy/cy` are ignored by the translator, so you can use them for the checker.
 - **Editor support (nimsuggest/LSP):** put `--import:"<path>/nimtocy/cy.nim"` in the project's `config.nims`, or `import nimtocy/cy` in the file.
 

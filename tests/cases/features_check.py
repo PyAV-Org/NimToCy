@@ -76,3 +76,5 @@ assert f.isGadget(f.Gadget()) and not f.isGadget(f.Widget())
 assert f.isSequence([1]) and f.isSequence((1,)) and not f.isSequence(1)
 assert f.spanned(1, 2, 3) == 9.0
 assert f.hasTick(True) and not f.hasTick(False)
+assert f.tierName() == "high"
+assert f.rigged(1) == 4

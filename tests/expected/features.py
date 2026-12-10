@@ -750,3 +750,24 @@ def hasTick(on: c_bool) -> c_bool:
     if on:
         cb = tick
     return cb != cython.NULL
+
+
+Tier = 2
+
+
+def tierName():
+    return "high"
+
+
+@cython.cclass
+class Rig:
+    base: cython.int
+    boost: cython.int
+
+
+def rigged(x: cython.int) -> cython.int:
+    result: cython.int = x + 1
+    r = Rig()
+    r.boost = 2
+    result += r.boost
+    return result

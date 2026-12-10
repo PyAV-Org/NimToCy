@@ -50,7 +50,7 @@ var generated: seq[(string, TranslateResult)]
 for file in sources("tests/cases") & sources("examples"):
   let name = file.splitFile.name
   let res = translate(parseNim(readFile(file), file).tree, file.extractFilename,
-    dir = file.parentDir)
+    dir = file.parentDir, defines = @["nimtocyTest"])
   golden(root / "tests/expected" / name & ".py", res.py)
   golden(root / "tests/expected" / name & ".pxd", res.pxd)
   generated.add (file, res)
@@ -73,7 +73,7 @@ for file in sources("tests/errors"):
 echo "nim checker"
 let examples = root / "examples"
 for (file, _) in generated:
-  let (output, code) = checkFile(file, @[examples])
+  let (output, code) = checkFile(file, @[examples], @["nimtocyTest"])
   check code == 0 and output.len == 0, "check " & file.relativePath(root)
   if code != 0 or output.len > 0: echo output.indent(8)
 for file in sources("tests/checkerrors"):

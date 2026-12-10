@@ -19,6 +19,8 @@ Options:
   --check            type-check with the real Nim checker (`nim check`)
                      instead of translating; see src/nimtocy/cy.nim
   -p, --path:DIR     search path for imported .nim modules (like `nim --path`)
+  -d, --define:SYM   define a symbol for `when defined(SYM)` (like `nim -d`);
+                     `-d:SYM=VALUE` sets a `{.strdefine.}`/`{.intdefine.}`
   -h, --help         show this help
 """
 
@@ -26,7 +28,7 @@ proc main(): int =
   var files: seq[string]
   var outdir = ""
   var toStdout, runCython, checkOnly = false
-  var paths: seq[string]
+  var paths, defines: seq[string]
   for kind, key, val in getopt(shortNoVal = {'h'}, longNoVal = @["stdout",
       "cython", "check", "help"]):
     case kind
@@ -38,6 +40,8 @@ proc main(): int =
       of "cython": runCython = true
       of "check": checkOnly = true
       of "p", "path": paths.add val
+      of "d", "define":
+        defines.add (if ':' in val: val.replace(':', '=') else: val)
       of "h", "help":
         echo usage
         return 0
@@ -55,7 +59,7 @@ proc main(): int =
       if not fileExists(file):
         stderr.writeLine "nimtocy: no such file: " & file
         return 1
-      let (output, code) = checkFile(file, paths)
+      let (output, code) = checkFile(file, paths, defines)
       if output.len > 0: echo output
       if code != 0: status = 1
     return status
@@ -68,7 +72,7 @@ proc main(): int =
     var res: TranslateResult
     try:
       res = translate(parsed.tree, extractFilename(file),
-        parentDir(absolutePath(file)), paths.mapIt(absolutePath(it)))
+        parentDir(absolutePath(file)), paths.mapIt(absolutePath(it)), defines)
     except TranslateError as e:
       stderr.writeLine e.msg.replace(extractFilename(file) & "(", file & "(")
       return 1

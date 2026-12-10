@@ -69,7 +69,8 @@ proc nimExe(): string =
   if result.len == 0:
     raise newException(OSError, "`nim` not found on PATH (set NIMTOCY_NIM)")
 
-proc checkFile*(file: string; extraPaths: seq[string] = @[]): (string, int) =
+proc checkFile*(file: string; extraPaths: seq[string] = @[];
+                defines: seq[string] = @[]): (string, int) =
   ## Runs `nim check` on `file`. Returns the compiler's messages (with paths
   ## pointing at `file`) and its exit code.
   let support = supportDir()
@@ -87,6 +88,7 @@ proc checkFile*(file: string; extraPaths: seq[string] = @[]): (string, int) =
     "--import:" & (support / "nimtocy" / "cy.nim"),
     "--path:" & absFile.parentDir, "--path:" & support]
   for p in extraPaths: args.add "--path:" & absolutePath(p)
+  for d in defines: args.add "-d:" & d
   args.add target
   let cmd = quoteShell(nimExe()) & " " & args.map(quoteShell).join(" ")
   var (output, code) = execCmdEx(cmd)
