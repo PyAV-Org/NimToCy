@@ -1,10 +1,24 @@
 ## `nimtocy --check`: run the real Nim checker (`nim check`) on NimToCy
 ## source, with `cy.nim` imported implicitly so Python types, NimToCy pragmas
 ## and GIL blocks are understood.
+##
+## All the files of a run are checked by one `nim check`, of a module that
+## imports each of them: a module many of them import is checked once.
 
-import std/[os, osproc, strutils, sequtils]
+import std/[os, osproc, strutils, sequtils, hashes, sets, times]
 
 const cySource = staticRead("cy.nim")
+
+const stubNames = ["cpython", "cpython/buffer", "cpython/bytes", "cpython/exc",
+  "cpython/pycapsule", "cpython/ref", "cpython/unicode", "libc/errno",
+  "libc/math", "libc/stddef", "libc/stdint", "libc/stdio", "libc/stdlib",
+  "libc/string"]
+  ## Cython's own modules have no `.nim` file: the checker gets these.
+
+const stubs = block:
+  var all: seq[(string, string)]
+  for name in stubNames: all.add (name, staticRead("stubs/" & name & ".nim"))
+  all
 
 proc fnv1a(s: string): uint32 =
   ## Only used to name the temp dir after the support module's content.
@@ -13,15 +27,18 @@ proc fnv1a(s: string): uint32 =
     result = (result xor uint32(ord(c))) * 16777619'u32
 
 proc supportDir(): string =
-  ## Writes the embedded `cy.nim` to a private temp dir.
-  result = getTempDir() / ("nimtocy-check-" & toHex(fnv1a(cySource)))
-  let cy = result / "nimtocy" / "cy.nim"
-  if not fileExists(cy) or readFile(cy) != cySource:
-    createDir(result / "nimtocy")
-    writeFile(cy, cySource)
+  ## Writes the embedded `cy.nim` and stub modules to a private temp dir.
+  var content = cySource
+  for (_, source) in stubs: content.add source
+  result = getTempDir() / ("nimtocy-check-" & toHex(fnv1a(content)))
+  for (name, source) in @[("nimtocy/cy", cySource)] & @stubs:
+    let file = result / name & ".nim"
+    if not fileExists(file) or readFile(file) != source:
+      createDir(file.parentDir)
+      writeFile(file, source)
 
 proc validModule(m: string): bool =
-  m.len > 0 and m.allCharsInSet(IdentChars + {'/'})
+  m.len > 0 and m.allCharsInSet(IdentChars + {'/', '`'})
 
 proc rewritePyImports*(source: string): (string, bool) =
   ## Python modules have no Nim declarations: for the checker,
@@ -43,18 +60,27 @@ proc rewritePyImports*(source: string): (string, bool) =
         continue
       let name = if parts.len == 3: parts[2] else: parts[0].split('/')[^1]
       line = indent & "let " & name & " = pyImport(" &
-        parts[0].replace("/", ".").escape & ")"
+        parts[0].replace("/", ".").replace("`", "").escape & ")"
       changed = true
     elif body.startsWith("from py/"):
       let rest = body["from py/".len .. ^1]
       let at = rest.find(" import ")
       if at < 0 or not validModule(rest[0..<at].strip): continue
-      let module = rest[0..<at].strip.replace("/", ".").escape
+      let module = rest[0..<at].strip.replace("/", ".").replace("`", "").escape
       var lets: seq[string]
       for name in rest[at + " import ".len .. ^1].split(','):
         lets.add "let " & name.strip & " = pyImport(" & module & ")." & name.strip
       line = indent & lets.join("; ")
       changed = true
+  # A pushed `nogil` would reach enum fields too, which Nim allows no custom
+  # pragma on. (The checker does not model the GIL.)
+  for line in lines.mitems:
+    if line.strip.startsWith("{.push ") and "nogil" in line:
+      for form in [", nogil", "nogil, ", " nogil"]:
+        if form in line:
+          line = line.replace(form, "")
+          changed = true
+          break
   # `=destroy` on a class is `__dealloc__`, but Nim only allows that hook on
   # a plain `object`; give the checker an ordinary proc of the same width.
   for line in lines.mitems:
@@ -69,30 +95,121 @@ proc nimExe(): string =
   if result.len == 0:
     raise newException(OSError, "`nim` not found on PATH (set NIMTOCY_NIM)")
 
+type
+  CheckResult* = object
+    output*: string         ## the compiler's messages, with the files' own paths
+    code*: int              ## its exit code
+    failed*: seq[string]    ## the files (absolute paths) that have errors
+
+proc mirrored(root, file: string): string =
+  ## Where the checker's copy of `file` (an absolute path) is, below `root`.
+  ## A file name that is no Nim identifier (`_core.nim`) gets one that is.
+  var rel = file.replace(":", "")
+  while rel.len > 0 and rel[0] in {DirSep, AltSep}: rel = rel[1..^1]
+  let (dir, name, ext) = splitFile(rel)
+  let valid = name.len > 0 and name[0] in IdentStartChars - {'_'} and
+    name.allCharsInSet(IdentChars) and "__" notin name and name[^1] != '_'
+  root / dir / (if valid: name else: "nimtocyModule" & $name.len & "x" &
+    name.multiReplace(("_", "u"), ("-", "d"), (".", "p"))) & ext
+
+proc errorFile(line: string): string =
+  ## The file of a `file(line, col) Error: ...` message, or "".
+  let at = line.find(") Error: ")
+  if at < 0: return
+  let open = line.rfind('(', 0, at)
+  if open > 0 and line[open + 1 ..< at].allCharsInSet(Digits + {',', ' '}):
+    result = line[0 ..< open]
+
+proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
+                 extraPaths: seq[string] = @[];
+                 defines: seq[string] = @[]; cache = true): CheckResult =
+  ## Runs one `nim check` over `files`. `modules` are the other `.nim` files
+  ## they import, directly or not: the checker reads a copy of each file, in
+  ## which `import py/...` is rewritten (see `rewritePyImports`), and an
+  ## imported module that is not listed is read as it is.
+  ##
+  ## With `cache`, a check that passed is not run again while the files,
+  ## the options and the Nim compiler stay the same (`NIMTOCY_NO_CACHE=1`
+  ## runs it anyway). That takes `modules` to be complete.
+  let support = supportDir()
+  let nim = nimExe()
+  let inputs = files.mapIt(absolutePath(it)).deduplicate
+  var all = inputs
+  for m in modules:
+    if absolutePath(m) notin all: all.add absolutePath(m)
+  var sources: seq[string]
+  var stamp = nim & "\n" & defines.join(" ") & "\n" & extraPaths.join("\n")
+  try:
+    let info = getFileInfo(nim)
+    stamp.add "\n" & $info.size & " " & $info.lastWriteTime.toUnix
+  except OSError: discard
+  for i, f in all:
+    sources.add rewritePyImports(readFile(f))[0]
+    stamp.add "\n" & (if i < inputs.len: "check " else: "module ") & f &
+      "\n" & $sources[^1].len & "\n" & sources[^1]
+  let passed = support / ("passed-" & toHex(cast[uint64](hash(stamp))) & "-" &
+    $stamp.len)
+  let cached = cache and getEnv("NIMTOCY_NO_CACHE").len == 0
+  if cached and fileExists(passed): return
+
+  # A tree of its own for each run: nothing stale can satisfy an import.
+  let root = support / ("run" & $getCurrentProcessId())
+  removeDir(root)
+  defer: removeDir(root)
+  for i, f in all:
+    createDir(mirrored(root, f).parentDir)
+    writeFile(mirrored(root, f), sources[i])
+  var umbrella = ""
+  for i, f in inputs:
+    umbrella.add "import " & mirrored(root, f).changeFileExt("").escape &
+      " as nimtocyChecked" & $i & "\n"
+  let target = root / "nimtocy_check_all.nim"
+  writeFile(target, umbrella)
+
+  # `from libav as lib import X`: the translator spells X as `lib.X`, but
+  # Nim sees `lib` as unused; that warning is noise here.
+  var args = @["check", "--hints:off", "--colors:off",
+    "--warning:UnusedImport:off", "--listFullPaths:on",
+    # As the translator does, take declarations in any order. (Nim warns,
+    # as a `User` warning, of each cycle that it meets in its own library.)
+    "--experimental:codeReordering", "--warning:User:off",
+    "--import:" & (support / "nimtocy" / "cy.nim")]
+  # A module is looked for where the translator looks: beside the files,
+  # then in the search paths. The copies come first.
+  var dirs: seq[string]
+  for d in inputs.mapIt(it.parentDir) & extraPaths.mapIt(absolutePath(it)):
+    if d notin dirs: dirs.add d
+  for d in dirs: args.add "--path:" & mirrored(root, d / "x.nim").parentDir
+  for d in dirs: args.add "--path:" & d
+  args.add "--path:" & support
+  for d in defines: args.add "-d:" & d
+  args.add target
+  var (output, code) = execCmdEx(quoteShell(nim) & " " &
+    args.map(quoteShell).join(" "))
+  # Back to the files' own paths. (The temp dir may be reached through a
+  # symlink; macOS: /var -> /private/var.)
+  for f in all:
+    let copy = mirrored(root, f)
+    output = output.replace(expandFilename(copy), f).replace(copy, f)
+  var failed: HashSet[string]
+  var lines: seq[string]
+  for line in output.strip.splitLines:
+    if "nimtocy_check_all.nim" in line and " Error: " notin line: continue
+    lines.add line
+    let f = errorFile(line)
+    if f.len > 0: failed.incl f
+  result.output = lines.join("\n")
+  result.code = code
+  for f in all:
+    if f in failed: result.failed.add f
+  if code != 0 and result.failed.len == 0:
+    result.failed = inputs   # an error that names no file of ours
+  if cached and code == 0 and result.output.len == 0:
+    writeFile(passed, "")
+
 proc checkFile*(file: string; extraPaths: seq[string] = @[];
                 defines: seq[string] = @[]): (string, int) =
   ## Runs `nim check` on `file`. Returns the compiler's messages (with paths
   ## pointing at `file`) and its exit code.
-  let support = supportDir()
-  let absFile = absolutePath(file)
-  var target = absFile
-  let (rewritten, changed) = rewritePyImports(readFile(file))
-  if changed:
-    target = support / "src" / extractFilename(file)
-    createDir(target.parentDir)
-    writeFile(target, rewritten)
-  # `from libav as lib import X`: the translator spells X as `lib.X`, but
-  # Nim sees `lib` as unused; that warning is noise here.
-  var args = @["check", "--hints:off", "--colors:off",
-    "--warning:UnusedImport:off",
-    "--import:" & (support / "nimtocy" / "cy.nim"),
-    "--path:" & absFile.parentDir, "--path:" & support]
-  for p in extraPaths: args.add "--path:" & absolutePath(p)
-  for d in defines: args.add "-d:" & d
-  args.add target
-  let cmd = quoteShell(nimExe()) & " " & args.map(quoteShell).join(" ")
-  var (output, code) = execCmdEx(cmd)
-  if changed:
-    # The temp dir may be reached through a symlink (macOS: /var -> /private/var).
-    output = output.replace(expandFilename(target), absFile).replace(target, absFile)
-  (output.strip, code)
+  let res = checkFiles(@[file], @[], extraPaths, defines, cache = false)
+  (res.output, res.code)

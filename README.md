@@ -16,6 +16,7 @@ nimble build
 ./nimtocy -o:build --cython src/*.nim         # also run `cython` on the output
 ./nimtocy -o:generated -p:. av include        # whole trees: generated/av/..., generated/include/...
 ./nimtocy --check -p:examples examples/filters.nim  # type-check with `nim check`
+./nimtocy --check:on -p:examples examples/*.nim     # translate and type-check
 nimble test
 ```
 
@@ -278,6 +279,12 @@ A name that Nim can't tell apart from another (`py_result`/`pyResult`, or `resul
 
 The checker catches mistakes the translator alone can't, such as wrong argument types, misspelled fields, missing arguments to C functions and undeclared names (see `tests/checkerrors/`).
 
+`--check:on` translates and checks in the same run, and writes nothing for a file the checker finds an error in. Either way, all the files of a run are checked by one `nim check`, which reads each module once, and a check that passed isn't run again until a file, an option or the Nim compiler changes.
+
+- **Cython's modules:** `libc/...` and `cpython/...` have no `.nim` file. The checker gets declarations for the common ones from [`src/nimtocy/stubs/`](src/nimtocy/stubs).
+- **Declaration order:** the translator takes declarations in any order, so the checker runs with Nim's experimental `codeReordering`.
+- **Included files:** a file that another one `include`s is checked as part of that one, not on its own.
+
 - **Python modules:** `import py/math` has no Nim declarations. For the checker it becomes `let math = pyImport("math")`, a dynamic `PyObject`, in a temporary copy with the same line numbers. Error paths still point at your file.
 - **Search paths:** `-p:DIR` adds a search path, for example to find `libav.nim`.
 - **Defines:** `-d:X` defines `X` for `when defined(X)`, in translation and check mode alike.
@@ -361,6 +368,7 @@ src/nimtocy/types.nim      Cython type model; .pxd / .py renderings
 src/nimtocy/translate.nim  collection pass + code generation
 src/nimtocy/check.nim      `--check`: runs `nim check` with cy.nim
 src/nimtocy/cy.nim         declarations for the Nim checker (embedded)
+src/nimtocy/stubs/         Cython's libc/ and cpython/ modules, for the checker (embedded)
 tools/cy2nim.py            one-time converter: pure-Python-mode Cython (.py + .pxd) -> .nim
 tools/cycompare.py         compares a port's generated .py with the Cython it replaced
 examples/                  codec-context and GIL examples, libav bindings in Nim

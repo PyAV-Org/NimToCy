@@ -512,6 +512,20 @@ var ifaceCache: Table[string, Iface]
   ## Every module loaded for its declarations, by file. It outlives a
   ## translation, so that the files of one run share what they import.
 
+var loadedFiles: seq[string]
+
+proc importedModules*(): seq[string] =
+  ## The files of every module loaded so far for its declarations: what the
+  ## files translated import, directly or through other modules.
+  loadedFiles
+
+var includedFiles: seq[string]
+
+proc includedModules*(): seq[string] =
+  ## The files that a module loaded so far `include`s: parts of that module,
+  ## which need not stand on their own.
+  includedFiles
+
 var entryBoundUses = 0
   ## counts the uses of an interface that is `loading` or `entryBound`
 
@@ -950,6 +964,7 @@ proc loadIface(t: var Translator; file: string): Iface =
     if result.loading or result.entryBound: inc entryBoundUses
     return
   result = Iface(loading: true)
+  if file notin loadedFiles: loadedFiles.add file
   ifaceCache[file] = result   # before collecting: import cycles see it empty
   let usesBefore = entryBoundUses
   let parsed = parseNim(readFile(file), file)
@@ -1140,6 +1155,7 @@ proc collectImport(t: var Translator; n: PNode) =
       t.includes.add path.join("/")
       let file = t.findModule(path)
       if file.len > 0:
+        if file notin includedFiles: includedFiles.add file
         let iface = t.loadIface(file)
         t.useIface(iface, "")
         for k, ti in iface.types:

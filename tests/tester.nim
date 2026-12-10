@@ -85,6 +85,15 @@ for (file, _) in generated:
   let (output, code) = checkFile(file, @[examples], @["nimtocyTest"])
   check code == 0 and output.len == 0, "check " & file.relativePath(root)
   if code != 0 or output.len > 0: echo output.indent(8)
+block:
+  # One `nim check` for many files, which says which of them have errors.
+  let bad = sources("tests/checkerrors")
+  var files: seq[string]
+  for (file, _) in generated: files.add file
+  let res = checkFiles(files & bad, @[], @[examples], @["nimtocyTest"],
+    cache = false)
+  check res.code != 0 and res.failed == bad, "check all the files in one run"
+  if res.failed != bad: echo res.output.indent(8)
 for file in sources("tests/checkerrors"):
   let (output, code) = checkFile(file, @[examples])
   let expectedPath = file.changeFileExt("expected")

@@ -24,6 +24,8 @@ Options:
   --cython           also run `cython` on each generated .py to produce C
   --check            type-check with the real Nim checker (`nim check`)
                      instead of translating; see src/nimtocy/cy.nim
+  --check:on         translate and type-check: nothing is written for a file
+                     that the checker finds an error in
   -p, --path:DIR     search path for imported .nim modules (like `nim --path`)
   -d, --define:SYM   define a symbol for `when defined(SYM)` (like `nim -d`);
                      `-d:SYM=VALUE` sets a `{.strdefine.}`/`{.intdefine.}`
@@ -56,10 +58,14 @@ proc update(path, content: string) =
   if not fileExists(path) or readFile(path) != content:
     writeFile(path, content)
 
+type Checking = enum
+  ckOff, ckOn, ckOnly
+
 proc main(): int =
   var files: seq[string]
   var outdir = ""
-  var toStdout, runCython, checkOnly = false
+  var toStdout, runCython = false
+  var checking = ckOff
   var paths, defines: seq[string]
   for kind, key, val in getopt(shortNoVal = {'h'}, longNoVal = @["stdout",
       "cython", "check", "help"]):
@@ -70,7 +76,14 @@ proc main(): int =
       of "o", "outdir": outdir = val
       of "stdout": toStdout = true
       of "cython": runCython = true
-      of "check": checkOnly = true
+      of "check":
+        case val
+        of "": checking = ckOnly
+        of "on": checking = ckOn
+        of "off": checking = ckOff
+        else:
+          stderr.writeLine "nimtocy: --check takes on or off, not: " & val
+          return 2
       of "p", "path": paths.add val
       of "d", "define":
         defines.add (if ':' in val: val.replace(':', '=') else: val)
@@ -87,31 +100,54 @@ proc main(): int =
 
   # Every file is tried: one run reports the errors of all of them.
   var status = 0
-  if checkOnly:
-    for (file, _) in inputs(files):
-      if not fileExists(file):
-        stderr.writeLine "nimtocy: no such file: " & file
-        status = 1
-        continue
-      let (output, code) = checkFile(file, paths, defines)
-      if output.len > 0: echo output
-      if code != 0: status = 1
-    return status
-
+  type Done = tuple
+    file, sub: string
+    res: TranslateResult
+    ok: bool
+  var done: seq[Done]
   for (file, sub) in inputs(files):
     if not fileExists(file):
       stderr.writeLine "nimtocy: no such file: " & file
       status = 1
       continue
     let parsed = parseNim(readFile(file), file)
-    var res: TranslateResult
+    var d: Done = (file, sub, TranslateResult(), true)
     try:
-      res = translate(parsed.tree, extractFilename(file),
+      d.res = translate(parsed.tree, extractFilename(file),
         parentDir(absolutePath(file)), paths.mapIt(absolutePath(it)), defines)
     except TranslateError as e:
-      stderr.writeLine e.msg.replace(extractFilename(file) & "(", file & "(")
-      status = 1
-      continue
+      d.ok = false
+      if checking != ckOnly:
+        stderr.writeLine e.msg.replace(extractFilename(file) & "(", file & "(")
+        status = 1
+    done.add d
+
+  if checking != ckOff and done.len > 0:
+    # One `nim check` for the whole run. The translator has found the
+    # modules that the files import.
+    # (A file that another one `include`s is checked as part of that one.)
+    let checked = done.mapIt(absolutePath(it.file)).filterIt(
+      it notin includedModules())
+    var res: CheckResult
+    try:
+      res = checkFiles(checked, importedModules().filterIt(it notin checked),
+        paths, defines)
+    except OSError as e:
+      stderr.writeLine "nimtocy: " & e.msg
+      return 1
+    if res.output.len > 0:
+      # (paths as they were given, where the file is one of the run's)
+      var output = res.output
+      for d in done:
+        output = output.replace(absolutePath(d.file) & "(", d.file & "(")
+      if checking == ckOnly: echo output else: stderr.writeLine output
+    if res.code != 0: status = 1
+    for d in done.mitems:
+      if absolutePath(d.file) in res.failed: d.ok = false
+  if checking == ckOnly: return status
+
+  for (file, sub, res, ok) in done:
+    if not ok: continue   # nothing is written for a file with errors
     let (dir, name, _) = splitFile(file)
     let dest = if outdir.len > 0: outdir / sub else: dir
     let pyPath = dest / name & ".py"
