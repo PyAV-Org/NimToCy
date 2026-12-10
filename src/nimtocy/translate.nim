@@ -866,7 +866,7 @@ proc looksLikeType(t: Translator; n: PNode): bool =
   of nkIdent, nkAccQuoted:
     let k = norm(identText(n))
     k in t.types or primitive(k) != nil or pythonType(k) != nil or
-      k in ["void", "pointer", "cstring"]
+      libcType(identText(n)) != nil or k in ["void", "pointer", "cstring"]
   else: false
 
 # ---------------------------------------------------------------------------
@@ -2949,6 +2949,7 @@ proc namesType(t: var Translator; n: PNode): bool =
   if t.lookup(name) != nil or k in t.pyValues: return false
   k in t.types or k in t.foreignTypes or name in t.modules or
     name in t.cModules or name == "cython" or primitive(k) != nil or
+    libcType(name) != nil or
     (k in t.qualified and t.qualifiedSym(name) == nil and
      t.globals.getOrDefault(k) == nil)
 
@@ -3047,7 +3048,9 @@ proc noteCall(t: var Translator; n: PNode) =
     if module.len > 0:
       t.cCall(n, identText(callee), module, args)
       return
-    let prim = primitive(k)
+    # (`int64_t(x)`: C's own integer names convert as Nim's do)
+    let prim = if primitive(k) != nil: primitive(k)
+               else: libcType(identText(callee))
     if prim != nil:
       for a in args: t.noteConvert(a, prim)
       return
@@ -5470,6 +5473,11 @@ proc translate*(module: PNode; filename = "input.nim"; dir = "";
                                  ("libc.stdint", "uint32_t", "uint32_t"),
                                  ("libc.stdint", "int64_t", "int64_t"),
                                  ("libc.stdint", "uint64_t", "uint64_t"),
+                                 ("libc.stdint", "intptr_t", "intptr_t"),
+                                 ("libc.stdint", "uintptr_t", "uintptr_t"),
+                                 ("libc.stdint", "intmax_t", "intmax_t"),
+                                 ("libc.stdint", "uintmax_t", "uintmax_t"),
+                                 ("libc.stddef", "ptrdiff_t", "ptrdiff_t"),
                                  ("libc.math", "INFINITY", "INFINITY"),
                                  ("libc.math", "NAN", "NAN")] &
       stdintLimits.mapIt(("libc.stdint", it, it)) &

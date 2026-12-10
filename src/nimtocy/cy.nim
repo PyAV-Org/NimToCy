@@ -32,6 +32,24 @@ type
   Py_ssize_t* = int
   bint* = bool
 
+  # C's basic integer typedefs are known without an import, as they are to
+  # the translator (which cimports them from Cython's `libc` when used).
+  int8_t* = int8
+  int16_t* = int16
+  int32_t* = int32
+  int64_t* = int64
+  uint8_t* = uint8
+  uint16_t* = uint16
+  uint32_t* = uint32
+  uint64_t* = uint64
+  intptr_t* = int
+  uintptr_t* = uint
+  intmax_t* = int64
+  uintmax_t* = uint64
+  size_t* = csize_t
+  ssize_t* = int
+  ptrdiff_t* = int
+
   OrNone*[T] = T                 ## `T | None`
   PyListOf*[T] = ref object of PyList  ## `list[T]`: its items are `T`s
   PySetOf*[T] = ref object of PySet    ## `set[T]`
