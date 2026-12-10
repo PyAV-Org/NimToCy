@@ -146,7 +146,7 @@ proc isPtr*(t: CyType): bool =
   let s = stripConst(t)
   if s == nil: false
   elif s.kind == tkNamed and s.base != nil: isPtr(s.base)
-  else: s.kind == tkPtr
+  else: s.kind in {tkPtr, tkFunc}   # a proc type is a function pointer
 
 proc isIntLike*(t: CyType): bool =
   let s = stripConst(t)

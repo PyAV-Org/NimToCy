@@ -737,3 +737,16 @@ def spans(a: cython.int, b: cython.int, c: cython.int) -> cython.double:
 
 def spanned(a: cython.int, b: cython.int, c: cython.int) -> cython.double:
     return spans(a, b, c)
+
+
+@cython.cfunc
+@cython.exceptval(check=False)
+def tick(x: cython.int) -> cython.int:
+    return x + 1
+
+
+def hasTick(on: c_bool) -> c_bool:
+    cb: Tick = cython.NULL
+    if on:
+        cb = tick
+    return cb != cython.NULL

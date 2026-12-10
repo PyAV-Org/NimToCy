@@ -580,3 +580,11 @@ proc spans(a, b, c: cint): cdouble {.raises: [].} =
   total.cdouble() + c.cdouble
 
 proc spanned(a, b, c: cint): cdouble {.def.} = spans(a, b, c)
+
+# A proc type is a C function pointer, so `nil` is NULL.
+type Tick = proc (x: cint): cint {.cdecl, raises: [].}
+proc tick(x: cint): cint {.cdecl, raises: [].} = x + 1
+proc hasTick(on: bool): bool {.def.} =
+  var cb: Tick = nil
+  if on: cb = tick
+  cb != nil

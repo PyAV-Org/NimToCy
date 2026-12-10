@@ -56,6 +56,8 @@ cdef enum Suit:
     spades
     clubs
 
+ctypedef int (*Tick)(int x) noexcept
+
 cpdef Square newSquare(double side, str name=*)
 cpdef long long sumTo(int n)
 cdef object bump(object x, object flag, object m)
