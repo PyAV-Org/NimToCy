@@ -103,6 +103,9 @@ proc pyImport*(name: string): PyObject = discard
   ## Used by `--check` for `import py/<module>`.
 
 converter toPy*(x: SomeNumber): PyObject = discard
+converter toPyInt*(x: SomeInteger): PyInt = discard       ## `n: PyInt = 0`
+converter toPyFloat*(x: SomeNumber): PyFloat = discard
+converter toPyBool*(x: bool): PyBool = discard
 converter toPy*(x: string): PyObject = discard
 converter toPy*(x: bool): PyObject = discard
 converter toPy*(x: seq[PyObject]): PyList = discard
@@ -184,6 +187,34 @@ template `.()`*[T](c: PyClassOf[T]; field: untyped;
 proc `[]`*[T](c: PyClassOf[T]; key: auto): T = discard
 converter classObject*[T](c: PyClassOf[T]): PyObject = discard
 
+let
+  PyObjectPyClass* = PyClassOf[PyObject]()   ## `object()`
+  PyDictPyClass* = PyClassOf[PyDict]()
+  PyListPyClass* = PyClassOf[PyList]()
+  PyTuplePyClass* = PyClassOf[PyTuple]()
+  PySetPyClass* = PyClassOf[PySet]()
+  PyBytesPyClass* = PyClassOf[PyBytes]()
+  PyIntPyClass* = PyClassOf[PyInt]()
+  PyFloatPyClass* = PyClassOf[PyFloat]()
+  PyBoolPyClass* = PyClassOf[PyBool]()
+  PyStrPyClass* = PyClassOf[PyStr]()
+
+# --- C's conversions ---------------------------------------------------------
+#
+# (Not between the integer types, which C and Cython convert freely:
+# converters for those make Nim's own `int64 < int32` ambiguous.)
+
+converter cToBool*(x: SomeInteger): bool = discard   ## nonzero is true
+converter cEnumToInt*(x: enum): cint = discard        ## an enum is an `int`
+
+proc `[]`*[T](p: ptr T; i: SomeInteger): var T = p[]
+  ## C's `p[i]`
+
+proc `or`*[A, B](a: A; b: B): B = discard
+  ## Python's `a or b` of two unlike values: one of them. (Of two `bool`s
+  ## or two integers it is Nim's.)
+proc `and`*[A, B](a: A; b: B): B = discard
+
 proc `+`*(a: PyObject; b: auto): PyObject = discard
 proc `-`*(a: PyObject; b: auto): PyObject = discard
 proc `*`*(a: PyObject; b: auto): PyObject = discard
@@ -191,6 +222,10 @@ proc `/`*(a: PyObject; b: auto): PyObject = discard
 proc `div`*(a: PyObject; b: auto): PyObject = discard
 proc `mod`*(a: PyObject; b: auto): PyObject = discard
 proc `-`*(a: PyObject): PyObject = discard
+proc `+=`*(a: var PyObject; b: auto) = discard
+proc `-=`*(a: var PyObject; b: auto) = discard
+proc `*=`*(a: var PyObject; b: auto) = discard
+proc `/=`*(a: var PyObject; b: auto) = discard
 proc `==`*(a: PyObject; b: auto): bool = discard
 proc `<`*(a: PyObject; b: auto): bool = discard
 proc `<=`*(a: PyObject; b: auto): bool = discard
@@ -212,6 +247,15 @@ iterator range*[T: SomeInteger](start, stop: T; step: T = 1): T = discard
 iterator items*[T](a: PyListOf[T] | PySetOf[T]): T = discard
 proc `[]`*[T](a: PyListOf[T]; i: int | BackwardsIndex): T = discard
 iterator pairs*(a: PyObject): (PyObject, PyObject) = discard
+
+# Python unpacks any object: `a, (b, c) = x`, `for a, (b, c) in xs`. Where a
+# module does, the checker writes `pyUnpack[S] x` and `pyEach[S] xs`, `S` the
+# tuple of the names (each a `PyObject`).
+iterator pyEach*[S](xs: auto): S =
+  var none: S
+  if false: yield none
+proc pyUnpack*[S](x: PyObject): S = discard
+template pyUnpack*[S](x: tuple): untyped = x   ## (a tuple is Nim's to unpack)
 iterator pairs*[T](a: PyListOf[T]): (int, T) = discard
   ## `enumerate`: an index and an item
 proc add*(a: PyList; x: auto) = discard
@@ -229,6 +273,10 @@ proc classModule*[T: ref](x: T): string = discard
 # --- f-strings ---------------------------------------------------------------
 
 proc pyFormat(parts: varargs[PyObject, toPy]): string = discard
+
+template pyNames*(names: varargs[untyped]) = discard
+  ## The names inside a proc's f-strings, which the checker writes at its
+  ## start: Nim puts declarations in order by the names that each has.
 
 proc setInfo(n, at: NimNode) =
   n.copyLineInfo(at)
