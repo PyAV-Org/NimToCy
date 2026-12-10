@@ -1,0 +1,582 @@
+## Exercises most of the supported syntax. `features_check.py` imports the
+## compiled module and checks behaviour.
+
+import py/math
+
+type
+  Count = cint
+
+  Color = enum
+    red, green = 5, blue
+
+  Point = object
+    x, y: cdouble
+
+  Shape* = ref object of RootObj
+    name* {.public.}: PyStr
+    sides {.readonly.}: cint
+    scale: cdouble
+
+  Square* = ref object of Shape
+    side: cdouble
+
+method area(self: Shape): cdouble {.cpdef, base.} =
+  ## Area of the shape.
+  0.0
+
+method area(self: Square): cdouble {.cpdef.} =
+  self.side * self.side * self.scale
+
+proc newSquare*(side: cdouble; name = "square"): Square {.cpdef.} =
+  result = Square()
+  result.name = name
+  result.sides = 4
+  result.side = side
+  result.scale = 1.0
+
+proc sumTo*(n: cint): clonglong {.cpdef.} =
+  ## Sum of 0..n inclusive, with a typed loop counter.
+  var total: clonglong = 0
+  for i in 0..n:
+    total += i
+  total
+
+proc countdownList(n: int): PyList {.def.} =
+  result = PyList()
+  for i in countdown(n, 1):
+    result.add i
+
+proc bits(a, b: cint): cint {.cpdef, raises: [].} =
+  (a and b) or (a xor b) shl 1
+
+proc logic(a, b: bool): bool {.def.} =
+  not (a and b) or (a xor b)
+
+proc classify(n: cint): PyStr {.def.} =
+  case n
+  of 0: result = "zero"
+  of 1, 2, 3: result = "small"
+  of 4..9: result = "medium"
+  else: result = "large"
+
+proc colorValue(c: Color): cint {.cpdef.} =
+  if c == green: return 50
+  elif c == blue: return 60
+  cint(c)
+
+proc pointDist(ax, ay, bx, by: cdouble): cdouble {.def.} =
+  var a = Point(x: ax, y: ay)
+  var b: Point
+  b.x = bx
+  b.y = by
+  let dx = a.x - b.x
+  let dy = a.y - b.y
+  math.sqrt(dx * dx + dy * dy)
+
+proc firstPositive(xs: PyList): PyObject {.def.} =
+  for x in xs:
+    if x > 0:
+      return x
+  return nil
+
+proc pointerWork(): cint {.def.} =
+  var value: cint = 41
+  var p: ptr cint = addr value
+  if p != nil:
+    p[] = p[] + 1
+  var q: ptr cint = nil
+  if q == nil and not p.isNil:
+    result = p[]
+
+proc strings(name: PyStr): PyStr {.def.} =
+  var s = "hello, " & name
+  s.add "!"
+  if s.len > 5:
+    s = s & " (" & $s.len & ")"
+  s
+
+proc slices(xs: PyList): PyList {.def.} =
+  @[xs[^1], xs[1..2], xs[1..<2], xs[1..^1]]
+
+proc safeDiv(a, b: cint): cint {.def.} =
+  try:
+    if b == 0:
+      raise newException(ValueError, "division by zero")
+    result = a div b
+  except ValueError as e:
+    result = -1
+  finally:
+    discard
+
+proc mapping(): PyDict {.def.} =
+  var d = {"a": 1, "b": 2}.toTable
+  result = PyDict()
+  for k, v in d:
+    result[k] = v * 10
+
+proc shadow(flag: bool): cint {.def.} =
+  if flag:
+    var x: cint = 3
+    result = x
+  else:
+    var x: cdouble = 2.5
+    result = cint(x * 2)
+
+proc whileLoop(limit: cint): cint {.def.} =
+  var n: Count = 0
+  while true:
+    inc n
+    if n >= limit:
+      break
+  n
+
+proc ternary(a: cint): PyStr {.def.} =
+  if a > 0: "pos" elif a < 0: "neg" else: "zero"
+
+proc shapeArea(s: Shape): cdouble {.def.} =
+  s.area()
+
+# `=cinit` and `=init` are `__cinit__` and `__init__`; Nim's destructor hook
+# is `__dealloc__`.
+type
+  Handle = ref object of RootObj
+    p: pointer
+
+proc `=cinit`(self: Handle; size: cint = 0) =
+  self.p = nil
+
+proc `=init`(self: Handle; size: cint = 0) =
+  discard size
+
+proc `=destroy`(self: Handle) =
+  if self.p != nil:
+    self.p = nil
+
+# `nil` is `cython.NULL` through a pointer typedef.
+type IntPP = ptr ptr cint
+
+proc nilSites(pp: ptr IntPP) =
+  if pp[][] != nil:
+    pp[][] = nil
+
+# A plain class with only fields gets its `__init__` written for it.
+type Marker {.pyclass.} = ref object
+  x: float
+  y: float
+  label: PyStr
+
+proc `=repr`(self: Marker): PyStr =
+  return "<" & self.classModule & "." & self.className & " " & self.label & ">"
+
+proc `$`(self: Marker): PyStr =
+  return self.label
+
+let PyDunderAll = ["Marker"]
+
+# A `{.compileTime.}` proc is run by Nim when translating; only its results
+# reach the output.
+proc fourcc(tag: string): cint {.compileTime.} =
+  cint(ord(tag[0]) + ord(tag[1]) shl 8 + ord(tag[2]) shl 16 + ord(tag[3]) shl 24)
+
+let testTag: cint = fourcc("test")
+
+# Nim's container names are Python's special methods.
+proc len(self: Marker): int =
+  return 2
+
+proc `[]`(self: Marker; i: int): float =
+  if i == 0: self.x else: self.y
+
+proc `[]=`(self: Marker; i: int; value: float) =
+  if i == 0: self.x = value
+  else: self.y = value
+
+proc contains(self: Marker; value: float): bool =
+  return value == self.x or value == self.y
+
+iterator items(self: Marker): float =
+  for i in 0 ..< self.len:
+    yield self[i]
+
+proc tagBytes(short: bool): PyBytes {.def.} =
+  if short: b"ab" else: b"abcd"
+
+proc sign(n: cint): PyStr {.def.} =
+  if n == 0:
+    "zero"
+  elif n > 0:
+    (if n > 100: "big" else: "positive")
+  else:
+    "negative"
+
+proc moduleName(): PyObject {.def.} =
+  return `=name`
+
+proc setDoc(f: PyObject; text: PyStr): PyObject {.def.} =
+  f.`=doc` = text
+  return f.`=doc`
+
+proc `=bool`(self: Marker): bool =
+  return self.x != 0
+
+proc scale(pts: int64; num: uint64): int64 =
+  return pts * int64(num)
+
+proc asBytes(data: pointer; n: int8): ptr uint8 =
+  if n == 0: return nil
+  return cast[ptr uint8](data)
+
+proc widen(a: int16; b: uint16; c: uint32): int32 =
+  return int32(a) + int32(b) + int32(c)
+
+type Trait = enum
+  visible, pinned, dirty
+
+type Widget = ref object of RootObj
+  traits: set[Trait]
+
+# Only `method` puts a cdef proc in the class's vtable, where a subclass can
+# override it; a cdef proc taking `self: Widget` is a plain function. An
+# override raises no more than its base allows, and is noexcept with it.
+method touch(self: Widget) {.base, raises: [].} =
+  self.traits.incl dirty
+  self.traits.excl pinned
+  if visible in self.traits and pinned notin self.traits:
+    self.traits = {visible, dirty}
+  if self.traits == {}:
+    self.traits = self.traits + {pinned}
+
+proc isDirty(self: Widget): bool =
+  return dirty in self.traits
+
+proc dirtied(self: Widget): bool {.def.} =
+  self.touch()
+  return self.isDirty()
+
+type Gadget = ref object of Widget
+
+method touch(self: Gadget) =
+  self.traits = {}
+
+proc traitCount(self: Widget): int {.def, property.} =
+  ## How many traits are set.
+  return 0
+
+proc pinnedBy(self: Widget): PyStr {.def, property.} =
+  ## Who pinned it.
+  ##
+  ## :type: str, never empty
+  return "someone"
+
+proc drain(self: Widget): int {.def.} =
+  while (var who = self.pinnedBy; who != ""):
+    result += len(who)
+    if (let n: int = self.traitCount; n) > 3: break
+
+proc blankWidget(): Widget =
+  return Widget.`=new`(Widget)
+
+proc assign(prop: PyObject; target: Widget; value: PyObject) {.def.} =
+  discard prop.`=set`(target, value)
+
+proc add(self: Widget; n: int): int {.def.} =
+  self.traitCount + n
+
+proc addTwice(self: Widget; n: int): int {.def.} =
+  self.add(self.add(n))
+
+const maskBit: cint = 4
+
+proc masks(flags: cint; other: auto): cint =
+  ## `and`/`or`/`not` are bitwise on integers, whatever else is in the expression.
+  var f = flags
+  f = f or maskBit
+  f = f and not maskBit
+  if (f and maskBit) != 0 and other != nil:
+    f = f xor 1
+  if (flags and other) == 0:
+    return (if other: flags else: 0) or maskBit
+  (f shr 2) and 255
+
+type Py_buffer {.importc.} = object
+
+type Bytes = ref object
+  size: cint
+
+proc `=getbuffer`(self: Bytes; view: ptr Py_buffer; flags: cint) =
+  if (flags and 1) != 0:
+    raise newException(ValueError, "read-only")
+
+proc `=releasebuffer`(self: Bytes; view: ptr Py_buffer) =
+  discard
+
+type Pair = object
+  lo: int16
+  hi: int64
+
+type Packed* = ref object of RootObj
+  ## Fields are declared to Cython widest first, so the object has no padding
+  ## between them on any platform; fields of one width keep this order.
+  ready: bool
+  count: cint
+  name: PyStr
+  stamp: int64
+  pair: Pair
+  kind: int16
+  traits: set[Trait]
+  data: ptr cchar
+  total: clong
+  small: array[3, uint8]
+
+type Local = ref object
+  flag: bool
+  owner: Packed
+  ratio: float32
+
+proc `=eq`(self: Local; other: auto): bool =
+  if other.`=eq`(self.owner):
+    return true
+  self.flag
+
+proc `=hash`(self: Local): int =
+  (if self.flag: 1 else: 0)
+
+proc limits(n: int64): bool =
+  ## `high(T)` and `low(T)` are C's limits of the type.
+  if n > high(int32) or n < low(int32):
+    return false
+  var widest = high(int)
+  var small: cint = low(cint)
+  var zero = low(uint16)
+  n < high(uint8) and widest > small and zero == 0
+
+proc `=lt`(self: Local; other: auto): bool =
+  self.ratio < other.ratio
+
+proc `=neg`(self: Local): Local =
+  self
+
+proc `=radd`(self: Local; other: auto): PyObject =
+  other
+
+proc `=float`(self: Local): float =
+  self.ratio
+
+proc `=reduce`(self: Local): Packed =
+  self.owner
+
+type Suit = enum
+  hearts, spades, clubs
+
+proc colour(s: Suit; loud: bool): cint =
+  ## A `case` that names every member ends in `else`.
+  case s
+  of hearts: result = 1
+  of spades, clubs: result = 2
+  case loud
+  of true: result = result * 2
+  of false: discard
+
+type Scalar* = PyInt | PyFloat | PyStr | Packed
+  ## What `describe` accepts: a union of Python types is a `TypeAlias`.
+
+proc describe(value: Scalar): PyStr {.def.} =
+  $value
+
+proc minusMax(): int64 {.def.} =
+  ## A limit after `-` is cimported too.
+  -high(int16)
+
+proc bump*(x: PyInt; flag: PyBool; m: Marker): PyObject =
+  ## Python types a C declaration can't spell (`int`, `bool`, a plain
+  ## class) are `object` in the .pxd, and in this signature to match it.
+  if flag: x + 1 else: x
+
+proc callBump(x: PyInt; flag: PyBool; m: Marker): PyObject {.def.} =
+  bump(x, flag, m)
+
+# Parameters are immutable, as in Nim: a body that changes one shadows it.
+proc countdown(n: cint): cint =
+  var n = n
+  while n > 0:
+    n -= 1
+    result += 1
+
+# Shadowing keeps the outer variable, as in Nim: Python gets another name.
+proc shadows(x: int; flag: bool): int {.def.} =
+  if flag:
+    var x = x
+    x += 1
+    result += x
+  for x in 0 ..< 3:
+    result += x
+  result += x
+
+# An item of a `PyListOf[Widget]` is a Widget, as Nim types it.
+proc dirtyCount(ws: PyListOf[Widget]): int {.def.} =
+  for w in ws:
+    w.touch()
+    if w.isDirty(): result += 1
+
+# What a class's `items` iterator, or a called iterator, yields types the
+# loop variable.
+type Shelf = ref object of RootObj
+  stock: PyListOf[Widget]
+
+iterator items(self: Shelf): Widget =
+  for w in self.stock:
+    yield w
+
+iterator dirtyOnes(self: Shelf): Widget {.def.} =
+  for w in self:
+    if w.isDirty(): yield w
+
+proc shelfCount(ws: PyListOf[Widget]): int {.def.} =
+  var shelf = Shelf()
+  shelf.stock = ws
+  for w in shelf:
+    w.touch()
+  for w in shelf.dirtyOnes():
+    if w.isDirty(): result += 1
+
+# Python's `range` counts like a Nim range.
+proc evens(n: int): int {.def.} =
+  for i in range(0, n, 2):
+    result += i
+
+# A `var` parameter of a C type is passed by reference: a pointer the
+# caller fills with the address of its variable.
+proc swapInts(a, b: var cint) =
+  let tmp = a
+  a = b
+  b = tmp
+
+proc bumpTwice(x: var cint): cint =
+  x += 1
+  swapInts(x, x)
+  inc x
+  return x
+
+proc swapped(a, b: cint): (cint, cint) {.def.} =
+  var a = a
+  var b = b
+  swapInts(a, b)
+  discard bumpTwice(b)
+  return (a, b)
+
+# `=init` and `=getattr` are `__init__` and `__getattr__`, declared or called.
+type Tagged {.pyclass.} = ref object of ValueError
+  tag: PyStr
+
+proc `=init`(self: Tagged; tag: PyStr) =
+  discard super().`=init`("tagged: " & tag)
+  self.tag = tag
+
+type Echo = ref object of RootObj
+  hits: int
+
+proc `=getattr`(self: Echo; name: PyStr): PyObject =
+  self.hits += 1
+  return name & "!"
+
+# Python's for/else is a flag in Nim.
+proc firstNegative(xs: PyListOf[PyInt]): PyObject {.def.} =
+  var found = false
+  var result2: PyObject = nil
+  for x in xs:
+    if x < 0:
+      found = true
+      result2 = x
+      break
+  if not found:
+    raise newException(ValueError, "no negative number")
+  return result2
+
+# `=enter` and `=exit` are `__enter__` and `__exit__`: a context manager.
+type Guard = ref object of RootObj
+  depth {.readonly.}: int
+
+proc `=enter`(self: Guard): Guard =
+  self.depth += 1
+  self
+
+proc `=exit`(self: Guard; excType, excValue, traceback: PyObject) =
+  self.depth -= 1
+
+proc guarded(g: Guard): int {.def.} =
+  let inside = g.`=enter`()
+  result = inside.depth
+  g.`=exit`(nil, nil, nil)
+
+# More special methods: `=int`, `=setattr`, `=del` without a key (the
+# finalizer, `__del__`) and `=class_getitem`.
+type Knob = ref object of RootObj
+  level {.readonly.}: int
+  finalized: PyList
+
+proc `=int`(self: Knob): int = self.level
+
+proc `=setattr`(self: Knob; name: PyStr; value: PyObject) =
+  if name == "level":
+    self.level = value
+  else:
+    raise newException(KeyError, name)
+
+proc `=del`(self: Knob) =
+  if self.finalized != nil:
+    discard self.finalized.append(self.level)
+
+proc `=class_getitem`(cls: typedesc[Knob]; item: PyObject): PyObject {.classmethod.} =
+  return item
+
+proc knobOf(level: int; log: PyList): Knob {.def.} =
+  result = Knob()
+  result.level = level
+  result.finalized = log
+
+# `{.raises: [...].}` is checked; `raises: []` is Cython's `noexcept`.
+proc checkedHalf(n: cint): cint {.raises: [ValueError].} =
+  if n mod 2 != 0:
+    raise newException(ValueError, "odd")
+  n div 2
+
+proc lookupHalf(n: cint): cint {.raises: [KeyError].} =
+  if n < 0:
+    raise newException(KeyError, "negative")
+  n
+
+proc safeHalf(n: cint): cint {.raises: [].} =
+  try:
+    result = checkedHalf(lookupHalf(n))
+  except ValueError, KeyError:
+    result = -1
+
+proc vouched(xs: PyList): cint {.raises: [].} =
+  {.cast(raises: []).}:
+    result = cint(len(xs))
+
+proc halves(a, b: cint; xs: PyList): (cint, cint, cint) {.def.} =
+  (safeHalf(a), safeHalf(b), vouched(xs))
+
+# Nim's float constants are C's `INFINITY` and `NAN`, as in Nim's own C.
+proc ratio(num, den: cint): cdouble {.nogil, raises: [].} =
+  if den != 0: num.cdouble / den.cdouble
+  elif num == 0: NaN
+  elif num > 0: Inf
+  else: NegInf
+
+proc ratios(num, den: cint): cdouble {.def.} = ratio(num, den)
+
+# `x of T` is `isinstance(x, T)`, for a class or a Python type of cy.nim.
+proc isGadget(w: Widget): bool {.def, raises: [].} = w of Gadget
+proc isSequence(o: PyObject): bool {.def, raises: [].} =
+  not (o of PyInt) and (o of PyList or o of PyTuple)
+
+# C-only code raises nothing: a C array's items, conversions.
+proc spans(a, b, c: cint): cdouble {.raises: [].} =
+  var xs: array[3, cint] = [a, b, c]
+  var total: cint = 0
+  for x in xs: total += x
+  total.cdouble() + c.cdouble
+
+proc spanned(a, b, c: cint): cdouble {.def.} = spans(a, b, c)

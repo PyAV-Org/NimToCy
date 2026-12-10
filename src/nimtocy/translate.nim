@@ -1,0 +1,4754 @@
+## Nim syntax tree -> Cython pure-Python module (`.py`) + declarations (`.pxd`).
+##
+## The translation is syntax directed. A first pass collects every
+## module-level declaration (imports, types, procs, globals) so that names can
+## be resolved regardless of declaration order; a second pass emits code.
+## Lightweight type tracking (declared types of locals, params, fields and
+## proc results) drives the choices Nim makes with its type checker:
+## `nil` vs `cython.NULL`, bitwise vs logical `and`, typed loop counters, ...
+
+import std/[strutils, tables, sets, sequtils, algorithm, os, osproc]
+import compiler/[ast, idents, renderer]
+import ./parse, ./types
+
+type
+  TranslateError* = object of CatchableError
+
+  SymKind = enum
+    syVar, syParam, syConst, syProc, syMethod, syType, syField, syEnumField
+
+  ProcFlavor = enum
+    pfCdef = "cdef", pfCpdef = "cpdef", pfDef = "def"
+
+  Sym = ref object
+    kind: SymKind
+    outName: string        ## spelling in the generated code
+    typ: CyType            ## value type, or return type for procs
+    params: seq[CyType]
+    flavor: ProcFlavor
+    exported: bool         ## fields: declared `name*`
+    hidden: bool           ## a field or proc another module does not export
+    discardable: bool      ## procs: `{.discardable.}`, the result may be dropped
+    owner: string          ## fields: the class declaring it
+    immutable: string      ## "a `let`", "a loop variable"; "" if mutable
+    isIter: bool           ## procs: an iterator, whose `typ` is what it yields
+    hasRaises: bool        ## procs: `{.raises: [...].}` given
+    raises: seq[string]    ## procs: its exceptions, by Python name
+    isExtern: bool         ## procs: an imported C function, which raises nothing
+    info: ProcInfo         ## procs of this module: for their inferred effects
+
+  ParamKind = enum
+    pkNormal, pkVarargs, pkKwargs, pkKwOnly, pkPosOnly
+
+  Param = object
+    name: string
+    typ: CyType
+    default: PNode
+    kind: ParamKind
+
+  Effect = object
+    ## Something in a proc's body that may raise: `names`, or whatever the
+    ## proc `callee` may raise; `caught` are the exceptions handled around it
+    ## (one list per enclosing `try`, "*" for a bare `except`).
+    names: seq[string]
+    callee: Sym
+    node: PNode
+    why: string
+    caught: seq[seq[string]]
+
+  ProcInfo = ref object
+    hasRaises: bool          ## `{.raises: [...].}` given
+    raisesFrom: string       ## the overridden method it inherits them from
+    raises: seq[string]      ## its exceptions, by Python name
+    effects: seq[Effect]     ## recorded while the body was translated
+    analyzed: bool           ## `effects` are known
+    escapes: seq[(string, int)]  ## exception -> index in `effects` of its cause
+    node: PNode
+    name: string           ## output name
+    nimName: string        ## as declared (`=eq` reads back as `__eq__`)
+    exported: bool
+    isMethod: bool
+    owner: string          ## class (normalized) for methods
+    flavor: ProcFlavor
+    inline, nogil, noexcept, withGil: bool
+    params: seq[Param]
+    ret: CyType
+    sym: Sym
+    extern: Extern
+    varargs: bool
+    isIter, isProperty, isSetter, isStatic, isClassMethod: bool
+    exceptval: PNode       ## `{.exceptval: v.}` / `{.exceptvalCheck: v.}`
+    exceptCheck: bool
+    decorators: seq[string]  ## Python decorator lines, in order
+    autoRet: bool          ## `: auto` -- no annotation
+
+  ObjKind = enum okClass, okStruct, okEnum, okAlias
+
+  Extern = ref object
+    ## An `importc` declaration: lives in a `cdef extern from` block.
+    header: string         ## "" -> `cdef extern from *`
+    cname: string          ## C spelling, "" when it equals the Nim name
+    keyword: string        ## types: "struct", "union", "enum" or "" (typedef)
+
+  ExternVar = object
+    name, cname: string
+    typ: CyType
+
+  ExternItemKind = enum eiType, eiProc, eiVar
+  ExternItem = object
+    header: string
+    verbatim: string
+    node: PNode            ## for source ordering
+    case kind: ExternItemKind
+    of eiType: ti: TypeInfo
+    of eiProc: info: ProcInfo
+    of eiVar: v: ExternVar
+
+  TypeInfo = ref object
+    kind: ObjKind
+    name: string           ## output name
+    node: PNode
+    typ: CyType
+    base: string           ## parent class (normalized), "" if none
+    fields: OrderedTable[string, Sym]  ## normalized -> field
+    fieldVis: Table[string, string]    ## normalized -> "public"/"readonly"/""
+    methods: seq[ProcInfo]
+    doc: string
+    extern: Extern
+    foreign: bool          ## declared by an imported module
+    exported: bool         ## `Name*`: declared in the .pxd
+    pyclass: bool          ## `{.pyclass.}`: a plain Python class
+    final, anonymous, cpdefEnum, incomplete: bool
+    pragmas: seq[PNode]    ## the type's own pragma list, in order
+    fieldDocs: Table[string, string]
+    union: seq[CyType]     ## `type X = A | B`: the alternatives of a type alias
+    attrs: seq[PNode]      ## pyclass: nkIdentDefs of class attributes
+    pyBases: seq[PNode]    ## pyclass: bases
+    verbatim: string       ## extern: C code for `cdef extern from *: """..."""`
+
+  Hoisted = object
+    name: string
+    typ: CyType            ## nil: untyped Python local (never emitted)
+
+  FnState = object
+    active: bool
+    decls: seq[Hoisted]
+    used: HashSet[string]
+    globals: HashSet[string]   ## names declared `global`
+    ret: CyType
+    usesResult: bool
+    tmpCounter: int
+    closed: HashSet[string]
+      ## locals (normalized) whose block has ended: out of scope in Nim,
+      ## though Python would still see them
+    paramDepth: int            ## `scopes.len` with the parameters' scope
+    effects: seq[Effect]       ## what may raise in the body
+    catching: seq[seq[string]] ## exceptions caught by the enclosing `try`s
+    handling: seq[seq[string]] ## exceptions of the enclosing `except` branches
+    muted: int                 ## > 0: effects are vouched for
+    skip: seq[PNode]           ## nodes whose own effects are not counted
+
+  Iface = ref object
+    ## What an imported module declares (for typing only).
+    types: Table[string, TypeInfo]
+    globals: Table[string, Sym]
+
+  Translator* = object
+    filename: string
+    sourceLines: seq[string]   ## the file's lines, read when first needed
+    dir: string                        ## directory of the input file
+    searchPaths: seq[string]
+    modules: Table[string, Iface]      ## import alias -> interface
+    foreignTypes: Table[string, TypeInfo]  ## unqualified, any imported module
+    includes: seq[string]              ## `include x` -> `include "x.pxd"`
+    errors: seq[(int, int, string)]   ## line, column, message
+    globals: Table[string, Sym]
+    types: Table[string, TypeInfo]
+    typeOrder: seq[TypeInfo]
+    procs: seq[ProcInfo]
+    qualified: Table[string, string]   ## from-imported name -> "lib.Name"
+    fnPtrTypedefs: HashSet[string]
+    ctProcs: OrderedTable[string, PNode]
+      ## `{.compileTime.}` procs: evaluated by Nim, never emitted
+    ctCache: Table[string, string]   ## call source -> Python literal
+    walrusSym: Sym                   ## `(var x = v; expr)`: x, until its
+    walrusValue: string              ## first use in expr, which is `(x := v)`
+      ## `let f_t = cython.typedef("int (*f_t)(void *)")`: function pointers
+    moduleAliases: HashSet[string]
+    pyValues: HashSet[string]
+      ## normalized names of Python values a type may name: module-level
+      ## variables (`let T = Literal[...]`) and names imported from `py/`
+    pyImports, cimportsPy, cimportsPxd: seq[string]
+    importedProcs: Table[string, (string, string, string)]
+      ## from-imported proc -> (its line's start in cimportsPy, name, module)
+    overloads: Table[string, seq[Sym]]
+      ## Nim overloads across modules: every `f` this module sees, each
+      ## under its own Python name (an imported one as `module_f`)
+    pxdExports: HashSet[string]        ## `export`ed cimported names
+    scopes: seq[Table[string, Sym]]
+    fn: FnState
+    lines: seq[string]                 ## current .py output buffer
+    pushed: seq[Table[string, PNode]]  ## `{.push.}` pragmas per top-level stmt
+    externs: seq[ExternItem]           ## in source order
+    externNodes: seq[PNode]            ## top-level var sections of externs
+    pxdGlobals: seq[(string, CyType)]  ## exported typed module variables
+    lastProc: ProcInfo                 ## set by collectProc
+    analyzed: seq[ProcInfo]            ## procs whose effects were recorded
+    cNames: Table[string, string]
+    cModules: Table[string, string]
+      ## alias of a cimported module without a Nim interface -> its root
+    floatsUsed: HashSet[string]   ## `INFINITY`, `NAN`, as translated
+    fnPtrChecks: seq[(PNode, Sym, seq[string])]
+      ## a proc taken as a function pointer whose type lists these raises
+      ## names cimported from a module without a Nim interface (`libc`,
+      ## `cpython`): C functions and constants, taken not to raise
+
+  TranslateResult* = object
+    py*: string
+    pxd*: string                       ## empty when nothing to declare
+
+const
+  pyKeywords = ["False", "None", "True", "and", "as", "assert", "async",
+    "await", "break", "class", "continue", "def", "del", "elif", "else",
+    "except", "finally", "for", "from", "global", "if", "import", "in", "is",
+    "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try",
+    "while", "with", "yield", "cdef", "cpdef", "cimport", "ctypedef"]
+
+  exceptionNames = {"CatchableError": "Exception", "Defect": "Exception",
+    "IndexDefect": "IndexError", "OverflowDefect": "OverflowError",
+    "DivByZeroDefect": "ZeroDivisionError", "AssertionDefect": "AssertionError",
+    "RangeDefect": "ValueError", "NilAccessDefect": "AttributeError",
+    "ObjectConversionDefect": "TypeError", "IOError": "IOError",
+    "OSError": "OSError", "ValueError": "ValueError", "KeyError": "KeyError",
+    "EOFError": "EOFError", "Exception": "Exception"}
+
+  binOps = {"+": ("+", 9), "-": ("-", 9), "*": ("*", 10), "/": ("/", 10),
+    "div": ("//", 10), "mod": ("%", 10), "&": ("+", 9), "shl": ("<<", 8),
+    "shr": (">>", 8), "==": ("==", 4), "!=": ("!=", 4), "<": ("<", 4),
+    "<=": ("<=", 4), ">": (">", 4), ">=": (">=", 4), "in": ("in", 4),
+    "notin": ("not in", 4), "is": ("is", 4), "isnot": ("is not", 4),
+    "**": ("**", 12), "|": ("|", 5)}.toTable
+
+  augOps = {"+=": "+=", "-=": "-=", "*=": "*=", "/=": "/=", "&=": "+="}.toTable
+
+  atomPrec = 100
+
+# ---------------------------------------------------------------------------
+# helpers
+
+proc norm(s: string): string = nimIdentNormalize(s)
+
+proc fail(t: var Translator; n: PNode; msg: string) =
+  let (line, col) = if n != nil: (lineOf(n), colOf(n)) else: (0, 0)
+  let where =
+    if n != nil: t.filename & "(" & $line & ", " & $col & ")"
+    else: t.filename
+  t.errors.add (line, col, where & " Error: " & msg)
+
+proc safeName(s: string): string =
+  if s in pyKeywords: s & "_" else: s
+
+const pyHooks = ["name", "doc", "init", "getattr", "enter", "exit", "new", "set", "eq", "hash", "reduce", "lt", "le", "gt",
+  "ge", "neg", "add", "radd", "sub", "rsub", "mul", "rmul", "truediv",
+  "rtruediv", "float", "int", "setattr", "class_getitem", "weakref",
+  "dlpack", "dlpack_device"]
+  ## `=lt` is Python's `__lt__`, and so on. (`=cinit`, `=destroy`,
+  ## `=repr`, `=bool`, `=del` and the buffer hooks are a class's own, and are
+  ## recognised where a proc is collected: `=del` is `__delitem__` with a key
+  ## and `__del__`, the finalizer, without.)
+
+const cmpOps = ["==", "!=", "<", "<=", ">", ">=", "in", "notin", "is", "isnot",
+  "of"]
+
+proc excName(t: var Translator; n: PNode): string
+proc excIsA(t: Translator; e, base: string): bool
+proc pyValue(t: var Translator; n: PNode): bool
+proc namesType(t: var Translator; n: PNode): bool
+proc dotConversion(t: var Translator; n: PNode): CyType
+proc qualifiedSym(t: Translator; name: string): Sym
+proc note(t: var Translator; n: PNode; names: seq[string]; why: string;
+          callee: Sym = nil)
+proc noteIter(t: var Translator; iter: PNode)
+proc noteSym(t: var Translator; n: PNode; s: Sym; why: string)
+proc setterOf(t: var Translator; target: PNode): Sym
+proc surelyPython(t: var Translator; n: PNode): bool
+proc noteConvert(t: var Translator; n: PNode; expected: CyType)
+
+const floatConsts = [("Inf", "INFINITY"), ("NegInf", "(-INFINITY)"),
+                     ("NaN", "NAN")]
+  ## Nim's float constants, as `libc.math`'s (cimported when used)
+
+proc raisesList(t: var Translator; lst: PNode): seq[string]
+
+proc identText(n: PNode): string =
+  case n.kind
+  of nkIdent:
+    # `PyDunderAll` is the module's `__all__`.
+    if n.ident.s == "PyDunderAll": "__all__" else: n.ident.s
+  of nkAccQuoted:
+    # `=name` is Python's `__name__` (of a module, class or function), `=doc`
+    # its `__doc__`, and
+    # the `pyHooks` are its special methods: `=eq` is `__eq__`.
+    let joined = n.sons.mapIt(identText(it)).join("")
+    if joined.len > 1 and joined[0] == '=' and joined[1..^1] in pyHooks:
+      "__" & joined[1..^1] & "__"
+    else: joined
+  of nkSym: n.sym.name.s
+  of nkPostfix: identText(n[1])
+  of nkPragmaExpr: identText(n[0])
+  else: ""
+
+proc pragmaTable(n: PNode): Table[string, PNode] =
+  ## Flattens `{.a, b: x.}` into normalized-name -> value (nil for flags).
+  if n == nil or n.kind != nkPragma: return
+  for p in n:
+    case p.kind
+    of nkIdent, nkAccQuoted: result[norm(identText(p))] = nil
+    of nkExprColonExpr: result[norm(identText(p[0]))] = p[1]
+    else: discard
+
+type NameDef = object
+  name: string
+  exported: bool
+  pragmas: Table[string, PNode]
+
+proc nameDef(n: PNode): NameDef =
+  ## Decodes `name`, `name*`, `name {.p.}`, `name* {.p.}` and backticks.
+  var n = n
+  if n.kind == nkPragmaExpr:
+    result.pragmas = pragmaTable(n[1])
+    n = n[0]
+  if n.kind == nkPostfix:
+    result.exported = true
+    n = n[1]
+  result.name = identText(n)
+  if "exportc" in result.pragmas and result.pragmas["exportc"] != nil and
+      result.pragmas["exportc"].kind in {nkStrLit..nkTripleStrLit}:
+    result.name = result.pragmas["exportc"].strVal
+
+proc strBody(s: string; quote = '"'): string =
+  ## Python string literal body; non-ASCII (UTF-8) text is kept as is.
+  for c in s:
+    case c
+    of '\\': result.add "\\\\"
+    of '\n': result.add "\\n"
+    of '\r': result.add "\\r"
+    of '\t': result.add "\\t"
+    of '\0'..'\x08', '\x0b', '\x0c', '\x0e'..'\x1f', '\x7f':
+      result.add "\\x" & toHex(ord(c), 2).toLowerAscii
+    else:
+      if c == quote: result.add '\\'
+      result.add c
+
+proc strLit(s: string): string =
+  ## Double quotes, unless the text has `"` but no `'`.
+  if '"' in s and '\'' notin s: "'" & strBody(s, '\'') & "'"
+  else: "\"" & strBody(s) & "\""
+
+proc docstring(text: string; indent: string): seq[string] =
+  let body = text.strip.replace("\\", "\\\\").replace("\"\"\"", "\\\"\\\"\\\"")
+  let parts = body.splitLines
+  if parts.len == 1:
+    return @[indent & "\"\"\"" & body & "\"\"\""]
+  result.add indent & "\"\"\"" & parts[0]
+  for p in parts[1..^1]:
+    result.add (if p.len > 0: indent & p else: "")
+  result.add indent & "\"\"\""
+
+proc paren(code: string; prec, need: int): string =
+  if prec < need: "(" & code & ")" else: code
+
+# ---------------------------------------------------------------------------
+# scopes and name resolution
+
+proc lookup(t: Translator; name: string): Sym =
+  let k = norm(name)
+  for i in countdown(t.scopes.high, 0):
+    if k in t.scopes[i]: return t.scopes[i][k]
+  t.globals.getOrDefault(k)
+
+proc findType(t: Translator; name: string): TypeInfo =
+  t.types.getOrDefault(norm(name))
+
+proc pushScope(t: var Translator) = t.scopes.add initTable[string, Sym]()
+proc popScope(t: var Translator) =
+  let scope = t.scopes.pop
+  if t.fn.active and t.scopes.len > 1:
+    for k in scope.keys: t.fn.closed.incl k
+
+proc declareModule(t: var Translator; name: string; typ: CyType): string =
+  let s = Sym(kind: syVar, outName: safeName(name), typ: typ)
+  t.scopes[^1][norm(name)] = s
+  if t.scopes.len == 1: t.globals[norm(name)] = s
+  s.outName
+
+proc declareLocal(t: var Translator; name: string; typ: CyType;
+                  kind = syVar): Sym =
+  ## Declares a local. Inside a function, typed locals are hoisted to the
+  ## top (Cython wants C declarations at function level); a name redeclared
+  ## with a different type in another block gets a fresh suffix.
+  var outName = safeName(name)
+  if t.fn.active:
+    # Shadowing a local or parameter still in scope (`var x = x` in a block,
+    # `for x in ...`): Nim keeps the outer one, so Python needs another
+    # variable. Only a parameter shadowed by the body itself is never seen
+    # again.
+    var shadows = false
+    for i in countdown(t.scopes.high, max(t.fn.paramDepth - 1, 0)):
+      let s = t.scopes[i].getOrDefault(norm(name))
+      if s != nil:
+        shadows = s.kind in {syVar, syParam} and s.outName == outName and
+          not (s.kind == syParam and t.scopes.len == t.fn.paramDepth)
+        break
+    var reuse = false
+    for h in t.fn.decls:
+      if shadows: break
+      if h.name == outName:
+        # Python has one scope per function: reuse unless the C types clash.
+        if h.typ == nil or typ == nil or h.typ == typ: reuse = true
+        break
+    if not reuse and outName in t.fn.used:
+      var i = 2
+      while outName & "_" & $i in t.fn.used: inc i
+      outName = outName & "_" & $i
+    if not reuse:
+      t.fn.used.incl outName
+      t.fn.decls.add Hoisted(name: outName, typ: typ)
+  result = Sym(kind: kind, outName: outName, typ: typ)
+  t.scopes[^1][norm(name)] = result
+
+proc memberOf(t: Translator; ti: TypeInfo; name: string): Sym =
+  var ti = ti
+  while ti != nil:
+    let k = norm(name)
+    if k in ti.fields: return ti.fields[k]
+    for m in ti.methods:
+      if norm(m.node[0].identText) == k or norm(m.name) == k: return m.sym
+    ti =
+      if ti.base.len == 0: nil
+      elif ti.base in t.types: t.types[ti.base]
+      else: t.foreignTypes.getOrDefault(ti.base)
+
+proc typeInfoOf(t: Translator; typ: CyType): TypeInfo =
+  var s = stripConst(typ)
+  if s != nil and s.kind == tkPtr: s = stripConst(s.base)
+  if s != nil and s.kind in {tkClass, tkNamed, tkPy}:
+    let k = norm(s.pyName)
+    if k in t.types: return t.types[k]
+    return t.foreignTypes.getOrDefault(norm(dottedTail(s.pyName)))
+
+var ifaceCache: Table[string, Iface]
+  ## every module loaded for its declarations, by file
+
+proc receiveDepth(t: Translator; s: Sym; recvType: CyType): int =
+  ## How far up from `recvType`'s class the class of proc `s`'s first
+  ## parameter is (0: the same class), or -1 when `s` can't take it.
+  result = -1
+  if s.params.len == 0: return
+  let want = stripConst(s.params[0])
+  let have = stripConst(recvType)
+  if want == nil or have == nil or want.kind != tkClass or
+      have.kind != tkClass:
+    return
+  var ti = t.typeInfoOf(have)
+  let wanted = t.typeInfoOf(want)
+  if wanted == nil: return
+  var depth = 0
+  while ti != nil:
+    if norm(ti.name) == norm(wanted.name): return depth
+    inc depth
+    ti =
+      if ti.base.len == 0: nil
+      elif ti.base in t.types: t.types[ti.base]
+      else: t.foreignTypes.getOrDefault(ti.base)
+
+proc isClass(ty: CyType): bool =
+  stripConst(ty) != nil and stripConst(ty).kind == tkClass
+
+proc takesClass(s: Sym): bool =
+  s.params.len > 0 and isClass(s.params[0])
+
+proc misfits(t: Translator; s: Sym; argType: CyType): bool =
+  ## Whether proc `s` can't take `argType`, a known class, first: its first
+  ## parameter is another class, or a C type. (A Python object or `auto`
+  ## takes anything.)
+  if s.kind != syProc or not isClass(argType) or s.params.len == 0 or
+      s.params[0] == nil:
+    return false
+  let p = stripConst(s.params[0])
+  case p.kind
+  of tkClass:
+    # A class this module can't see (an import cycle) may well take it.
+    t.typeInfoOf(p) != nil and t.receiveDepth(s, argType) < 0
+  of tkPrim, tkPtr, tkArray: true
+  else: false
+
+proc lookupProc(t: Translator; fname: string; argType: CyType): Sym =
+  ## `lookup`, choosing among a name's overloads the one whose first
+  ## parameter is nearest `argType`'s class.
+  result = t.lookup(fname)
+  let k = norm(fname)
+  if result == nil or result.kind != syProc or k notin t.overloads: return
+  if argType == nil: return
+  var best = -1
+  for o in t.overloads[k]:
+    let d =
+      if isClass(argType): t.receiveDepth(o, argType)
+      elif o.takesClass: -1
+      else: 0   # an overload for a C value or Python object
+    if d >= 0 and (best < 0 or d < best):
+      best = d
+      result = o
+
+proc ufcsProc(t: Translator; recvType: CyType; fname: string): (string, Sym) =
+  ## The proc `x.f(y)` (or `f(x, y)`) calls when `f` is not a method of x's
+  ## class: one of this module or from-imported, else (Nim's `import m`
+  ## brings in every exported name) one of an imported module, spelled
+  ## `m.f`. A proc whose first parameter is a class must take `x`; the one
+  ## for the class nearest x's wins, as Nim's overloading picks it.
+  let g = t.lookupProc(fname, recvType)
+  if g != nil and g.kind == syProc and not t.misfits(g, recvType):
+    return ("", g)
+  var best = -1
+  for alias, iface in t.modules:
+    let g = iface.globals.getOrDefault(norm(fname))
+    if g == nil or g.kind != syProc: continue
+    let d = t.receiveDepth(g, recvType)
+    if d >= 0 and (best < 0 or d < best or
+        (d == best and alias < result[0][0..^2])):
+      best = d
+      result = (alias & ".", g)
+
+proc anyProcNamed(t: Translator; fname: string): bool =
+  ## Whether some proc of this module or an imported one is named `fname`.
+  let g = t.lookup(fname)
+  if g != nil and g.kind == syProc: return true
+  for _, iface in t.modules:
+    let g = iface.globals.getOrDefault(norm(fname))
+    if g != nil and g.kind == syProc: return true
+
+proc ufcsTarget(t: var Translator; n: PNode; recvType: CyType;
+                fname: string): (string, Sym) =
+  ## `ufcsProc`, failing on a proc its module does not export, and on a
+  ## receiver of a class that no proc named `fname` takes.
+  result = t.ufcsProc(recvType, fname)
+  let g = result[1]
+  if g != nil and g.hidden:
+    t.fail(n, "proc " & fname & " is not exported by its module; declare " &
+      "it `" & fname & "*` to use it here")
+  elif g == nil and isClass(recvType):
+    let ti = t.typeInfoOf(recvType)
+    if ti == nil or t.memberOf(ti, fname) != nil: return
+    if t.anyProcNamed(fname):
+      t.fail(n, "no proc " & fname & " takes a " & pyAnn(recvType) &
+        ", and its class has no member " & fname)
+      return
+    # `x.f()` would be a Python attribute lookup, failing at run time, when
+    # the `f` meant is a proc of a module that was not imported.
+    for file, iface in ifaceCache:
+      let p = iface.globals.getOrDefault(norm(fname))
+      if p != nil and p.kind == syProc and t.receiveDepth(p, recvType) >= 0:
+        t.fail(n, "proc " & fname & " of module " & file.splitFile.name &
+          " takes a " & pyAnn(recvType) & "; import it to call it here")
+        return
+
+proc anyMember(t: Translator; name: string): Sym =
+  ## Member lookup when the receiver type is unknown: unique match wins.
+  var found: Sym
+  for ti in t.typeOrder:
+    let s = t.memberOf(ti, name)
+    if s != nil:
+      if found != nil and found.outName != s.outName: return nil
+      found = s
+  found
+
+# ---------------------------------------------------------------------------
+# types
+
+proc exprCode(t: var Translator; n: PNode): string
+proc typeOfExpr(t: var Translator; n: PNode): CyType
+
+proc typeHead(n: PNode): string =
+  ## Normalized head of a type expression: `typedesc` for `typedesc[X]`.
+  case n.kind
+  of nkBracketExpr: norm(identText(n[0]))
+  of nkIdent, nkAccQuoted: norm(identText(n))
+  else: ""
+
+proc qualifiedType(ti: TypeInfo; alias: string): CyType =
+  ## An imported module's type, spelled `alias.Name`.
+  result = CyType()
+  result[] = ti.typ[]
+  result.cName = alias & "." & ti.typ.cName
+  result.pyName = alias & "." & ti.typ.pyName
+
+proc pyGeneric(t: var Translator; n: PNode; c = false): string
+
+proc exPrec(t: var Translator; n: PNode; need: int;
+            expected: CyType = nil): string
+
+proc flagSetType(t: var Translator; n: PNode): CyType =
+  ## `set[E]` of an enum is a bit set, as in Nim: an unsigned integer just
+  ## wide enough for E's members. nil when `E` is not an enum of Nim's.
+  if n.len != 2: return nil
+  let elem = if n[1].kind == nkDotExpr: n[1][1] else: n[1]
+  if elem.kind notin {nkIdent, nkAccQuoted, nkSym}: return nil
+  let k = norm(identText(elem))
+  let ti = if k in t.types: t.types[k] else: t.foreignTypes.getOrDefault(k)
+  if ti == nil or ti.kind != okEnum or ti.extern != nil: return nil
+  var members: seq[string]
+  for f in ti.node[2].sons[1..^1]:
+    if f.kind == nkEnumFieldDef:
+      t.fail(n, "a `set` needs an enum without explicit values: " & ti.name)
+      return nil
+    members.add norm(nameDef(f).name)
+  if members.len > 64:
+    t.fail(n, "a `set` holds an enum of at most 64 members: " & ti.name)
+    return nil
+  let width = if members.len <= 8: "8" elif members.len <= 16: "16"
+              elif members.len <= 32: "32" else: "64"
+  result = CyType(kind: tkNamed, cName: "uint" & width & "_t",
+    pyName: "uint" & width & "_t", isInt: true, flags: members)
+
+proc isFlagSet(ty: CyType): bool = ty != nil and ty.flags.len > 0
+
+proc flagMask(t: var Translator; ty: CyType; n: PNode): string =
+  ## The bits of an enum member, or of a set literal of them, as a literal;
+  ## "" when `n` is neither (a set-typed expression).
+  var mask = 0'u64
+  let items = if n.kind == nkCurly: n.sons else: @[n]
+  for it in items:
+    let m = if it.kind == nkDotExpr: it[1] else: it
+    if m.kind notin {nkIdent, nkAccQuoted, nkSym}: return ""
+    let i = ty.flags.find(norm(identText(m)))
+    if i < 0:
+      if n.kind == nkCurly: t.fail(it, "not a member of this set's enum: " &
+        identText(m))
+      return ""
+    mask = mask or (1'u64 shl i)
+  $mask
+
+proc flagOperand(t: var Translator; ty: CyType; n: PNode; need: int): string =
+  let mask = t.flagMask(ty, n)
+  if mask.len > 0: mask else: t.exPrec(n, need)
+
+proc resolveType(t: var Translator; n: PNode): CyType =
+  case n.kind
+  of nkEmpty: nil
+  of nkIdent, nkAccQuoted, nkSym:
+    let name = identText(n)
+    let k = norm(name)
+    if k == "void": return voidType
+    if k == "auto": return nil
+    if k == "pointer": return newPtr(voidType)
+    if k == "cstring": return newPtr(charType)
+    if k in t.types:
+      let ti = t.types[k]
+      if ti.typ == nil: return newNamed(name)
+      return ti.typ
+    if k in t.qualified: return newNamed(t.qualified[k])
+    if k in t.pyValues:
+      return newPy(name)   # any object to Cython, as an annotation says
+    if k in t.fnPtrTypedefs: return newAlias(name, newPtr(voidType))
+    let p = primitive(k)
+    if p != nil: return p
+    let py = pythonType(k)
+    if py != nil: return py
+    let lc = libcType(name)
+    if lc != nil: return lc
+    if k == "Nonetype": return newPy("None")
+    newNamed(name)
+  of nkDotExpr:
+    let alias = identText(n[0])
+    let name = identText(n[1])
+    if alias in t.modules:
+      let iface = t.modules[alias]
+      let k = norm(name)
+      if k in iface.types and iface.types[k].typ != nil:
+        return qualifiedType(iface.types[k], alias)
+    newNamed(alias & "." & name)
+  of nkPtrTy:
+    if n.len == 0:
+      t.fail(n, "bare `ptr` is not a type")
+      return newPtr(voidType)
+    newPtr(t.resolveType(n[0]))
+  of nkProcTy:
+    let fp = n[0]
+    var params: seq[CyType]
+    var names: seq[string]
+    var varargs = false
+    for defs in fp.sons[1..^1]:
+      let pt = t.resolveType(defs[^2])
+      for nameNode in defs.sons[0..^3]:
+        let pname = identText(nameNode)
+        if typeHead(defs[^2]) == "varargs":
+          varargs = true
+          continue
+        params.add pt
+        names.add(if pname.startsWith("arg") and pname[3..^1].allCharsInSet(Digits): ""
+                  else: pname)
+    let ret = if fp[0].kind == nkEmpty: voidType else: t.resolveType(fp[0])
+    let fn = newFunc(ret, params, names, varargs)
+    let pr = pragmaTable(n[1])
+    if "noexcept" in pr:
+      t.fail(n, "{.noexcept.} is spelled {.raises: [].}")
+    if "raises" in pr and pr["raises"] != nil and pr["raises"].kind == nkBracket:
+      fn.hasRaises = true
+      fn.raises = t.raisesList(pr["raises"])
+      if fn.raises.len == 0: fn.size.add " noexcept"
+    if "nogil" in pr: fn.size.add " nogil"
+    fn
+  of nkBracketExpr:
+    let head = norm(identText(n[0]))
+    case head
+    of "Const", "Cconst": newConst(t.resolveType(n[1]))
+    of "Uncheckedarray": t.resolveType(n[1])
+    of "array":
+      if n.len != 3:
+        t.fail(n, "array needs a length and an element type")
+        return nil
+      newArray(t.resolveType(n[2]), t.exprCode(n[1]))
+    of "Memoryview": newMemView(t.resolveType(n[1]))
+    of "Memoryviewc": newMemView(t.resolveType(n[1]), contiguous = true)
+    of "Ornone":
+      let inner = t.resolveType(n[1])
+      if inner == nil: newPy("object | None") else: orNoneOf(inner)
+    of "seq": listType
+    of "set", "Hashset":
+      let bits = t.flagSetType(n)
+      if bits != nil: bits else: setType
+    of "Table", "Orderedtable": dictType
+    else:
+      let ty = newPy(t.pyGeneric(n))
+      ty.cName = t.pyGeneric(n, c = true)
+      if norm(identText(n[0])) in ["Pylistof", "Pysetof", "Pytupleof"] and
+          n.len == 2:
+        ty.elem = t.resolveType(n[1])
+      ty
+  of nkTupleConstr, nkPar, nkTupleTy:
+    let ty = newPy(t.pyGeneric(n))
+    ty.cName = t.pyGeneric(n, c = true)
+    ty
+  of nkVarTy:
+    t.fail(n, "`var T` has no Cython equivalent; use `ptr T` instead")
+    nil
+  of nkRefTy:
+    t.fail(n, "`ref T` outside an object definition is unsupported; " &
+      "use the class name")
+    nil
+  else:
+    t.fail(n, "unsupported type expression: " & $n.kind)
+    nil
+
+proc pyGeneric(t: var Translator; n: PNode; c = false): string =
+  ## Python generic annotations: `PyListOf[T]` -> `list[T]`,
+  ## `PyTupleOf[T]` -> `tuple[T, ...]`, `(A, B)` -> `tuple[A, B]`,
+  ## `PyUnion[A, NoneType]` -> `A | None`, `Iterator[T]` -> `Iterator[T]`.
+  proc arg(t: var Translator; x: PNode; c: bool): string =
+    let ty = t.resolveType(x)
+    if ty == nil: "object"
+    elif ty.kind == tkVoid: "None"
+    elif ty.kind in {tkPtr, tkConst, tkArray, tkMemView, tkFunc} or c and
+        ty.kind == tkPrim: cDecl(ty)
+    else: (if c: ty.cName else: ty.pyName) & (if ty.orNone: " | None" else: "")
+  case n.kind
+  of nkTupleConstr, nkPar, nkTupleTy:
+    "tuple[" & n.sons.mapIt(t.arg(it, c)).join(", ") & "]"
+  of nkBracketExpr:
+    let args = n.sons[1..^1].mapIt(t.arg(it, c))
+    case norm(identText(n[0]))
+    of "Pylistof": "list[" & args.join(", ") & "]"
+    of "Pysetof": "set[" & args.join(", ") & "]"
+    of "Pydictof": "dict[" & args.join(", ") & "]"
+    of "Pytupleof": "tuple[" & args.join(", ") & ", ...]"
+    of "Pyunion": args.join(" | ")
+    else:
+      let head = t.resolveType(n[0])
+      (if head != nil: head.pyName else: identText(n[0])) & "[" &
+        args.join(", ") & "]"
+  else: ""
+
+proc looksLikeType(t: Translator; n: PNode): bool =
+  case n.kind
+  of nkPtrTy, nkBracketExpr, nkVarTy: true
+  of nkIdent, nkAccQuoted:
+    let k = norm(identText(n))
+    k in t.types or primitive(k) != nil or pythonType(k) != nil or
+      k in ["void", "pointer", "cstring"]
+  else: false
+
+# ---------------------------------------------------------------------------
+# collection pass
+
+proc computePushed(t: var Translator; module: PNode) =
+  ## Records the pragmas `{.push.}`ed at every top-level statement.
+  var stack: seq[Table[string, PNode]]
+  for n in module:
+    if n.kind == nkPragma and n.len > 0:
+      let head = norm(identText(if n[0].kind == nkExprColonExpr: n[0][0]
+                                else: n[0]))
+      if head == "push":
+        var tab = if stack.len > 0: stack[^1] else: initTable[string, PNode]()
+        for k, v in pragmaTable(n): tab[k] = v
+        tab.del "push"
+        stack.add tab
+      elif head == "pop" and stack.len > 0:
+        discard stack.pop
+    t.pushed.add(if stack.len > 0: stack[^1] else: initTable[string, PNode]())
+
+proc merged(base, own: Table[string, PNode]): Table[string, PNode] =
+  result = base
+  for k, v in own: result[k] = v
+
+proc strPragma(pr: Table[string, PNode]; key: string): string =
+  let v = pr.getOrDefault(key)
+  if v != nil and v.kind in {nkStrLit..nkTripleStrLit}: v.strVal else: ""
+
+proc externOf(pr: Table[string, PNode]; nimName: string; isType = false): Extern =
+  ## nil unless the pragmas make this an imported C declaration.
+  if "importc" notin pr: return nil
+  result = Extern(header: strPragma(pr, "header"))
+  var cname = strPragma(pr, "importc")
+  if isType:
+    for kw in ["struct", "union", "enum"]:
+      if cname.startsWith(kw & " "):
+        result.keyword = kw
+        cname = cname[kw.len + 1 .. ^1].strip
+    if result.keyword.len == 0 and "union" in pr: result.keyword = "ctypedef union"
+  if cname != nimName: result.cname = cname
+
+proc collectImport(t: var Translator; n: PNode)
+
+proc modulePath(t: var Translator; n: PNode): seq[string] =
+  case n.kind
+  of nkIdent, nkAccQuoted: @[identText(n)]
+  of nkStrLit..nkTripleStrLit: n.strVal.split('/')
+  of nkInfix:
+    if identText(n[0]) == "/": t.modulePath(n[1]) & t.modulePath(n[2])
+    else:
+      t.fail(n, "unsupported module path")
+      @[]
+  of nkPrefix:
+    t.fail(n, "relative module paths are unsupported")
+    @[]
+  of nkDotExpr: t.modulePath(n[0]) & t.modulePath(n[1])
+  else:
+    t.fail(n, "unsupported module path: " & $n.kind)
+    @[]
+
+proc splitAlias(t: var Translator; n: PNode): (seq[string], string) =
+  if n.kind == nkInfix and identText(n[0]) == "as":
+    (t.modulePath(n[1]), identText(n[2]))
+  else:
+    (t.modulePath(n), "")
+
+proc collect(t: var Translator; module: PNode)
+
+proc findModule(t: Translator; path: seq[string]): string =
+  ## The `.nim` file of a cimported module, or "" (e.g. `libc/stdint`).
+  let rel = path.join($DirSep) & ".nim"
+  for dir in @[t.dir] & t.searchPaths:
+    let f = dir / rel
+    if fileExists(f): return absolutePath(f)
+
+proc loadIface(t: Translator; file: string): Iface =
+  if file in ifaceCache: return ifaceCache[file]
+  result = Iface()
+  ifaceCache[file] = result   # before collecting: import cycles see it empty
+  let parsed = parseNim(readFile(file), file)
+  var sub = Translator(filename: file, dir: parentDir(file),
+    searchPaths: t.searchPaths)
+  sub.pushScope()
+  sub.collect(parsed.tree)
+  for k, ti in sub.types:
+    if not ti.foreign and ti.kind == okClass and not ti.pyclass:
+      # As in Nim, a field without `*` is the declaring module's own. (It
+      # is in the .pxd all the same: Cython needs the whole layout there.)
+      # `{.public.}` and `{.readonly.}` fields are open to all through Python.
+      for k, f in ti.fields:
+        if not f.exported and ti.fieldVis.getOrDefault(k).len == 0:
+          f.hidden = true
+    ti.foreign = true
+    result.types[k] = ti
+  for k, v in sub.globals:
+    # As in Nim, a proc without `*` is its module's own (and is not in
+    # its .pxd).
+    if v.kind == syProc and not v.exported: v.hidden = true
+    result.globals[k] = v
+
+proc useIface(t: var Translator; iface: Iface; alias: string;
+              names: seq[string] = @[]) =
+  ## Makes an imported module's declarations known: under `alias.` when
+  ## given, else (from-imports) the listed names unqualified.
+  for k, ti in iface.types:
+    if k notin t.foreignTypes: t.foreignTypes[k] = ti
+  if alias.len > 0:
+    t.modules[alias] = iface
+  for name in names:
+    let k = norm(name)
+    if k in iface.types:
+      if k notin t.types: t.types[k] = iface.types[k]
+    elif k in iface.globals:
+      t.globals[k] = iface.globals[k]
+
+proc addImport(t: var Translator; n: PNode; path: seq[string]; alias: string) =
+  ## `import m` is a cimport; `import py/m` is a regular Python import.
+  if path.len == 0: return
+  if path[0] == "cython" and path.len == 1:
+    t.moduleAliases.incl "cython"
+    return
+  if path[0] == "std" or path[0] == "nimtocy":
+    return   # Nim-side imports for the checker (std/..., nimtocy/cy)
+  let asPart = if alias.len > 0: " as " & alias else: ""
+  let local = if alias.len > 0: alias else: path[^1]
+  t.moduleAliases.incl local
+  if path[0] == "py":
+    let mods = path[1..^1]
+    if mods.len == 0:
+      t.fail(n, "missing module after py/")
+      return
+    t.pyImports.add "import " & mods.join(".") & asPart
+    return
+  let file = t.findModule(path)
+  if file.len > 0: t.useIface(t.loadIface(file), local)
+  else: t.cModules[local] = path[0]
+  if path.len == 1:
+    t.cimportsPxd.add "cimport " & path[0] & asPart
+    t.cimportsPy.add "from cython.cimports import " & path[0] & asPart
+  else:
+    let pkg = path[0..^2].join(".")
+    t.cimportsPxd.add "from " & pkg & " cimport " & path[^1] & asPart
+    t.cimportsPy.add "from cython.cimports." & pkg & " import " & path[^1] &
+      asPart
+
+proc importName(n: PNode): (string, string) =
+  ## `name` or `name as alias` in a from-import list.
+  if n.kind == nkInfix and identText(n[0]) == "as":
+    (identText(n[1]), identText(n[2]))
+  else:
+    (identText(n), "")
+
+proc renamedOverload(g: Sym; name, module: string): Sym =
+  ## A copy of the imported proc `g`, spelled `module_name`.
+  result = Sym()
+  result[] = g[]
+  result.outName = module & "_" & name
+
+proc addOverload(t: var Translator; k: string; known, added: Sym) =
+  if k notin t.overloads: t.overloads[k] = @[known]
+  t.overloads[k].add added
+
+proc renameImported(t: var Translator; k: string; imported, local: Sym) =
+  ## A proc of this module overloads the from-imported `f`: import that as
+  ## `module_f` instead.
+  let (pyLine, name, module) = t.importedProcs[k]
+  t.importedProcs.del k
+  let renamed = renamedOverload(imported, name, module)
+  if k in t.overloads:
+    for o in t.overloads[k].mitems:
+      if o == imported: o = renamed
+  t.addOverload(k, renamed, local)
+  for (lines, start) in [(addr t.cimportsPy, pyLine),
+      (addr t.cimportsPxd, "from " & pyLine["from cython.cimports.".len ..
+        ^(" import ".len + 1)] & " cimport ")]:
+    for line in lines[].mitems:
+      if line.startsWith(start):
+        line = start & line[start.len .. ^1].split(", ").mapIt(
+          if it == name: name & " as " & renamed.outName else: it).join(", ")
+
+proc collectImport(t: var Translator; n: PNode) =
+  case n.kind
+  of nkImportStmt:
+    for it in n:
+      if it.kind == nkImportExceptStmt:
+        t.fail(it, "`import ... except` is unsupported")
+        continue
+      let (path, alias) = t.splitAlias(it)
+      t.addImport(it, path, alias)
+  of nkFromStmt:
+    let (path, alias) = t.splitAlias(n[0])
+    if path.len == 0 or path[0] in ["std", "nimtocy"]: return
+    var names, spelled: seq[string]
+    for it in n.sons[1..^1]:
+      let (name, asName) = importName(it)
+      names.add name
+      spelled.add(if asName.len > 0: name & " as " & asName else: name)
+      if asName.len > 0: t.qualified[norm(asName)] = asName
+    if alias.len > 0:
+      # `from libav as lib import AVCodec` -> `cimport libav as lib`, and
+      # every listed name is spelled `lib.AVCodec` in the output.
+      t.addImport(n, path, alias)
+      for name in names: t.qualified[norm(name)] = alias & "." & name
+    elif path[0] == "py":
+      t.pyImports.add "from " & path[1..^1].join(".") & " import " &
+        spelled.join(", ")
+      for name in names: t.moduleAliases.incl name
+      for it in n.sons[1..^1]:
+        let (name, asName) = importName(it)
+        t.pyValues.incl norm(if asName.len > 0: asName else: name)
+    else:
+      let m = path.join(".")
+      let file = t.findModule(path)
+      let iface = if file.len > 0: t.loadIface(file) else: nil
+      let pyLine = "from cython.cimports." & m & " import "
+      var known, listed: seq[string]
+      for i, name in names:
+        let k = norm(name)
+        let g = if iface != nil: iface.globals.getOrDefault(k) else: nil
+        if g == nil and iface != nil and
+            toSeq(iface.types.values).anyIt(it.methods.anyIt(
+              norm(it.node[0].identText) == k)):
+          continue   # a method: Nim needs it imported, Python does not
+        listed.add spelled[i]
+        if g == nil or g.kind != syProc or spelled[i] != name:
+          known.add name
+          continue
+        let prev = t.globals.getOrDefault(k)
+        if prev != nil and prev.kind == syProc:
+          # Nim overloads this `f` with one already here; Python needs a
+          # name for each.
+          let renamed = renamedOverload(g, name, path[^1])
+          t.addOverload(k, prev, renamed)
+          listed[^1] = name & " as " & renamed.outName
+        else:
+          t.importedProcs[k] = (pyLine, name, path[^1])
+          known.add name
+      if iface == nil:
+        for name in names: t.cNames[norm(name)] = path[0]
+      if listed.len > 0:
+        t.cimportsPxd.add "from " & m & " cimport " & listed.join(", ")
+        t.cimportsPy.add pyLine & listed.join(", ")
+      if iface != nil: t.useIface(iface, "", known)
+  of nkExportStmt:
+    # `export Name`: a cimported name that is part of this module's .pxd
+    for it in n:
+      if it.kind in {nkIdent, nkAccQuoted}: t.pxdExports.incl identText(it)
+      else: t.fail(it, "export: expected a name")
+  of nkIncludeStmt:
+    for it in n:
+      let path = t.modulePath(it)
+      t.includes.add path.join("/")
+      let file = t.findModule(path)
+      if file.len > 0:
+        let iface = t.loadIface(file)
+        t.useIface(iface, "")
+        for k, ti in iface.types:
+          if k notin t.types: t.types[k] = ti
+        for k, v in iface.globals:
+          if k notin t.globals: t.globals[k] = v
+  else: discard
+
+proc pragmaList(n: PNode): seq[PNode] =
+  if n != nil and n.kind == nkPragma: n.sons else: @[]
+
+proc pragmaKey(p: PNode): string =
+  norm(identText(if p.kind == nkExprColonExpr: p[0] else: p))
+
+proc registerTypeName(t: var Translator; td: PNode;
+                      pushed: Table[string, PNode]) =
+  let nd = nameDef(td[0])
+  if td[1].kind != nkEmpty:
+    t.fail(td, "generic types are unsupported")
+  var body = td[2]
+  var kind = okAlias
+  var typ: CyType
+  case body.kind
+  of nkRefTy:
+    if body.len > 0 and body[0].kind == nkObjectTy:
+      kind = okClass
+      typ = newClass(nd.name)
+  of nkObjectTy:
+    kind = okStruct
+    typ = newNamed(nd.name)
+  of nkEnumTy:
+    kind = okEnum
+    typ = newNamed(nd.name)
+    typ.isInt = true
+  else: discard
+  let pr = merged(pushed, nd.pragmas)
+  let ti = TypeInfo(kind: kind, name: nd.name, node: td, typ: typ,
+    doc: td.comment, extern: externOf(pr, nd.name, isType = true),
+    exported: nd.exported)
+  if td[0].kind == nkPragmaExpr: ti.pragmas = pragmaList(td[0][1])
+  ti.pyclass = "pyclass" in pr
+  ti.final = "final" in pr
+  ti.anonymous = "anonymous" in pr
+  ti.cpdefEnum = "cpdef" in pr
+  ti.incomplete = "incompletestruct" in pr
+  if ti.pyclass:
+    ti.typ = newPy(nd.name)
+  if kind in {okClass, okStruct}:
+    let obj = if kind == okClass: body[0] else: body
+    if obj.len > 2 and obj[2].kind == nkRecList and obj[2].comment.len > 0:
+      ti.doc = obj[2].comment
+  if ti.extern != nil:
+    if kind == okClass:
+      t.fail(td, "an imported C type must be `object`, not `ref object`")
+    t.externs.add ExternItem(kind: eiType, header: ti.extern.header, ti: ti,
+      node: td, verbatim: strPragma(pr, "verbatim"))
+  if ti.anonymous and kind != okEnum:
+    t.fail(td, "{.anonymous.} is for enums")
+  # A bodiless redeclaration (another header's forward declaration) is still
+  # emitted, but must not hide the fields of the full one.
+  if not (ti.incomplete and norm(nd.name) in t.types):
+    t.types[norm(nd.name)] = ti
+  t.typeOrder.add ti
+
+proc fillType(t: var Translator; ti: TypeInfo) =
+  let body = ti.node[2]
+  case ti.kind
+  of okAlias:
+    if body.kind == nkInfix and identText(body[0]) == "|":
+      # `type X = A | B`: a union of Python types. Python sees a
+      # `TypeAlias`; a value of it is any object to Cython.
+      proc alternatives(t: var Translator; n: PNode; into: var seq[CyType]) =
+        if n.kind == nkInfix and identText(n[0]) == "|":
+          alternatives(t, n[1], into)
+          alternatives(t, n[2], into)
+        elif n.kind == nkPar and n.len == 1: alternatives(t, n[0], into)
+        else:
+          let alt = t.resolveType(n)
+          if alt == nil or stripConst(alt).kind notin {tkPy, tkClass, tkNamed}:
+            t.fail(n, "a union's alternatives are Python types")
+          else: into.add alt
+      alternatives(t, body, ti.union)
+      ti.typ = newPy("object")
+      return
+    let target = t.resolveType(body)
+    ti.typ =
+      if target == nil: newNamed(ti.name)
+      elif stripConst(target).kind in {tkPy, tkClass}: target
+      else: newAlias(ti.name, target)
+  of okEnum:
+    for f in body.sons[1..^1]:
+      let nameNode = if f.kind == nkEnumFieldDef: f[0] else: f
+      let nd = nameDef(nameNode)
+      t.globals[norm(nd.name)] = Sym(kind: syEnumField, outName: nd.name,
+        typ: ti.typ)
+  of okClass, okStruct:
+    let obj = if ti.kind == okClass: body[0] else: body
+    if ti.pyclass:
+      for p in ti.pragmas:
+        if pragmaKey(p) == "bases" and p.kind == nkExprColonExpr:
+          ti.pyBases = p[1].sons
+      if obj[1].kind != nkEmpty: ti.pyBases.insert(obj[1][0], 0)
+      if obj[2].kind == nkRecList:
+        for defs in obj[2]:
+          if defs.kind == nkIdentDefs: ti.attrs.add defs
+          elif defs.kind != nkEmpty:
+            t.fail(defs, "unsupported class attribute syntax")
+      return
+    if obj[1].kind != nkEmpty:
+      if ti.kind == okStruct:
+        t.fail(obj, "`object of` needs `ref object of` (a cdef class)")
+      elif norm(identText(obj[1][0])) == norm("RootObj"):
+        discard   # Nim needs `of RootObj` to allow inheritance; no base here
+      else:
+        ti.base = norm(identText(obj[1][0]))
+        if ti.base notin t.types:
+          ti.base = ""
+          t.fail(obj[1], "unknown base class: " & identText(obj[1][0]))
+    if obj[2].kind == nkRecList:
+      for defs in obj[2]:
+        if defs.kind != nkIdentDefs:
+          t.fail(defs, "unsupported object field syntax (case objects?)")
+          continue
+        let ft = t.resolveType(defs[^2])
+        for nameNode in defs.sons[0..^3]:
+          let nd = nameDef(nameNode)
+          let k = norm(identText(nameNode))
+          ti.fields[k] = Sym(kind: syField, outName: nd.name, typ: ft,
+            exported: nd.exported, owner: ti.name)
+          ti.fieldVis[k] =
+            if "readonly" in nd.pragmas: "readonly"
+            elif "public" in nd.pragmas: "public"
+            elif nd.exported and ti.kind == okClass and not ti.exported:
+              "public"
+            else: ""
+          if defs.comment.len > 0: ti.fieldDocs[k] = defs.comment
+
+proc exceptSpec(t: var Translator; info: ProcInfo; suffixForPxd: bool): string
+
+proc isDunder(name: string): bool
+proc shownName(info: ProcInfo): string
+proc nameRef(t: var Translator; n: PNode): string
+proc calleeSym(t: var Translator; n: PNode): Sym
+
+proc raisesList(t: var Translator; lst: PNode): seq[string] =
+  ## The exceptions a `{.raises: [...].}` list names, by Python name. As in
+  ## Nim's effect system, defects are not tracked.
+  for e in lst:
+    if e.kind notin {nkIdent, nkAccQuoted, nkDotExpr}:
+      t.fail(e, "{.raises.} lists exception classes")
+    elif norm(identText(if e.kind == nkDotExpr: e[1] else: e)) notin
+        ["Defect", "AssertionDefect", "IndexDefect", "RangeDefect",
+         "OverflowDefect", "DivByZeroDefect", "NilAccessDefect",
+         "ObjectConversionDefect"].mapIt(norm(it)):
+      result.add t.excName(e)
+
+proc excName(t: var Translator; n: PNode): string =
+  ## The Python name of an exception class named in `{.raises.}`, a `raise`
+  ## or an `except`: `ValueError`, `CatchableError` -> `Exception`.
+  if n.kind in {nkIdent, nkAccQuoted, nkDotExpr}:
+    let name = if n.kind == nkDotExpr: identText(n[1]) else: identText(n)
+    let k = norm(name)
+    if k in ["IOError", "EnvironmentError"].mapIt(norm(it)): return "OSError"
+    for (nimName, pyName) in exceptionNames:
+      if norm(nimName) == k: return pyName
+    if k in t.types: return t.types[k].name
+    return name
+  "Exception"
+
+proc uniqueMember(t: var Translator; n: PNode; owner: TypeInfo;
+                  info: ProcInfo): bool =
+  ## Whether method `info` can join class `owner`: Python keeps only the last
+  ## of two methods of one name, and Nim, which ignores case and `_` after
+  ## the first letter, would see two procs of one name as overloads.
+  let special = isDunder(info.name)
+  for m in owner.methods:
+    if m.isSetter != info.isSetter: continue   # a property and its setter
+    let sameOut = m.name == info.name
+    let sameNim = norm(m.nimName) == norm(info.nimName) and
+      not special and not isDunder(m.name)
+    if not (sameOut or sameNim): continue
+    let at = "class " & owner.name & " already has " & shownName(m) &
+      ", at line " & $lineOf(m.node)
+    if special and sameOut:
+      t.fail(n, at & "; Python has one " & info.name & " per class, so " &
+        "merge them into one proc")
+    elif sameNim and m.nimName != info.nimName:
+      t.fail(n, at & " (to Nim, `" & m.nimName & "` and `" & info.nimName &
+        "` are one name); Python has no overloads, so rename one")
+    elif not sameOut:
+      t.fail(n, at & "; Nim would see two overloads of " & info.nimName &
+        ", which a call can't tell apart here, so rename one")
+    else:
+      t.fail(n, at & "; Python has no overloads, so rename one")
+    return false
+  if not info.isSetter and norm(info.name) in owner.fields:
+    t.fail(n, "class " & owner.name & " has a field " & info.name &
+      "; a method of that name would hide it, so rename one")
+    return false
+  if info.isSetter and not owner.methods.anyIt(it.name == info.name and
+      it.isProperty and not it.isSetter):
+    t.fail(n, "`" & info.nimName & "` sets a property; declare the " &
+      "{.property.} `" & info.name & "` before it")
+    return false
+  # A subclass's method must be spelled as its base's: Python sees two names
+  # where Nim sees an override.
+  var base = owner.base
+  while base.len > 0:
+    let ti = if base in t.types: t.types[base]
+             else: t.foreignTypes.getOrDefault(base)
+    if ti == nil: break
+    for m in ti.methods:
+      if m.isSetter == info.isSetter and not special and
+          not isDunder(m.name) and
+          norm(m.nimName) == norm(info.nimName) and m.name != info.name:
+        t.fail(n, shownName(info) & " overrides " & shownName(m) & " of " &
+          ti.name & "; spell it as the base does, the name Python sees")
+        return false
+    base = ti.base
+  true
+
+proc isDunder(name: string): bool =
+  name.len > 4 and name.startsWith("__") and name.endsWith("__")
+
+proc shownName(info: ProcInfo): string =
+  ## A proc's name as written, and as Python sees it where that differs:
+  ## `` `=eq` (__eq__) ``, `` `[]` (__getitem__) ``, `` `f` (exported as f1) ``.
+  var written = info.nimName
+  if written == info.name and isDunder(written) and written[2..^3] in pyHooks:
+    written = "=" & written[2..^3]   # `=eq` reads back as `__eq__`
+  if written == info.name or (info.isSetter and written == info.name & "="):
+    "`" & written & "`"
+  elif isDunder(info.name): "`" & written & "` (" & info.name & ")"
+  else: "`" & written & "` (exported as " & info.name & ")"
+
+proc collectProc(t: var Translator; n: PNode; pushed: Table[string, PNode];
+                 nested = false) =
+  let nd = nameDef(n[0])
+  var pr = merged(pushed, pragmaTable(n[4]))
+  for k, v in nameDef(n[0]).pragmas: pr[k] = v
+  if "compiletime" in pr:
+    # Plain Nim, run by Nim itself when translating: calls are replaced by
+    # their result (see `compileTimeCall`), and nothing is emitted.
+    if nested: t.fail(n, "a {.compileTime.} proc must be at module level")
+    t.ctProcs[norm(nd.name)] = n
+    return
+  if n[2].kind != nkEmpty:
+    t.fail(n, "generic procs are unsupported")
+    return
+  var outName = nd.name
+  if "exportc" in pr and pr["exportc"] != nil and
+      pr["exportc"].kind in {nkStrLit..nkTripleStrLit}:
+    outName = pr["exportc"].strVal
+  # Hook-style names for a class's constructors and destructor: `=init` is
+  # `__init__`, `=cinit` is a cdef class's `__cinit__`, and `=destroy`
+  # (Nim's own hook) is its `__dealloc__`.
+  let isHook = outName in ["=init", "__init__", "=cinit", "=destroy"]
+  if isHook:
+    outName = case outName
+      of "=init", "__init__": "__init__"
+      of "=cinit": "__cinit__"
+      else: "__dealloc__"
+  let info = ProcInfo(node: n, name: outName, nimName: nd.name,
+    exported: nd.exported)
+  if outName.len > 1 and outName.endsWith("=") and outName != "[]=" and
+      n.kind != nkIteratorDef:
+    info.isSetter = true
+    info.name = outName[0..^2]
+  info.isIter = n.kind == nkIteratorDef
+  info.flavor =
+    if "cpdef" in pr: pfCpdef
+    elif "def" in pr or "py" in pr or isHook: pfDef
+    else: pfCdef
+  info.inline = "inline" in pr
+  info.nogil = "nogil" in pr
+  if "noexcept" in pr:
+    t.fail(n, "{.noexcept.} is spelled {.raises: [].} (checked, and " &
+      "emitted as Cython's noexcept)")
+  if "raises" in pr:
+    info.hasRaises = true
+    let lst = pr["raises"]
+    if lst == nil or lst.kind != nkBracket:
+      t.fail(n, "{.raises.} takes a list: {.raises: [ValueError].}")
+      info.hasRaises = false
+    else:
+      info.raises = t.raisesList(lst)
+  info.withGil = "withgil" in pr
+  info.varargs = "varargs" in pr
+  info.isProperty = "property" in pr
+  info.isStatic = "staticmethod" in pr
+  info.isClassMethod = "classmethod" in pr
+  if "exceptval" in pr: info.exceptval = pr["exceptval"]
+  if "exceptvalcheck" in pr:
+    info.exceptval = pr["exceptvalcheck"]
+    info.exceptCheck = true
+  info.extern = externOf(pr, nd.name)
+  if info.extern != nil:
+    info.name = nd.name
+    if n.kind == nkMethodDef:
+      t.fail(n, "an imported C function cannot be a method")
+  elif n[6].kind == nkEmpty:
+    return   # forward declaration; the definition is emitted later
+  let fp = n[3]
+  if fp[0].kind != nkEmpty and typeHead(fp[0]) == "auto":
+    info.autoRet = true
+  else:
+    info.ret = if fp[0].kind == nkEmpty: nil else: t.resolveType(fp[0])
+  var ownerName = ""
+  for i, defs in fp.sons[1..^1]:
+    let tn = defs[^2]
+    if tn.kind == nkVarTy:
+      # `x: var T`: passed by reference, as Nim does to a C function: a
+      # pointer, read and written as `x[0]`, that callers fill with
+      # `cython.address(arg)`.
+      var pt = t.resolveType(tn[0])
+      if pt == nil: continue
+      if stripConst(pt).kind notin {tkPrim, tkNamed, tkPtr}:
+        t.fail(defs, "`var " & pyAnn(pt) & "`: only a C type can be passed " &
+          "by reference; a Python object cannot")
+      elif info.flavor != pfCdef and info.extern == nil:
+        t.fail(defs, "a `var` parameter needs a cdef proc: Python callers " &
+          "cannot pass a variable by reference")
+      else:
+        pt = newPtr(pt)
+        pt.byRef = true
+      for nameNode in defs.sons[0..^3]:
+        info.params.add Param(name: identText(nameNode), typ: pt,
+          default: defs[^1], kind: pkNormal)
+      continue
+    let head = typeHead(tn)
+    var kind = pkNormal
+    var pt: CyType = nil
+    case head
+    of "auto": discard
+    of "varargs":
+      kind = pkVarargs
+      if tn.kind == nkBracketExpr and typeHead(tn[1]) != "Pyobject":
+        pt = t.resolveType(tn[1])
+    of "Pykwargs": kind = pkKwargs
+    of "Kwonly": kind = pkKwOnly
+    of "Posonly": kind = pkPosOnly
+    of "typedesc":
+      if i == 0 and tn.kind == nkBracketExpr:
+        ownerName = identText(tn[1])
+        if not (info.isStatic or info.isClassMethod):
+          t.fail(defs, "a typedesc parameter needs {.staticmethod.} or " &
+            "{.classmethod.}")
+        for nameNode in defs.sons[0..^3]:
+          let pname = identText(nameNode)
+          if info.isClassMethod:
+            info.params.add Param(name: pname, typ: nil, default: defs[^1])
+        continue
+      t.fail(defs, "typedesc is only for the first parameter")
+    else:
+      if tn.kind != nkEmpty: pt = t.resolveType(tn)
+    if pt == nil and kind == pkNormal and defs[^1].kind != nkEmpty and
+        tn.kind == nkEmpty:
+      pt = t.typeOfExpr(defs[^1])
+    for nameNode in defs.sons[0..^3]:
+      info.params.add Param(name: identText(nameNode), typ: pt,
+        default: defs[^1], kind: kind)
+  # Methods: a first parameter `self: C` (or a typedesc) of a class
+  # declared in this module.
+  if ownerName.len == 0 and info.params.len > 0 and
+      info.params[0].name == "self" and fp.len > 1 and
+      fp[1][^2].kind != nkEmpty:
+    ownerName = identText(fp[1][^2])
+  var owner: TypeInfo = nil
+  if ownerName.len > 0:
+    owner = t.types.getOrDefault(norm(ownerName))
+    if owner != nil and (owner.foreign or owner.kind != okClass):
+      owner = nil
+  if info.extern != nil or nested:
+    owner = nil   # an imported C function or a closure: no method
+  if n.kind == nkMethodDef and owner == nil and info.extern == nil:
+    t.fail(n, "a method's first parameter must be a class of this module")
+    return
+  if (info.isStatic or info.isClassMethod or info.isProperty or
+      info.isSetter) and owner == nil:
+    t.fail(n, "a static/class method or property needs a class of this " &
+      "module as its first parameter")
+    return
+  if owner != nil and info.extern == nil:
+    # Nim's names for what Python spells as special methods: a class's own
+    # `=repr`, `=bool`, `=eq`, `=hash`, `$`, `len`, `[]`, `[]=`, `=del`, `contains`, the
+    # buffer protocol's `=getbuffer`/`=releasebuffer` and `items` iterator.
+    let special =
+      if info.isIter:
+        (if info.name == "items" and info.params.len == 1: "__iter__" else: "")
+      else:
+        case info.name & "/" & $info.params.len
+        of "=repr/1": "__repr__"
+        of "=bool/1": "__bool__"
+        of "$/1": "__str__"
+        of "len/1": "__len__"
+        of "[]/2": "__getitem__"
+        of "[]=/3": "__setitem__"
+        of "=del/2": "__delitem__"
+        of "=del/1": "__del__"
+        of "contains/2": "__contains__"
+        of "=getbuffer/3": "__getbuffer__"
+        of "=releasebuffer/2": "__releasebuffer__"
+        else: ""
+    if special.len > 0:
+      info.name = special
+      info.flavor = pfDef
+    elif info.name.len > 4 and info.name.startsWith("__") and
+        info.name.endsWith("__"):
+      info.flavor = pfDef   # `=lt` and the like: Python calls them
+  if owner != nil and owner.pyclass: info.flavor = pfDef
+  if n.kind == nkMethodDef and info.name.len > 4 and
+      info.name.startsWith("__") and info.name.endsWith("__"):
+    # Python finds a special method through the type's slot, overriding it
+    # itself; there is no vtable entry for `method` to claim.
+    t.fail(n, shownName(info) & " is a special method, which Python dispatches " &
+      "itself; declare it with `proc`")
+    return
+  if info.isProperty or info.isSetter or info.isIter:
+    if info.flavor == pfCdef and "cpdef" notin pr and owner != nil:
+      info.flavor = pfDef
+  var asFunction = false
+  if owner != nil and n.kind != nkMethodDef and info.extern == nil and
+      not (info.isStatic or info.isClassMethod):
+    # Only `method` puts a proc in the class's vtable (a cdef or cpdef
+    # method); a cdef proc taking `self: C` is a plain function of the
+    # module. Python methods (`def`, properties, special methods) are the
+    # class's own either way.
+    case info.flavor
+    of pfCpdef:
+      t.fail(n, "a cpdef proc of class " & owner.name & " is a method in " &
+        "its vtable; declare it with `method`")
+      return
+    of pfCdef:
+      # Nim would dispatch `x.f()` to the method of x's class (or a
+      # base's) of that name; Cython would too, never reaching this proc.
+      let m = t.memberOf(owner, info.name)
+      if m != nil and m.kind == syMethod:
+        t.fail(n, "proc " & info.name & " of class " & owner.name & " has " &
+          "the name of a method of " & owner.name & " or a base; declare " &
+          "it with `method` to override it, or rename it")
+        return
+      owner = nil
+      asFunction = true
+    of pfDef: discard
+  if info.flavor != pfCdef and info.extern == nil:
+    # cpdef/def procs get a Python-callable entry point; Cython can't convert
+    # Python objects to C pointers/arrays there.
+    let special = info.name.startsWith("__") and info.name.endsWith("__")
+    for i, p in info.params:
+      if owner != nil and i == 0 or special: continue
+      if p.typ != nil and stripConst(p.typ).kind in {tkPtr, tkArray}:
+        t.fail(n, "parameter '" & p.name & "' has a C pointer/array type, " &
+          "but " & $info.flavor & " procs are callable from Python; " &
+          "make the proc cdef (drop {." & $info.flavor & ".})")
+    if info.ret != nil and stripConst(info.ret).kind in {tkPtr, tkArray}:
+      t.fail(n, "a " & $info.flavor & " proc cannot return a C pointer/array")
+  # Decorators, in pragma order (the flavor first).
+  case info.flavor
+  of pfCdef:
+    if info.extern == nil: info.decorators.add "@cython.cfunc"
+  of pfCpdef: info.decorators.add "@cython.ccall"
+  of pfDef: discard
+  # `{.raises: [].}`: nothing escapes, which Cython spells `noexcept` (a
+  # Python function always reports its exceptions).
+  if owner != nil and (if n.kind == nkMethodDef: "base" notin pr
+                       else: info.flavor != pfCdef):
+    # An override raises no more than the method it overrides: a `method`'s
+    # in the vtable, or a Python method's, which Python looks up.
+    var base = owner.base
+    var found: ProcInfo = nil
+    var foundIn = ""
+    while base.len > 0 and found == nil:
+      let ti = if base in t.types: t.types[base]
+               else: t.foreignTypes.getOrDefault(base)
+      if ti == nil: break
+      for m in ti.methods:
+        if norm(m.nimName) == norm(info.nimName) and m.hasRaises and
+            m.isSetter == info.isSetter and
+            (m.flavor == pfCdef) == (info.flavor == pfCdef):
+          found = m
+          foundIn = ti.name
+      base = ti.base
+    if found != nil:
+      if not info.hasRaises:
+        info.hasRaises = true
+        info.raises = found.raises
+        info.raisesFrom = foundIn & "." & found.nimName
+      else:
+        for e in info.raises:
+          if not found.raises.anyIt(t.excIsA(e, it)):
+            t.fail(n, "an override may raise only what the method it " &
+              "overrides allows, {.raises: [" & found.raises.join(", ") &
+              "].}; " & e & " is not among them")
+  let pyResult = info.autoRet or (info.ret != nil and
+    stripConst(info.ret) != nil and stripConst(info.ret).kind in {tkPy, tkClass})
+  info.noexcept = info.hasRaises and info.raises.len == 0 and
+    info.flavor != pfDef and not pyResult   # Python reports its own errors
+  if info.extern != nil and info.raises.len > 0 and info.exceptval == nil:
+    t.fail(n, "an imported C function can report an exception only " &
+      "through an error value: add {.exceptval: v.} (or exceptvalCheck), " &
+      "or declare {.raises: [].}")
+  if info.noexcept and info.exceptval != nil:
+    t.fail(n, "{.raises: [].} says nothing is raised, so there is no " &
+      "error value to return; drop {.exceptval.}")
+  for p in pragmaList(n[4]):
+    case pragmaKey(p)
+    of "inline": info.decorators.add "@cython.inline"
+    of "nogil": info.decorators.add "@cython.nogil"
+    of "raises":
+      if info.noexcept: info.decorators.add "@cython.exceptval(check=False)"
+    of "exceptval", "exceptvalcheck": info.decorators.add "@" & t.exceptSpec(info, false)
+    of "withgil": info.decorators.add "@cython.with_gil"
+    of "final":
+      if owner != nil and not owner.final and info.flavor == pfCpdef:
+        t.fail(n, "a cpdef method can be {.final.} only in a {.final.} " &
+          "class, as Cython requires; mark " & owner.name &
+          " {.final.}, or make the method cdef")
+      info.decorators.add "@cython.final"
+    of "cdivision": info.decorators.add "@cython.cdivision(True)"
+    of "binding": info.decorators.add "@cython.binding(True)"
+    of "property": info.decorators.add "@property"
+    of "staticmethod": info.decorators.add "@staticmethod"
+    of "classmethod": info.decorators.add "@classmethod"
+    of "decorator":
+      if p.kind == nkExprColonExpr: info.decorators.add "@" & t.exprCode(p[1])
+    else: discard
+  if info.noexcept and "raises" notin pr:
+    # inherited from the overridden method: Cython wants it repeated
+    info.decorators.add "@cython.exceptval(check=False)"
+  if info.isSetter: info.decorators.insert("@" & info.name & ".setter", 0)
+  let isMethod = owner != nil
+  let firstParams = if isMethod and not info.isStatic: 1 else: 0
+  info.sym = Sym(kind: syProc, outName: safeName(info.name), typ: info.ret,
+    params: info.params[min(firstParams, info.params.len)..^1].mapIt(it.typ),
+    flavor: info.flavor, discardable: "discardable" in pr,
+    exported: info.exported, isIter: info.isIter, hasRaises: info.hasRaises,
+    raises: info.raises, isExtern: info.extern != nil, info: info)
+  if isMethod:
+    info.isMethod = true
+    info.owner = norm(owner.name)
+    info.sym.kind = syMethod
+    if not nested and not t.uniqueMember(n, owner, info): return
+    if not nested: owner.methods.add info   # a closure is no member
+  elif not nested:
+    let k = norm(identText(n[0]))
+    let prev = t.globals.getOrDefault(k)
+    if prev != nil and prev.kind == syProc and k in t.importedProcs:
+      # Nim overloads the from-imported `f` with this one.
+      t.renameImported(k, prev, info.sym)
+    elif prev != nil and prev.kind == syProc:
+      # Nim overloads by parameter types; a Python module has one `f`.
+      t.fail(n, "a proc named " & info.name & " is already declared or " &
+        "imported here, and a Python module has one " & info.name &
+        "; rename one" & (if asFunction: ", or make it a `method`" else: ""))
+    t.globals[k] = info.sym
+  if not nested: t.procs.add info
+  t.lastProc = info
+  if info.extern != nil:
+    t.externs.add ExternItem(kind: eiProc, header: info.extern.header,
+      info: info, node: n)
+
+proc exceptSpec(t: var Translator; info: ProcInfo; suffixForPxd: bool): string =
+  ## `cython.exceptval(v, check=...)` or, for the .pxd, ` except[?] v`.
+  let v = t.exprCode(info.exceptval)
+  if suffixForPxd:
+    " except" & (if info.exceptCheck: "? " else: " ") & v
+  else:
+    "cython.exceptval(" & v & ", check=" &
+      (if info.exceptCheck: "True" else: "False") & ")"
+
+proc cythonCall(n: PNode; name: string): bool =
+  ## Whether `n` is a call `cython.<name>(...)`.
+  n.kind in {nkCall, nkCommand} and n[0].kind == nkDotExpr and
+    n[0][0].kind == nkIdent and identText(n[0][0]) == "cython" and
+    identText(n[0][1]) == name
+
+proc collect(t: var Translator; module: PNode) =
+  t.computePushed(module)
+  for i, n in module:
+    case n.kind
+    of nkImportStmt, nkFromStmt, nkIncludeStmt, nkExportStmt: t.collectImport(n)
+    of nkTypeSection:
+      for td in n:
+        if td.kind == nkTypeDef: t.registerTypeName(td, t.pushed[i])
+    else: discard
+  for n in module:
+    if n.kind in {nkConstSection, nkVarSection, nkLetSection}:
+      for d in n:
+        # (`cython.struct(...)` and `cython.typedef(...)` are C types)
+        if d.kind in {nkIdentDefs, nkConstDef} and
+            not (cythonCall(d[^1], "struct") or cythonCall(d[^1], "typedef")):
+          for nameNode in d.sons[0..^3]: t.pyValues.incl norm(identText(nameNode))
+  for ti in t.typeOrder: t.fillType(ti)
+  for i, n in module:
+    case n.kind
+    of nkProcDef, nkFuncDef, nkMethodDef, nkIteratorDef:
+      t.collectProc(n, t.pushed[i])
+    of nkTemplateDef: t.fail(n, "templates are unsupported")
+    of nkMacroDef: t.fail(n, "macros are unsupported")
+    of nkConverterDef: t.fail(n, "converters are unsupported")
+    of nkConstSection, nkVarSection, nkLetSection:
+      for d in n:
+        if d.kind in {nkIdentDefs, nkConstDef}:
+          let typ =
+            if d[^2].kind != nkEmpty: t.resolveType(d[^2])
+            elif d[^1].kind != nkEmpty: t.typeOfExpr(d[^1])
+            else: nil
+          let init = d[^1]
+          let fnPtr = init.kind == nkCall and init.len == 2 and
+            init[0].kind == nkDotExpr and
+            init[0][0].kind == nkIdent and identText(init[0][0]) == "cython" and
+            identText(init[0][1]) == "typedef" and
+            init[1].kind in {nkStrLit..nkTripleStrLit} and "(*" in init[1].strVal
+          for nameNode in d.sons[0..^3]:
+            let nd = nameDef(nameNode)
+            if fnPtr: t.fnPtrTypedefs.incl norm(identText(nameNode))
+            t.globals[norm(identText(nameNode))] = Sym(
+              kind: if n.kind == nkConstSection: syConst else: syVar,
+              outName: safeName(nd.name), typ: typ)
+            let ext = externOf(merged(t.pushed[i], nd.pragmas), nd.name)
+            if ext != nil:
+              if typ == nil: t.fail(d, "an imported variable needs a type")
+              t.externs.add ExternItem(kind: eiVar, header: ext.header, node: d,
+                v: ExternVar(name: nd.name, cname: ext.cname, typ: typ))
+              if n notin t.externNodes: t.externNodes.add n
+    else: discard
+  t.externs = t.externs.sortedByIt((lineOf(it.node), colOf(it.node)))
+
+# ---------------------------------------------------------------------------
+# expression typing (best effort; nil = unknown)
+
+const
+  stdintLimits = ["INT8_MIN", "INT8_MAX", "UINT8_MAX", "INT16_MIN",
+    "INT16_MAX", "UINT16_MAX", "INT32_MIN", "INT32_MAX", "UINT32_MAX",
+    "INT64_MIN", "INT64_MAX", "UINT64_MAX", "PTRDIFF_MIN", "PTRDIFF_MAX",
+    "SIZE_MAX"]
+  limitsLimits = ["CHAR_MIN", "CHAR_MAX", "SCHAR_MIN", "SCHAR_MAX",
+    "UCHAR_MAX", "SHRT_MIN", "SHRT_MAX", "USHRT_MAX", "INT_MIN", "INT_MAX",
+    "UINT_MAX", "LONG_MIN", "LONG_MAX", "ULONG_MAX", "LLONG_MIN", "LLONG_MAX",
+    "ULLONG_MAX"]
+
+proc intLimit(ty: CyType; high: bool): string =
+  ## `high(T)`/`low(T)` of an integer type: C's own name for the limit, from
+  ## `<stdint.h>` or `<limits.h>` (cimported when used), so it is right on
+  ## every platform. "" when `ty` is not a C integer.
+  let s = stripConst(ty)
+  if s == nil or s.kind notin {tkPrim, tkNamed}: return ""
+  let stem = case s.cName
+    of "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t",
+        "uint32_t", "uint64_t": s.cName[0..^3].toUpperAscii
+    of "Py_ssize_t", "ptrdiff_t": "PTRDIFF"
+    of "size_t": "SIZE"
+    of "char": "CHAR"
+    of "signed char": "SCHAR"
+    of "unsigned char": "UCHAR"
+    of "short": "SHRT"
+    of "unsigned short": "USHRT"
+    of "int": "INT"
+    of "unsigned int": "UINT"
+    of "long": "LONG"
+    of "unsigned long": "ULONG"
+    of "long long": "LLONG"
+    of "unsigned long long": "ULLONG"
+    else:
+      return if s.kind == tkNamed and s.base != nil: intLimit(s.base, high)
+             else: ""
+  if high: stem & "_MAX"
+  elif stem[0] == 'U' or stem == "SIZE": "0"
+  else: stem & "_MIN"
+
+proc checkCond(t: var Translator; n: PNode)
+
+proc isBitwise(t: var Translator; n: PNode): bool =
+  ## Whether the `and`/`or`/`xor` infix `n` works on integers, as in Nim.
+  ## An integer variable decides for an operand whose type is not known; a
+  ## literal does not, so that `value or 0` stays Python's.
+  proc literal(n: PNode): bool =
+    var n = n
+    while n.kind == nkPar and n.len == 1: n = n[0]
+    n.kind in {nkCharLit..nkUInt64Lit}
+  proc operand(t: var Translator; n: PNode): CyType =
+    # an `if` expression has the type of its branches, which agree in Nim
+    var n = n
+    while n.kind in {nkPar, nkStmtList, nkStmtListExpr} and n.len == 1: n = n[0]
+    if n.kind in {nkIfExpr, nkIfStmt}:
+      for branch in n:
+        let bt = operand(t, branch[^1])
+        if bt != nil: return bt
+      nil
+    else: t.typeOfExpr(n)
+  let a = operand(t, n[1])
+  let b = operand(t, n[2])
+  if isIntLike(a) and isIntLike(b): true
+  elif isIntLike(a) and b == nil: not literal(n[1])
+  elif isIntLike(b) and a == nil: not literal(n[2])
+  else: false
+
+proc plainCallProc(t: var Translator; fname: string; args: seq[PNode]): Sym =
+  ## The proc or method `f(args)` calls, when this module can tell: as
+  ## `callExpr` resolves it.
+  let s = t.lookupProc(fname, if args.len > 0: t.typeOfExpr(args[0]) else: nil)
+  if s != nil and s.kind in {syProc, syMethod} and
+      not (args.len > 0 and t.misfits(s, t.typeOfExpr(args[0]))):
+    return s
+  if args.len > 0:
+    let ty = t.typeOfExpr(args[0])
+    let ti = t.typeInfoOf(ty)
+    let m = if ti != nil: t.memberOf(ti, fname) else: nil
+    if m != nil: return (if m.kind == syMethod: m else: nil)
+    return t.ufcsProc(ty, fname)[1]
+
+proc checkCond(t: var Translator; n: PNode) =
+  ## As in Nim, a condition is a `bool`: a C pointer or a class instance is
+  ## not one, and is tested against `nil`. (A Python value keeps Python's
+  ## truthiness, which `cy.nim`'s `toBool` stands for.)
+  var n = n
+  while n.kind == nkPar and n.len == 1: n = n[0]
+  if n.kind == nkPrefix and identText(n[0]) == "not":
+    t.checkCond(n[1])
+    return
+  if n.kind == nkInfix and identText(n[0]) in ["and", "or"] and
+      not t.isBitwise(n):
+    t.checkCond(n[1])
+    t.checkCond(n[2])
+    return
+  if not (n.kind == nkInfix and identText(n[0]) in cmpOps) and t.pyValue(n):
+    t.note(n, @["Exception"], "the truth of a Python value")
+  let ty = t.typeOfExpr(n)
+  if isPtr(ty):
+    t.fail(n, "a pointer is not a bool, as in Nim; test it with `== nil` " &
+      "or `!= nil`")
+  elif isClass(ty):
+    let ti = t.typeInfoOf(ty)
+    var msg = "an instance of " & stripConst(ty).pyName & " is not a " &
+      "bool, as in Nim; test it with `== nil` or `!= nil`"
+    if ti != nil:
+      for (hook, call) in [("__bool__", "`=bool`"), ("__len__", "`len`")]:
+        let m = t.memberOf(ti, hook)
+        if m != nil:
+          msg.add " (Python's truth test would call its " & call &
+            "; call that to mean it)"
+          break
+    t.fail(n, msg)
+
+proc typeOfExpr(t: var Translator; n: PNode): CyType =
+  case n.kind
+  of nkCharLit: charType
+  of nkIntLit..nkUInt64Lit: intType
+  of nkFloatLit..nkFloat128Lit: floatType
+  of nkStrLit..nkTripleStrLit: strType
+  of nkIdent, nkAccQuoted:
+    let name = identText(n)
+    if name == "NULL": return newPtr(voidType)
+    if norm(name) in ["true", "false"]: return boolType
+    if norm(name) == "result" and t.fn.active: return t.fn.ret
+    let s = t.lookup(name)
+    if s == nil and t.globals.getOrDefault(norm(name)) == nil and
+        norm(name) notin t.pyValues and norm(name) notin t.qualified and
+        norm(name) notin t.cNames and
+        norm(name) in floatConsts.mapIt(norm(it[0])):
+      return floatType
+    if s != nil and s.kind notin {syProc, syMethod}:
+      return if s.typ != nil and s.typ.byRef: s.typ.base else: s.typ
+    if s == nil:
+      let q = t.qualifiedSym(name)   # `from libav as lib import X`
+      if q != nil and q.kind notin {syProc, syMethod}: return q.typ
+    nil
+  of nkPar:
+    if n.len == 1: t.typeOfExpr(n[0]) else: nil
+  of nkStmtListExpr:
+    if n.len == 2 and n[0].kind in {nkVarSection, nkLetSection}:
+      t.typeOfExpr(n[1])
+    elif n.len == 1: t.typeOfExpr(n[0])
+    else: nil
+  of nkDotExpr:
+    if n[0].kind in {nkIdent, nkAccQuoted} and identText(n[0]) in t.modules:
+      let g = t.modules[identText(n[0])].globals.getOrDefault(norm(identText(n[1])))
+      return if g != nil and g.kind notin {syProc, syMethod}: g.typ else: nil
+    let recvType = t.typeOfExpr(n[0])
+    let ti = t.typeInfoOf(recvType)
+    let m = if ti != nil: t.memberOf(ti, identText(n[1])) else: nil
+    if m != nil and m.kind == syField: m.typ
+    elif m != nil and m.kind == syMethod and not m.isIter:
+      m.typ   # `x.f`: a property, or a call of method f
+    elif m == nil and recvType != nil and recvType.kind != tkPy and
+        t.ufcsProc(recvType, identText(n[1]))[1] != nil:
+      t.ufcsProc(recvType, identText(n[1]))[1].typ   # `x.f` calls `f(x)`
+    elif m == nil and t.dotConversion(n) != nil:
+      t.dotConversion(n)   # `x.cint`, a conversion
+    else:
+      case norm(identText(n[1]))
+      of "len", "high": intType
+      of "totable", "toorderedtable": dictType
+      of "tohashset": setType
+      of "isnil": boolType
+      else: nil
+  of nkBracketExpr:
+    var bt = stripConst(t.typeOfExpr(n[0]))
+    let isSlice = n.len == 2 and n[1].kind == nkInfix and
+      identText(n[1][0]) in ["..", "..<", "..^"]
+    while bt != nil and bt.kind == tkNamed and bt.base != nil:
+      bt = stripConst(bt.base)   # `type PP = ptr ptr T`
+    if bt == nil or bt.kind notin {tkPtr, tkArray}: nil
+    elif not isSlice: bt.base
+    elif bt.base != nil and stripConst(bt.base).kind == tkPrim and
+        stripConst(bt.base).cName in ["char", "unsigned char", "signed char"]:
+      newPy("bytes")   # `p[0..^1]` of a `char *`: a bytes copy
+    else: nil
+  of nkCast: t.resolveType(n[0])
+  of nkCallStrLit:
+    case norm(identText(n[0]))
+    of "b": newPy("bytes")
+    else: strType
+  of nkObjConstr: t.resolveType(n[0])
+  of nkCall, nkCommand:
+    let callee = n[0]
+    if n.len == 1 and t.dotConversion(callee) != nil:
+      return t.dotConversion(callee)   # `x.cdouble()`
+    if callee.kind == nkDotExpr:
+      if callee[0].kind in {nkIdent, nkAccQuoted} and
+          identText(callee[0]) in t.modules:
+        let g = t.modules[identText(callee[0])].globals.getOrDefault(
+          norm(identText(callee[1])))
+        if g != nil and g.kind == syProc: return g.typ
+        let ti = t.modules[identText(callee[0])].types.getOrDefault(
+          norm(identText(callee[1])))
+        if ti != nil: return t.resolveType(callee)
+        return nil
+      let ti = t.typeInfoOf(t.typeOfExpr(callee[0]))
+      let m = if ti != nil: t.memberOf(ti, identText(callee[1])) else: nil
+      if m != nil and m.kind == syMethod: return m.typ
+      let (_, g) = t.ufcsProc(t.typeOfExpr(callee[0]), identText(callee[1]))
+      if g != nil: return g.typ
+      return nil
+    let name = norm(identText(callee))
+    if name in t.ctProcs:
+      let ret = t.ctProcs[name][3][0]
+      return if ret.kind == nkEmpty: nil else: t.resolveType(ret)
+    if name in ["high", "low"] and n.len == 2 and t.looksLikeType(n[1]):
+      return t.resolveType(n[1])   # `high(int32)` is an int32
+    case name
+    of "len", "high", "low", "ord", "sizeof": return intType
+    of "addr":
+      let inner = t.typeOfExpr(n[1])
+      return if inner != nil: newPtr(inner) else: nil
+    of "isnil": return boolType
+    of "$": return strType
+    else: discard
+    if t.looksLikeType(callee): return t.resolveType(callee)
+    let s = t.plainCallProc(identText(callee), n.sons[1..^1])
+    if s != nil: return s.typ
+    if t.lookup(identText(callee)) == nil:
+      let q = t.qualifiedSym(identText(callee))
+      if q != nil and q.kind == syProc: return q.typ
+    nil
+  of nkInfix:
+    let op = identText(n[0])
+    if op in cmpOps:
+      return boolType
+    let a = t.typeOfExpr(n[1])
+    let b = t.typeOfExpr(n[2])
+    if op in ["and", "or", "xor"]:
+      # Python's `a or b` yields an operand: only bools give a bool
+      return if t.isBitwise(n): (if isIntLike(a): a else: b)
+             elif a in [boolType, bintType] and b in [boolType, bintType]: a
+             else: nil
+    if op == "/": return floatType
+    if op == "&": return strType
+    if a != nil and b != nil and stripConst(a).isFloat: return a
+    if b != nil and stripConst(b).isFloat: return b
+    if a != nil: a else: b
+  of nkPrefix:
+    let op = identText(n[0])
+    if op == "not":
+      let a = t.typeOfExpr(n[1])
+      return if isIntLike(a): a else: boolType
+    if op == "$" or op == "&": return strType
+    if op == "@": return listType
+    if op in ["*", "**"]: return nil
+    t.typeOfExpr(n[1])
+  of nkBracket: listType
+  of nkTableConstr: dictType
+  of nkCurly:
+    if n.len == 1 and n[0].kind == nkForStmt:
+      var body = n[0][^1]
+      while true:
+        while body.kind in {nkStmtList, nkStmtListExpr, nkPar} and body.len == 1:
+          body = body[0]
+        if body.kind in {nkIfStmt, nkIfExpr} and body.len == 1:
+          body = body[0][1]
+        elif body.kind == nkForStmt:
+          body = body[^1]
+        else: break
+      if body.kind == nkTableConstr: dictType else: setType
+    else: setType
+  else: nil
+
+# ---------------------------------------------------------------------------
+# expressions
+
+proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int)
+
+proc ex(t: var Translator; n: PNode; expected: CyType = nil): string =
+  t.expr(n, expected)[0]
+
+proc exprCode(t: var Translator; n: PNode): string = t.ex(n)
+
+proc exPrec(t: var Translator; n: PNode; need: int;
+            expected: CyType = nil): string =
+  let (code, prec) = t.expr(n, expected)
+  paren(code, prec, need)
+
+proc typeExpr(t: var Translator; n: PNode): string =
+  let ty = t.resolveType(n)
+  if ty == nil: "object" else: pyAnn(ty)
+
+proc nameRef(t: var Translator; n: PNode): string =
+  let name = identText(n)
+  if name == "NULL": return "cython.NULL"
+  let k = norm(name)
+  if t.lookup(name) == nil and t.globals.getOrDefault(k) == nil and
+      k notin t.pyValues and k notin t.qualified and k notin t.cNames:
+    for (nimName, c) in floatConsts:
+      if k == norm(nimName):
+        t.floatsUsed.incl c.strip(chars = {'(', ')', '-'})
+        return c
+  case norm(name)
+  of "true": return "True"
+  of "false": return "False"
+  of "result":
+    if t.fn.active:
+      t.fn.usesResult = true
+      return "result"
+  else: discard
+  let s = t.lookup(name)
+  if s != nil:
+    if s == t.walrusSym:
+      t.walrusSym = nil
+      return "(" & s.outName & " := " & t.walrusValue & ")"
+    if s.kind == syParam and s.typ != nil and s.typ.byRef:
+      return s.outName & "[0]"   # a `var` parameter
+    return s.outName
+  if t.fn.active and k in t.fn.closed:
+    t.fail(n, "`" & name & "` was declared in a block that has ended; " &
+      "declare it before that block to use it here")
+  if k in t.qualified: return t.qualified[k]
+  if k in t.types: return t.types[k].name
+  for (nimName, pyName) in exceptionNames:
+    if norm(nimName) == k: return pyName
+  let py = pythonType(k)
+  if py != nil: return py.pyName
+  let prim = primitive(k)
+  if prim != nil and (k.startsWith("c") or k in ["Pyssizet", "bint"]):
+    return prim.pyName
+  safeName(name)
+
+proc isText(n: PNode; ty: CyType): bool =
+  ## Whether `n` is known to be a `str` or `bytes`: by its type or as a
+  ## literal.
+  if ty != nil and stripConst(ty).kind == tkPy and
+      ty.pyName.replace(" | None", "") in ["str", "bytes"]: return true
+  n.kind in {nkStrLit..nkTripleStrLit} or
+    (n.kind == nkCallStrLit and norm(identText(n[0])) in ["b", "fmt", "f", "r"]) or
+    (n.kind == nkPrefix and identText(n[0]) == "&")
+
+proc nilFor(expected: CyType): string =
+  if isPtr(expected): "cython.NULL" else: "None"
+
+proc compileTimeCall(t: var Translator; n: PNode): string =
+  ## Evaluates a call to a `{.compileTime.}` proc with Nim (as NimScript)
+  ## and returns the result as a Python literal.
+  let call = renderTree(n, {renderNoComments})
+  if call in t.ctCache: return t.ctCache[call]
+  result = "None"
+  var nim = getEnv("NIMTOCY_NIM")
+  if nim.len == 0: nim = findExe("nim")
+  if nim.len == 0:
+    t.fail(n, "{.compileTime.} needs `nim` on PATH (or set NIMTOCY_NIM)")
+    return
+  var script = ""
+  for _, p in t.ctProcs:
+    script.add renderTree(p, {renderNoComments}).replace("{.compileTime.}", "") & "\n\n"
+  script.add "let nimtocyValue = " & call & "\n" &
+    "when nimtocyValue is string: echo \"s\", nimtocyValue\n" &
+    "elif nimtocyValue is bool: echo \"b\", nimtocyValue\n" &
+    "elif nimtocyValue is SomeFloat: echo \"f\", nimtocyValue\n" &
+    "elif nimtocyValue is SomeInteger: echo \"i\", nimtocyValue\n" &
+    "else: {.error: \"a {.compileTime.} proc must return a number, bool or string\".}\n"
+  let dir = getTempDir() / "nimtocy-ct"
+  createDir(dir)
+  let file = dir / ("ct" & $getCurrentProcessId() & ".nims")
+  writeFile(file, script)
+  let (output, code) = execCmdEx(quoteShell(nim) & " e --hints:off --colors:off " &
+    quoteShell(file))
+  removeFile(file)
+  let text = output.strip(leading = false, chars = {'\n', '\r'})
+  if code != 0 or text.len == 0:
+    t.fail(n, "compile-time evaluation of `" & call & "` failed:\n" &
+      output.strip.replace(file, t.filename))
+    return
+  let value = text[1..^1]
+  result = case text[0]
+    of 's': strLit(value)
+    of 'b': (if value == "true": "True" else: "False")
+    else: value
+  t.ctCache[call] = result
+
+proc checkAssignable(t: var Translator; target: PNode)
+
+
+proc argList(t: var Translator; args: openArray[PNode];
+             params: seq[CyType] = @[]): string =
+  var parts: seq[string]
+  for i, a in args:
+    if a.kind == nkExprEqExpr:
+      parts.add identText(a[0]) & "=" & t.ex(a[1])
+    else:
+      let exp = if i < params.len: params[i] else: nil
+      if exp != nil and exp.byRef:
+        # a `var` parameter takes a variable, which the callee may change
+        var root = a
+        while root.kind in {nkDotExpr, nkBracketExpr, nkPar} and root.len > 0:
+          root = root[0]
+        if root.kind notin {nkIdent, nkAccQuoted} or
+            a.kind notin {nkIdent, nkAccQuoted, nkDotExpr, nkBracketExpr}:
+          t.fail(a, "a `var` parameter takes a variable, which the proc " &
+            "may change; this is a value")
+        else:
+          t.checkAssignable(a)
+        let s = if a.kind in {nkIdent, nkAccQuoted}: t.lookup(identText(a))
+                else: nil
+        if s != nil and s.kind == syParam and s.typ != nil and s.typ.byRef:
+          parts.add s.outName   # passed on: already the caller's pointer
+        else:
+          parts.add "cython.address(" & t.ex(a) & ")"
+      else:
+        parts.add t.ex(a, exp)
+  parts.join(", ")
+
+proc nilCompare(t: var Translator; other: PNode; negate: bool): (string, int) =
+  let ot = t.typeOfExpr(other)
+  let lhs = t.exPrec(other, 5)
+  if isPtr(ot):
+    (lhs & (if negate: " != " else: " == ") & "cython.NULL", 4)
+  else:
+    (lhs & (if negate: " is not None" else: " is None"), 4)
+
+proc offsetBy(t: var Translator; n: PNode; delta: int): string =
+  ## `n + delta`, folded when `n` is an integer literal.
+  if n.kind in {nkIntLit..nkInt64Lit}: return $(n.intVal + delta)
+  if delta == 0: return t.ex(n)
+  t.exPrec(n, 9) & (if delta > 0: " + " else: " - ") & $abs(delta)
+
+proc sliceCode(t: var Translator; n: PNode): string =
+  ## `a[1..3]` -> `a[1:4]`, `a[1..<3]` -> `a[1:3]`, `a[1..^1]` -> `a[1:]`.
+  var op = identText(n[0])
+  let lo = t.ex(n[1])
+  var hiNode = n[2]
+  var fromEnd = hiNode.kind == nkPrefix and identText(hiNode[0]) == "^"
+  if fromEnd:
+    hiNode = hiNode[1]
+  elif op in ["..^", "..<^"]:   # `a..^1` lexes as the operator `..^`
+    fromEnd = true
+    op = if op == "..^": ".." else: "..<"
+  var hi: string
+  if fromEnd:
+    let k = t.ex(hiNode)
+    if op == "..":
+      hi =
+        if k == "1": ""
+        elif hiNode.kind in {nkIntLit..nkInt64Lit}: "-" & $(hiNode.intVal - 1)
+        else: "-(" & k & " - 1)"
+    else:
+      hi = "-" & t.exPrec(hiNode, 11)
+  else:
+    hi = if op == "..": t.offsetBy(hiNode, 1) else: t.ex(hiNode)
+  (if lo == "0": "" else: lo) & ":" & hi
+
+proc callExpr(t: var Translator; n: PNode): (string, int)
+
+proc unwrap(n: PNode): PNode =
+  result = n
+  while result.kind in {nkStmtList, nkStmtListExpr, nkPar} and result.len == 1:
+    result = result[0]
+
+proc loopVar(t: var Translator; n: PNode; typ: CyType): string
+
+proc tupleTarget(t: var Translator; n: PNode; declare: bool): string =
+  ## `(a, (b, c))` loop targets: a for-loop's nkVarTuple ends in one empty
+  ## node (a `let`'s in a type and a value, which callers strip first).
+  var parts: seq[string]
+  for it in n:
+    if it.kind == nkEmpty: discard
+    elif it.kind in {nkVarTuple, nkTupleConstr, nkPar}: parts.add t.tupleTarget(it, declare)
+    elif declare: parts.add t.loopVar(it, nil)
+    else: parts.add t.ex(it)
+  "(" & parts.join(", ") & ")"
+
+proc forTargets(t: var Translator; n: PNode): string =
+  ## Loop targets of a comprehension (not declared: comprehension scope).
+  var parts: seq[string]
+  for v in n.sons[0..^3]:
+    if v.kind == nkVarTuple:
+      parts.add t.tupleTarget(v, false)
+    else:
+      parts.add t.ex(v)
+  parts.join(", ")
+
+proc comprehension(t: var Translator; forNode: PNode; open, close: string;
+                   isDict = false): string =
+  ## `[for x in xs: (if c: f(x))]` -> `[f(x) for x in xs if c]`.
+  var clauses: seq[string]
+  var node = forNode
+  var body: PNode
+  # its loop variables are its own, whatever ended block used the names
+  let savedClosed = t.fn.closed
+  defer: t.fn.closed = savedClosed
+  while true:
+    for v in node.sons[0..^3]:
+      for name in (if v.kind == nkVarTuple: v.sons[0..^2] else: @[v]):
+        if name.kind in {nkIdent, nkAccQuoted}:
+          t.fn.closed.excl norm(identText(name))
+    t.noteIter(node[^2])
+    clauses.add "for " & t.forTargets(node) & " in " & t.exPrec(node[^2], 1)
+    body = unwrap(node[^1])
+    while body.kind in {nkIfStmt, nkIfExpr} and body.len == 1 and
+        body[0].kind in {nkElifBranch, nkElifExpr}:
+      t.checkCond(body[0][0])
+      clauses.add "if " & t.exPrec(body[0][0], 1)
+      body = unwrap(body[0][1])
+    if body.kind == nkForStmt:
+      node = body
+    else:
+      break
+  var elt: string
+  if isDict:
+    if body.kind != nkTableConstr or body.len != 1:
+      t.fail(body, "a dict comprehension yields `{key: value}`")
+      return "{}"
+    elt = t.exPrec(body[0][0], 1) & ": " & t.exPrec(body[0][1], 1)
+  else:
+    elt = t.exPrec(body, 1)
+  open & elt & " " & clauses.join(" ") & close
+
+proc fstringPart(t: var Translator; n: PNode; src: string; base: int;
+                 quote: var char; pieces: var seq[(bool, string)])
+
+proc placeSnippet(t: var Translator; n: PNode; lit: PNode; offset: int) =
+  ## Moves the positions of `n`, parsed from a format string's expression
+  ## that starts `offset` characters into the literal `lit`'s text, to where
+  ## it is in the file. (Escapes before it may put a column a little off.)
+  let text = lit.strVal
+  var line = lit.info.line.int
+  var col = lit.info.col.int +
+    (if lit.kind == nkTripleStrLit: 3 else: 1)   # past the opening quote(s)
+  if lit.kind == nkTripleStrLit:
+    # Nim drops a line break right after the opening `"""` from the text.
+    if t.sourceLines.len == 0:
+      for path in [t.filename, t.dir / extractFilename(t.filename)]:
+        if fileExists(path):
+          t.sourceLines = readFile(path).splitLines
+          break
+    if line - 1 < t.sourceLines.len and col <= t.sourceLines[line - 1].len and
+        t.sourceLines[line - 1][col .. ^1].strip.len == 0:
+      inc line
+      col = 0
+  for i in 0 ..< min(offset, text.len):
+    if text[i] == '\n':
+      inc line
+      col = 0
+    else:
+      inc col
+  proc walk(m: PNode; line, col: int) =
+    if m.info.line.int == 1: m.info.col = int16(col + m.info.col.int)
+    m.info.line = uint16(line + m.info.line.int - 1)
+    for i in 0 ..< m.safeLen: walk(m[i], line, col)
+  walk(n, line, col)
+
+proc translateSnippet(t: var Translator; lit: PNode; src: string;
+                      offset: int): string =
+  ## A Nim expression embedded in a format string, `offset` characters into
+  ## the literal `lit`.
+  let parsed = parseNim(src, t.filename)
+  if parsed.tree.len != 1:
+    t.fail(lit, "bad expression in format string: " & src)
+    return "None"
+  t.placeSnippet(parsed.tree[0], lit, offset)
+  t.ex(parsed.tree[0])
+
+proc fstringPart(t: var Translator; n: PNode; src: string; base: int;
+                 quote: var char; pieces: var seq[(bool, string)]) =
+  ## Splits `text {expr!r:spec} text` into literal and replacement pieces;
+  ## replacement fields are translated (format specs recursively).
+  var i = 0
+  var lit = ""
+  while i < src.len:
+    let c = src[i]
+    if c == '{' and i + 1 < src.len and src[i+1] == '{':
+      lit.add "{{"
+      i += 2
+    elif c == '}' and i + 1 < src.len and src[i+1] == '}':
+      lit.add "}}"
+      i += 2
+    elif c == '{':
+      if lit.len > 0: pieces.add (false, lit)
+      lit = ""
+      # find the matching `}`, tracking nesting and string literals
+      var depth = 0
+      var j = i + 1
+      var inStr = '\0'
+      var exprEnd = -1     # end of the expression part (before ! or :)
+      var conv = ""
+      while j < src.len:
+        let d = src[j]
+        if inStr != '\0':
+          if d == '\\': inc j
+          elif d == inStr: inStr = '\0'
+        elif d in {'"', '\''}: inStr = d
+        elif d in {'(', '[', '{'}: inc depth
+        elif d in {')', ']'}: dec depth
+        elif d == '}':
+          if depth == 0: break
+          dec depth
+        elif depth == 0 and exprEnd < 0:
+          if d == '!' and j + 1 < src.len and src[j+1] in {'r', 's', 'a'} and
+              (j + 2 >= src.len or src[j+2] in {':', '}'}):
+            exprEnd = j
+            conv = src[j..j+1]
+            j += 1
+          elif d == ':':
+            exprEnd = j
+            break
+        inc j
+      if exprEnd < 0: exprEnd = j
+      let exprSrc = src[i+1 ..< exprEnd]
+      let lead = exprSrc.len - exprSrc.strip(trailing = false).len
+      var code = t.translateSnippet(n, exprSrc.strip, base + i + 1 + lead)
+      if '"' in code: quote = '\''
+      var field = "{" & code & conv
+      var k = exprEnd + conv.len
+      if k < src.len and src[k] == ':':
+        # the spec runs to the matching close brace
+        var depth2 = 0
+        var m = k + 1
+        while m < src.len:
+          if src[m] == '{': inc depth2
+          elif src[m] == '}':
+            if depth2 == 0: break
+            dec depth2
+          inc m
+        var sub: seq[(bool, string)]
+        t.fstringPart(n, src[k+1 ..< m], base + k + 1, quote, sub)
+        field.add ":"
+        for (isCode, text) in sub: field.add(if isCode: text else: "\0" & text)
+        k = m
+      elif k < src.len and src[k] != '}':
+        t.fail(n, "malformed format string")
+      field.add "}"
+      pieces.add (true, field)
+      i = k + 1
+    else:
+      lit.add c
+      inc i
+  if lit.len > 0: pieces.add (false, lit)
+
+proc fstring(t: var Translator; n: PNode; src: string): (string, int) =
+  var quote = '"'
+  var pieces: seq[(bool, string)]
+  let lit = if n.kind in {nkCallStrLit, nkPrefix}: n[1] else: n
+  t.fstringPart(lit, src, 0, quote, pieces)
+  var body = ""
+  for (isCode, text) in pieces:
+    if isCode:
+      # literal text inside a spec was marked with a NUL prefix
+      var out2 = ""
+      var i = 0
+      while i < text.len:
+        if text[i] == '\0':
+          var j = i + 1
+          while j < text.len and text[j] notin {'{', '}', '\0'}: inc j
+          out2.add strBody(text[i+1 ..< j], quote)
+          i = j
+        else:
+          out2.add text[i]
+          inc i
+      body.add out2
+    else:
+      body.add strBody(text, quote)
+  ("f" & quote & body & quote, atomPrec)
+
+proc bytesLit(s: string): string =
+  ## `b"..."` holds Python escapes verbatim (a raw literal).
+  var body = ""
+  var i = 0
+  while i < s.len:
+    if s[i] == '\\' and i + 1 < s.len:
+      body.add s[i] & s[i+1]
+      i += 2
+    else:
+      if s[i] == '"': body.add '\\'
+      body.add s[i]
+      inc i
+  "b\"" & body & "\""
+
+
+
+# ---------------------------------------------------------------------------
+# effects: what a proc may raise, for `{.raises.}`
+
+const excParents = {
+  "Exception": "BaseException", "ArithmeticError": "Exception",
+  "ZeroDivisionError": "ArithmeticError", "OverflowError": "ArithmeticError",
+  "FloatingPointError": "ArithmeticError", "LookupError": "Exception",
+  "IndexError": "LookupError", "KeyError": "LookupError",
+  "ValueError": "Exception", "UnicodeError": "ValueError",
+  "UnicodeDecodeError": "UnicodeError", "UnicodeEncodeError": "UnicodeError",
+  "TypeError": "Exception", "AttributeError": "Exception",
+  "NameError": "Exception", "RuntimeError": "Exception",
+  "NotImplementedError": "RuntimeError", "RecursionError": "RuntimeError",
+  "OSError": "Exception", "IOError": "OSError", "EnvironmentError": "OSError",
+  "FileNotFoundError": "OSError", "FileExistsError": "OSError",
+  "PermissionError": "OSError", "TimeoutError": "OSError",
+  "BlockingIOError": "OSError", "InterruptedError": "OSError",
+  "IsADirectoryError": "OSError", "NotADirectoryError": "OSError",
+  "ConnectionError": "OSError", "BrokenPipeError": "ConnectionError",
+  "MemoryError": "Exception", "BufferError": "Exception",
+  "EOFError": "Exception", "ImportError": "Exception",
+  "ModuleNotFoundError": "ImportError", "StopIteration": "Exception",
+  "AssertionError": "Exception", "SystemError": "Exception",
+  "Warning": "Exception", "DeprecationWarning": "Warning",
+  "UserWarning": "Warning", "RuntimeWarning": "Warning",
+  "KeyboardInterrupt": "BaseException", "SystemExit": "BaseException",
+  "GeneratorExit": "BaseException"}.toTable
+
+proc excParent(t: Translator; name: string): string =
+  if name in excParents: return excParents[name]
+  for ti in toSeq(t.types.values) & toSeq(t.foreignTypes.values):
+    if ti.name == name:
+      if ti.pyBases.len > 0:
+        let b = ti.pyBases[0]
+        return if b.kind == nkDotExpr: identText(b[1]) else: identText(b)
+      if ti.base.len > 0 and ti.base in t.types: return t.types[ti.base].name
+      if ti.base.len > 0 and ti.base in t.foreignTypes:
+        return t.foreignTypes[ti.base].name
+  ""
+
+proc excIsA(t: Translator; e, base: string): bool =
+  ## Whether exception `e` is `base` or a subclass. An exception of unknown
+  ## ancestry is at least an `Exception`.
+  if base == "BaseException": return true
+  var c = e
+  var steps = 0
+  while c.len > 0 and steps < 32:
+    if c == base: return true
+    if c == "BaseException": return false   # the root: not an `Exception`
+    let parent = t.excParent(c)
+    if parent.len == 0:
+      # unknown ancestry: an `Exception`, unless one of the few that are not
+      return base == "Exception" and c notin
+        ["KeyboardInterrupt", "SystemExit", "GeneratorExit"]
+    c = parent
+    inc steps
+  false
+
+proc note(t: var Translator; n: PNode; names: seq[string]; why: string;
+          callee: Sym = nil) =
+  ## Records that `n` may raise `names` (or what `callee` raises).
+  if not t.fn.active or t.fn.muted > 0: return
+  t.fn.effects.add Effect(names: names, callee: callee, node: n, why: why,
+    caught: t.fn.catching)
+
+proc funcOf(ty: CyType): CyType =
+  ## The C function type `ty` is (a function, a pointer to one, or a
+  ## typedef of either), or nil.
+  var ty = stripConst(ty)
+  while ty != nil and ty.kind in {tkNamed, tkPtr} and ty.base != nil and
+      (ty.kind == tkNamed or stripConst(ty.base).kind in {tkFunc, tkNamed}):
+    ty = stripConst(ty.base)
+  if ty != nil and ty.kind == tkFunc: ty else: nil
+
+proc funcType(t: var Translator; n: PNode): CyType =
+  ## The C function type of what `n` names, or nil.
+  funcOf(t.typeOfExpr(n))
+
+const cpythonQuiet = ["Py_INCREF", "Py_DECREF", "Py_XINCREF", "Py_XDECREF",
+  "Py_CLEAR", "Py_IsInitialized", "PyCapsule_IsValid", "PyErr_Occurred",
+  "PyErr_Clear", "PyErr_Display", "PyErr_Print", "PyErr_PrintEx",
+  "PyErr_Fetch", "PyGILState_Ensure", "PyGILState_Release",
+  "PyBuffer_Release", "PyMem_Free", "PyObject_Free", "PyBytes_AS_STRING",
+  "PyBytes_GET_SIZE", "PyTuple_GET_SIZE", "PyList_GET_SIZE",
+  "PyTuple_GET_ITEM", "PyList_GET_ITEM", "PyObject_TypeCheck"]
+  ## C-API functions whose Cython declarations report no exception
+
+proc cName(t: var Translator; n: PNode): string =
+  ## The module (`libc`, `cpython`) a name is cimported from without a Nim
+  ## interface, or "".
+  if n.kind notin {nkIdent, nkAccQuoted}: return ""
+  if t.lookup(identText(n)) != nil: return ""
+  t.cNames.getOrDefault(norm(identText(n)))
+
+const valueCalls = ["inc", "dec", "ord", "high", "low", "chr", "echo", "min",
+  "max", "abs", "incl", "excl", "card", "contains"]
+  ## raise nothing, as in Nim, on C values
+const quietCalls = ["sizeof", "addr", "unsafeAddr", "cast", "isNil",
+  "releaseGil", "acquireGil", "dereference", "preincrement", "predecrement",
+  "global", "nonlocal", "assert", "doAssert"]
+  ## raise nothing (an assertion's failure is a defect, as in Nim)
+
+proc pyValue(t: var Translator; n: PNode): bool =
+  ## Whether `n` is a Python object, whose operations may raise.
+  case n.kind
+  of nkCharLit..nkUInt64Lit, nkFloatLit..nkFloat128Lit, nkNilLit: false
+  of nkPar:
+    n.len == 1 and t.pyValue(n[0])
+  of nkCurly:
+    n.sons.anyIt(t.pyValue(it))   # of C values: a bitset
+  else:
+    if n.kind == nkIdent and norm(identText(n)) in ["true", "false", "NULL"]:
+      return false
+    if t.cName(n).len > 0: return false   # a C constant
+    if n.kind in {nkIdent, nkAccQuoted}:
+      let s = t.lookup(identText(n))
+      if s != nil and s.typ == nil and s.immutable == "a loop variable":
+        return false   # see `surelyPython`
+    if n.kind in nkCallKinds:
+      if t.cName(n[0]).len > 0: return false   # what a C function returns
+      if n[0].kind == nkDotExpr and n[0][0].kind in {nkIdent, nkAccQuoted} and
+          identText(n[0][0]) in t.cModules and
+          t.lookup(identText(n[0][0])) == nil:
+        return false   # `math.sqrt(x)`
+      let fty = t.funcType(n[0])
+      if fty != nil: return false
+      if n[0].kind in {nkIdent, nkAccQuoted} and
+          norm(identText(n[0])) in valueCalls.mapIt(norm(it)) and
+          t.lookup(identText(n[0])) == nil and n.len > 1:
+        return n.sons[1..^1].anyIt(t.pyValue(it))
+    if n.kind == nkDotExpr:
+      if t.dotConversion(n) != nil: return false   # `x.cint`, a conversion
+      let recv = n[0]
+      if recv.kind in {nkIdent, nkAccQuoted} and t.lookup(identText(recv)) == nil:
+        let k = norm(identText(recv))
+        if k in t.types and t.types[k].kind == okEnum: return false
+        if identText(recv) in t.modules: return false
+    var ty = stripConst(t.typeOfExpr(n))
+    if ty == nil and n.kind in nkCallKinds:
+      let s = t.calleeSym(n)
+      if s != nil and s.kind in {syProc, syMethod}: ty = stripConst(s.typ)
+    if ty == nil:
+      # a member of a C struct, or an item of a C pointer or array, whose
+      # type this module can't see (the struct is another module's)
+      if n.kind == nkDotExpr:
+        let rt = stripConst(t.typeOfExpr(n[0]))
+        if rt != nil and rt.kind in {tkPtr, tkNamed, tkArray}: return false
+      if n.kind == nkBracketExpr and n.len == 2 and not t.namesType(n[0]):
+        let rt = stripConst(t.typeOfExpr(n[0]))
+        if rt != nil and rt.kind in {tkPtr, tkArray}: return false
+        if rt == nil and n[0].kind == nkDotExpr and not t.pyValue(n[0]):
+          return false
+      # arithmetic on C values, typed or not by this module
+      if n.kind == nkPrefix and identText(n[0]) in ["-", "+"]:
+        return t.pyValue(n[1])
+      if n.kind == nkInfix and identText(n[0]) in ["+", "-", "*", "div",
+          "mod", "shl", "shr", "and", "or", "xor"]:
+        return t.pyValue(n[1]) or t.pyValue(n[2])
+    ty == nil or ty.kind in {tkPy, tkClass}
+
+proc namesType(t: var Translator; n: PNode): bool =
+  ## Whether `n` names a type, module or other namespace rather than a value.
+  if n.kind notin {nkIdent, nkAccQuoted}: return false
+  let name = identText(n)
+  let k = norm(name)
+  if t.lookup(name) != nil or k in t.pyValues: return false
+  k in t.types or k in t.foreignTypes or name in t.modules or
+    name in t.cModules or name == "cython" or primitive(k) != nil or
+    (k in t.qualified and t.qualifiedSym(name) == nil and
+     t.globals.getOrDefault(k) == nil)
+
+proc qualifiedSym(t: Translator; name: string): Sym =
+  ## What `X` is after `from libav as lib import X`: `lib.X`'s symbol.
+  let k = norm(name)
+  if k notin t.qualified: return nil
+  let q = t.qualified[k].split('.')
+  if q.len == 2 and q[0] in t.modules:
+    t.modules[q[0]].globals.getOrDefault(norm(q[1]))
+  else: nil
+
+proc dotConversion(t: var Translator; n: PNode): CyType =
+  ## The type `x.T` converts to, when it is method-call syntax for `T(x)`:
+  ## T a C primitive, x a C value with no member or proc of that name.
+  ## On a Python object or a module, `x.int` is an attribute.
+  if n.kind != nkDotExpr or n[1].kind notin {nkIdent, nkAccQuoted}: return nil
+  let prim = primitive(norm(identText(n[1])))
+  if prim == nil or t.namesType(n[0]): return nil
+  let rt = stripConst(t.typeOfExpr(n[0]))
+  if rt == nil or rt.kind in {tkPy, tkClass}: return nil
+  let ti = t.typeInfoOf(rt)
+  if ti != nil and t.memberOf(ti, identText(n[1])) != nil: return nil
+  if t.ufcsProc(rt, identText(n[1]))[1] != nil: return nil
+  prim
+
+proc noteSym(t: var Translator; n: PNode; s: Sym; why: string) =
+  ## A call of proc `s`: what it declares, or, for a proc of this module,
+  ## what its body raises. A `method` without `{.raises.}` may be
+  ## overridden with anything; an imported C function raises nothing, unless
+  ## it reports an error by a return value.
+  if s.hasRaises:
+    if s.raises.len > 0: t.note(n, s.raises, why)
+  elif s.isExtern:
+    if s.info != nil and s.info.exceptval != nil:
+      t.note(n, @["Exception"], why)
+  elif s.kind == syMethod or s.info == nil:
+    t.note(n, @["Exception"], why)
+  elif s.info.isMethod and s.info.flavor != pfCdef and
+      not t.types.getOrDefault(s.info.owner, TypeInfo()).final:
+    # a Python method a subclass may override with anything
+    t.note(n, @["Exception"], why)
+  else:
+    t.note(n, @[], why, s)
+
+proc noteCall(t: var Translator; n: PNode) =
+  ## A call may raise what its proc declares or is inferred to raise; a call
+  ## into Python, anything.
+  var callee = n[0]
+  var args = n.sons[1..^1]
+  if callee.kind == nkDotExpr and not t.namesType(callee[0]) and
+      callee[1].kind in {nkIdent, nkAccQuoted} and
+      valueCalls.anyIt(norm(it) == norm(identText(callee[1]))) and
+      not t.pyValue(callee[0]):
+    # `x.incl y`, method-call syntax for `incl(x, y)`
+    args.insert callee[0]
+    callee = callee[1]
+  proc cCall(t: var Translator; n: PNode; name, module: string;
+             args: seq[PNode]) =
+    ## A call of a function cimported from a module without a Nim
+    ## interface: libc's raise nothing (but take C values); the C API's
+    ## may report a Python exception.
+    if module in ["libc", "posix"]:
+      for a in args:
+        if t.surelyPython(a):
+          t.note(a, @["Exception"], "passing a Python value to " & name)
+    elif not cpythonQuiet.anyIt(norm(it) == norm(name)):
+      t.note(n, @["Exception"], "a call of " & name &
+        ", which may report a Python exception")
+  if callee.kind == nkDotExpr and callee[0].kind in {nkIdent, nkAccQuoted} and
+      identText(callee[0]) in t.cModules and t.lookup(identText(callee[0])) == nil:
+    # `math.sqrt(x)` after `import libc/math`
+    t.cCall(n, identText(callee[1]), t.cModules[identText(callee[0])], args)
+    return
+  if callee.kind == nkDotExpr and callee[0].kind in {nkIdent, nkAccQuoted} and
+      identText(callee[0]) in t.modules and t.lookup(identText(callee[0])) == nil:
+    let ti = t.modules[identText(callee[0])].types.getOrDefault(
+      norm(identText(callee[1])))
+    if ti != nil and ti.kind in {okStruct, okEnum, okAlias}:
+      for a in args: t.noteConvert(a, t.resolveType(callee))
+      return   # `lib.AVMediaType(x)`, a C type conversion or struct
+  if callee.kind in {nkIdent, nkAccQuoted} and t.lookup(identText(callee)) == nil:
+    let k = norm(identText(callee))
+    if quietCalls.anyIt(norm(it) == k): return
+    if k in ["inc", "dec"] and args.len > 0:
+      let setter = t.setterOf(args[0])
+      if setter != nil:
+        t.noteSym(n, setter, "property setter " & setter.outName)
+    if k == "len" and args.len == 1:
+      let at = stripConst(t.typeOfExpr(args[0]))
+      if at != nil and at.kind == tkArray: return   # a C array's length
+    if valueCalls.anyIt(norm(it) == k) and args.allIt(
+        it.kind in {nkStrLit..nkTripleStrLit} or not t.pyValue(it)):
+      return
+    let module = t.cName(callee)
+    if module.len > 0:
+      t.cCall(n, identText(callee), module, args)
+      return
+    let prim = primitive(k)
+    if prim != nil:
+      for a in args: t.noteConvert(a, prim)
+      return
+    let ti = if k in t.types: t.types[k] else: t.foreignTypes.getOrDefault(k)
+    if ti != nil and ti.kind in {okStruct, okEnum, okAlias}:
+      # a C type conversion or struct
+      if ti.kind != okStruct:
+        for a in args: t.noteConvert(a, t.resolveType(callee))
+      return
+  let fty = t.funcType(callee)
+  if fty != nil:
+    if fty.hasRaises:
+      if fty.raises.len > 0:
+        t.note(n, fty.raises, "a call through a function pointer")
+    else:
+      t.note(n, @["Exception"], "a call through a function pointer " &
+        "without {.raises.}")
+    return
+  if callee.kind == nkDotExpr and t.namesType(callee[0]) and
+      (norm(identText(callee[0])) in t.types or
+       norm(identText(callee[0])) in t.foreignTypes):
+    # `Base.m(self, ...)`, a call of the base class's method
+    let ti = if norm(identText(callee[0])) in t.types:
+               t.types[norm(identText(callee[0]))]
+             else: t.foreignTypes[norm(identText(callee[0]))]
+    let m = t.memberOf(ti, identText(callee[1]))
+    if m != nil and m.kind in {syProc, syMethod}:
+      t.noteSym(n, m, "a call of " & m.outName)
+      return
+  if callee.kind == nkDotExpr and not t.namesType(callee[0]):
+    let rt = stripConst(t.typeOfExpr(callee[0]))
+    if rt == nil or rt.kind == tkPy:
+      t.note(n, @["Exception"], "a call into Python")
+      return
+  let s = t.calleeSym(n)
+  if s != nil and s.kind in {syProc, syMethod}:
+    t.noteSym(n, s, "a call of " & s.outName)
+    return
+  t.note(n, @["Exception"], "a call into Python")
+
+proc noteConvert(t: var Translator; n: PNode; expected: CyType) =
+  ## Taking a Python value as a C value (or as an instance of a class)
+  ## checks and converts it, which may raise.
+  if not t.fn.active or t.fn.muted > 0 or expected == nil: return
+  if n.kind in {nkCharLit..nkTripleStrLit, nkNilLit, nkCallStrLit}: return
+  if n.kind == nkCurly and n.sons.allIt(not t.pyValue(it)):
+    return   # a set of C values, taken as a C bitset
+  if n.kind == nkBracket and stripConst(expected) != nil and
+      stripConst(expected).kind == tkArray and n.sons.allIt(not t.pyValue(it)):
+    return   # an array of C values, taken as a C array
+  if n.kind == nkPrefix and identText(n[0]) == "&": return
+  var et = stripConst(expected)
+  if et == nil: return
+  if et.kind == tkPy:
+    # `str`, `list`, ...: Cython checks the type of an `object` taken as one
+    let ann = pyAnn(et)
+    if ann == "object": return
+    let vt = stripConst(t.typeOfExpr(n))
+    if (vt == nil or pyAnn(vt) == "object") and t.surelyPython(n):
+      t.note(n, @["Exception"], "taking a Python value as " & ann)
+    return
+  if et.kind notin {tkPrim, tkPtr, tkNamed, tkArray, tkClass}: return
+  if t.surelyPython(n):
+    t.note(n, @["Exception"], "taking a Python value as " & pyAnn(et))
+
+proc surelyPython(t: var Translator; n: PNode): bool =
+  ## Whether `n` is surely a Python object: typed as one, an untyped local,
+  ## a name imported from Python, or what a call into Python returns.
+  ## (Fields and items this module can't type are often C.)
+  if n.kind in {nkCharLit..nkTripleStrLit, nkNilLit}: return false
+  let vt = stripConst(t.typeOfExpr(n))
+  if vt != nil: return vt.kind == tkPy
+  if n.kind in {nkIdent, nkAccQuoted}:
+    let s = t.lookup(identText(n))
+    if s != nil:
+      # (an untyped loop variable is Python only if its loop iterates a
+      # Python object, which is counted itself)
+      return s.kind in {syVar, syParam} and s.typ == nil and
+        s.immutable != "a loop variable"
+    return norm(identText(n)) in t.pyValues
+  if n.kind in nkCallKinds and t.namesType(n[0]): return false   # `T(x)`
+  if n.kind in nkCallKinds and n[0].kind == nkDotExpr and
+      t.namesType(n[0][0]) and not t.surelyPython(n[0][0]):
+    return false   # `lib.T(x)`, `math.sqrt(x)`
+  if n.kind in nkCallKinds and t.pyValue(n):
+    return t.calleeSym(n) == nil and t.cName(n[0]).len == 0 and
+      t.funcType(n[0]) == nil and not (n[0].kind in {nkIdent, nkAccQuoted} and
+      quietCalls.anyIt(norm(it) == norm(identText(n[0]))))
+  if n.kind in {nkDotExpr, nkBracketExpr}:
+    return t.surelyPython(n[0])   # an attribute or item of a Python object
+  false
+
+proc noteIter(t: var Translator; iter: PNode) =
+  ## Iterating anything but a range, a C array or one of this module's
+  ## iterators goes through Python.
+  if iter.kind == nkInfix and identText(iter[0]) in ["..", "..<"]:
+    for b in iter.sons[1..2]: t.noteConvert(b, intType)
+    return
+  if iter.kind in nkCallKinds and iter[0].kind in {nkIdent, nkAccQuoted} and
+      norm(identText(iter[0])) in ["countup", "countdown", "range"]:
+    for b in iter.sons[1..^1]: t.noteConvert(b, intType)
+    return
+  let ty = stripConst(t.typeOfExpr(iter))
+  if ty != nil and ty.kind == tkArray: return
+  if iter.kind in nkCallKinds:
+    let s = t.calleeSym(iter)
+    if s != nil and s.isIter and s.info != nil and not s.info.isMethod:
+      return   # the call itself is counted
+  t.note(iter, @["Exception"], "iterating a Python object")
+
+proc setterOf(t: var Translator; target: PNode): Sym =
+  ## The property setter an assignment to `x.f` calls, if any.
+  if target.kind != nkDotExpr: return nil
+  var ti = t.typeInfoOf(t.typeOfExpr(target[0]))
+  let k = norm(identText(target[1]))
+  while ti != nil:
+    for m in ti.methods:
+      if m.isSetter and norm(m.name) == k: return m.sym
+    ti = if ti.base.len == 0: nil
+         elif ti.base in t.types: t.types[ti.base]
+         else: t.foreignTypes.getOrDefault(ti.base)
+
+proc noteExpr(t: var Translator; n: PNode) =
+  ## What evaluating `n` itself (not its operands) may raise. As in Nim,
+  ## defects (division by zero, a nil access) are not counted.
+  if not t.fn.active or t.fn.muted > 0: return
+  if t.fn.skip.anyIt(it == n): return
+  case n.kind
+  of nkCall, nkCommand:
+    t.noteCall(n)
+  of nkCallStrLit:
+    if norm(identText(n[0])) in ["fmt", "f"]:
+      t.note(n, @["Exception"], "formatting Python values")
+  of nkDotExpr:
+    let recv = n[0]
+    if t.namesType(recv): return
+    let ty = t.typeOfExpr(recv)
+    let ti = t.typeInfoOf(ty)
+    if ti != nil:
+      let m = t.memberOf(ti, identText(n[1]))
+      if m != nil and m.kind in {syProc, syMethod}:
+        t.noteSym(n, m, "property " & m.outName)
+        return
+      if m != nil: return   # a field
+    if t.dotConversion(n) != nil: return   # `x.cint` of a C value
+    let us = t.ufcsProc(ty, identText(n[1]))[1]
+    if us != nil and us.kind == syProc:
+      t.noteSym(n, us, "a call of " & us.outName)   # `x.f`, without parens
+      return
+    if t.pyValue(recv) and (ti == nil or ti.kind == okClass):
+      t.note(n, @["Exception"], "an attribute of a Python object")
+  of nkBracketExpr:
+    if not t.namesType(n[0]) and t.pyValue(n[0]):
+      t.note(n, @["Exception"], "indexing a Python object")
+  of nkInfix:
+    let op = identText(n[0])
+    if op in ["==", "!=", "is", "isnot"] and
+        (n[1].kind == nkNilLit or n[2].kind == nkNilLit):
+      return
+    if op in ["..", "..<", "as", "from", "of"]: return   # `of`: a type test
+    if t.pyValue(n[1]) or t.pyValue(n[2]):
+      t.note(n, @["Exception"], "`" & op & "` on a Python value")
+  of nkPrefix:
+    let op = identText(n[0])
+    if op == "&":
+      t.note(n, @["Exception"], "formatting Python values")
+    elif op in ["not", "-", "$", "@"] and t.pyValue(n[1]):
+      t.note(n, @["Exception"], "`" & op & "` on a Python value")
+  of nkObjConstr:
+    let ti = t.typeInfoOf(t.typeOfExpr(n))
+    if ti == nil or ti.kind == okClass:
+      t.note(n, @["Exception"], "constructing a Python object")
+  of nkTableConstr:
+    if n.sons.anyIt(it.kind == nkExprColonExpr and t.pyValue(it[0])):
+      t.note(n, @["Exception"], "hashing a Python value")
+  of nkCurly:
+    if n.sons.anyIt(t.pyValue(it)):
+      t.note(n, @["Exception"], "hashing a Python value")
+  else: discard
+
+proc checkRaises(t: var Translator) =
+  ## Infers what each translated proc may raise (through the procs of this
+  ## module it calls, to a fixed point) and checks it against `{.raises.}`.
+  proc escaping(t: Translator; ev: Effect): seq[string] =
+    var names = ev.names
+    if ev.callee != nil:
+      let c = ev.callee
+      names =
+        if c.hasRaises: c.raises
+        elif c.info != nil and c.info.analyzed: c.info.escapes.mapIt(it[0])
+        else: @["Exception"]
+    for e in names:
+      var caught = false
+      for handled in ev.caught:
+        if "*" in handled or handled.anyIt(t.excIsA(e, it)): caught = true
+      if not caught: result.add e
+  var changed = true
+  var rounds = 0
+  while changed and rounds < 100:
+    changed = false
+    inc rounds
+    for p in t.analyzed:
+      for i, ev in p.effects:
+        for e in t.escaping(ev):
+          if not p.escapes.anyIt(it[0] == e):
+            p.escapes.add (e, i)
+            changed = true
+  for (n, s, allowed) in t.fnPtrChecks:
+    let raised =
+      if s.hasRaises: s.raises
+      elif s.info != nil and s.info.analyzed: s.info.escapes.mapIt(it[0])
+      else: @["Exception"]
+    for e in raised:
+      if not allowed.anyIt(t.excIsA(e, it)):
+        t.fail(n, "`" & identText(n) & "` may raise " & e & ", which the " &
+          "function-pointer type it is taken as, {.raises: [" &
+          allowed.join(", ") & "].}, does not allow")
+        break
+  for p in t.analyzed:
+    if not p.hasRaises: continue
+    for (e, i) in p.escapes:
+      if p.raises.anyIt(t.excIsA(e, it)): continue
+      let ev = p.effects[i]
+      let allowed = "{.raises: [" & p.raises.join(", ") & "].}" &
+        (if p.raisesFrom.len > 0: " (inherited from " & p.raisesFrom & ")"
+         else: "")
+      var what = ev.why
+      if ev.why == "a raise": what = "raising " & e
+      elif ev.why.startsWith("a call of") or ev.why.startsWith("property"):
+        what.add ", which may raise " & e
+      t.fail(ev.node, shownName(p) & " may raise " & e & " here (" & what &
+        "), which its " & allowed & " does not allow; catch it with " &
+        "try/except, or list it")
+
+proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
+  if n.kind == nkCall and n.len == 1 and t.dotConversion(n[0]) != nil:
+    return t.expr(n[0], expected)   # `x.cdouble()`
+  if expected != nil and n.kind in {nkIdent, nkAccQuoted}:
+    # a proc taken as a function pointer raises no more than its type lists
+    let fty = funcOf(expected)
+    if fty != nil and fty.hasRaises:
+      var s = t.lookup(identText(n))
+      if s == nil: s = t.globals.getOrDefault(norm(identText(n)))
+      if s != nil and s.kind == syProc: t.fnPtrChecks.add (n, s, fty.raises)
+  t.noteExpr(n)
+  t.noteConvert(n, expected)
+  case n.kind
+  of nkNilLit: (nilFor(expected), atomPrec)
+  of nkCharLit:
+    ("ord(" & strLit($chr(n.intVal)).replace("\"", "'") & ")", atomPrec)
+  of nkIntLit..nkUInt64Lit: ($n.intVal, atomPrec)
+  of nkFloatLit..nkFloat128Lit:
+    var s = $n.floatVal
+    if '.' notin s and 'e' notin s and 'n' notin s: s.add ".0"
+    (s, atomPrec)
+  of nkStrLit..nkTripleStrLit: (strLit(n.strVal), atomPrec)
+  of nkIdent, nkAccQuoted, nkSym: (t.nameRef(n), atomPrec)
+  of nkPar:
+    if n.len == 1:
+      let inner = n[0]
+      if inner.kind == nkInfix and identText(inner[0]) in cmpOps and
+          identText(inner[0]) != "of":   # `isinstance(...)` is an atom
+        return ("(" & t.ex(inner, expected) & ")", atomPrec)
+      t.expr(inner, expected)
+    else:
+      ("(" & t.argList(n.sons) & ")", atomPrec)
+  of nkStmtListExpr:
+    let inner = unwrap(n)
+    if n.len >= 1 and n[0].kind in {nkVarSection, nkLetSection}:
+      # `(var x = value; expr)`: declares x for `expr`, which is the value.
+      # Python's `:=`, at the first use of x in `expr`.
+      let sec = n[0]
+      if n.len != 2 or sec.len != 1 or sec[0].kind != nkIdentDefs or
+          sec[0].len != 3 or sec[0][2].kind == nkEmpty:
+        t.fail(n, "a declaration inside an expression declares one name " &
+          "with a value, then gives the expression: `(var x = value; x != nil)`")
+        return ("None", atomPrec)
+      let defs = sec[0]
+      let typ = if defs[1].kind == nkEmpty: nil else: t.resolveType(defs[1])
+      let inferred = if typ == nil: t.typeOfExpr(defs[2]) else: nil
+      let value = t.exPrec(defs[2], 1, typ)
+      let sym = t.declareLocal(identText(defs[0]), typ)
+      if typ == nil: sym.typ = inferred
+      let (savedSym, savedValue) = (t.walrusSym, t.walrusValue)
+      (t.walrusSym, t.walrusValue) = (sym, value)
+      result = t.expr(n[1], expected)
+      if t.walrusSym == sym:
+        t.fail(n[1], "the expression after `;` must use '" &
+          identText(defs[0]) & "'")
+      (t.walrusSym, t.walrusValue) = (savedSym, savedValue)
+      return
+    elif inner.kind == nkForStmt: (t.comprehension(inner, "(", ")"), atomPrec)
+    elif inner != n: t.expr(inner, expected)
+    else:
+      t.fail(n, "unsupported expression: statement list")
+      ("None", atomPrec)
+  of nkTupleConstr:
+    let inner = t.argList(n.sons)
+    ("(" & inner & (if n.len == 1: ",)" else: ")"), atomPrec)
+  of nkBracket:
+    if n.len == 1 and n[0].kind == nkForStmt:
+      return (t.comprehension(n[0], "[", "]"), atomPrec)
+    ("[" & t.argList(n.sons) & "]", atomPrec)
+  of nkCurly:
+    if isFlagSet(expected):
+      let mask = t.flagMask(expected, n)
+      return ((if mask.len > 0: mask else: "0"), atomPrec)
+    if n.len == 1 and n[0].kind == nkForStmt:
+      return (t.comprehension(n[0], "{", "}",
+        isDict = t.typeOfExpr(n) == dictType), atomPrec)
+    if n.anyIt(it.kind == nkExprColonExpr):
+      # a dict with `**spread` entries
+      var parts: seq[string]
+      for it in n:
+        parts.add(if it.kind == nkExprColonExpr: t.ex(it[0]) & ": " & t.ex(it[1])
+                  else: t.ex(it))
+      return ("{" & parts.join(", ") & "}", atomPrec)
+    ("{" & t.argList(n.sons) & "}", atomPrec)
+  of nkTableConstr:
+    var parts: seq[string]
+    for kv in n: parts.add t.ex(kv[0]) & ": " & t.ex(kv[1])
+    ("{" & parts.join(", ") & "}", atomPrec)
+  of nkDotExpr:
+    let field = identText(n[1])
+    if norm(field) in ["high", "low"] and t.looksLikeType(n[0]):
+      let limit = intLimit(t.resolveType(n[0]), norm(field) == "high")
+      if limit.len > 0: return (limit, atomPrec)
+    let recvT = t.typeOfExpr(n[0])
+    let container = recvT != nil and recvT.kind == tkPy
+    if t.dotConversion(n) != nil:
+      # `x.cdouble`, method-call syntax for the conversion `cdouble(x)`
+      return t.expr(newTree(nkCall, n.info, n[1], n[0]), expected)
+    case norm(field)
+    of "len":
+      let lti = t.typeInfoOf(recvT)
+      let lm = if lti != nil: t.memberOf(lti, field) else: nil
+      if container or (lm != nil and lm.outName == "__len__"):
+        return ("len(" & t.ex(n[0]) & ")", atomPrec)
+    of "high":
+      if container: return ("len(" & t.ex(n[0]) & ") - 1", 9)
+    of "isnil": return t.nilCompare(n[0], false)
+    of "topy": return t.expr(n[0], expected)   # boxing is implicit in Python
+    of "classname", "classmodule":
+      # `x.className`, `x.classModule`: the name and module of x's
+      # (run-time) class, unless the class has a member of that name.
+      let cti = t.typeInfoOf(recvT)
+      if cti == nil or t.memberOf(cti, field) == nil:
+        return (t.exPrec(n[0], atomPrec) & ".__class__." &
+          (if norm(field) == "classname": "__name__" else: "__module__"),
+          atomPrec)
+    of "totable", "toorderedtable", "tohashset":
+      let conv = if norm(field) == "tohashset": "set(" else: "dict("
+      if n[0].kind in {nkTableConstr, nkCurly, nkBracket}:
+        return t.expr(n[0])
+      return (conv & t.ex(n[0]) & ")", atomPrec)
+    else: discard
+    # UFCS without parens: `x.foo` where `foo` is a module proc.
+    if n[0].kind in {nkIdent, nkAccQuoted} and
+        identText(n[0]) in t.moduleAliases:
+      return (identText(n[0]) & "." & field, atomPrec)
+    let recvType = t.typeOfExpr(n[0])
+    let ti = t.typeInfoOf(recvType)
+    let m = if ti != nil: t.memberOf(ti, field) else: nil
+    if m != nil and m.hidden:
+      t.fail(n[1], "field '" & m.outName & "' of " & m.owner &
+        " is not exported by its module; declare it `" & field &
+        "*` to use it here")
+    # UFCS only on a receiver of known (non-Python) type: on a Python object
+    # `x.f` is an attribute, whatever module procs normalize to `f`.
+    if m == nil and recvType != nil and recvType.kind != tkPy:
+      let (prefix, g) = t.ufcsTarget(n[1], recvType, field)
+      if g != nil:
+        return (prefix & g.outName & "(" & t.ex(n[0]) & ")", atomPrec)
+    let name = if m != nil: m.outName else: safeName(field)
+    (t.exPrec(n[0], atomPrec) & "." & name, atomPrec)
+  of nkBracketExpr:
+    if n.len == 1:   # dereference: p[]
+      return (t.exPrec(n[0], atomPrec) & "[0]", atomPrec)
+    let idx = n[1]
+    var code: string
+    if n.len > 2:
+      var parts: seq[string]
+      for it in n.sons[1..^1]:
+        if it.kind == nkInfix and identText(it[0]) in ["..", "..<", "..^", "..<^"]:
+          parts.add t.sliceCode(it)
+        else:
+          parts.add t.ex(it)
+      code = parts.join(", ")
+    elif idx.kind == nkInfix and identText(idx[0]) in ["..", "..<", "..^", "..<^"]:
+      code = t.sliceCode(idx)
+    elif idx.kind == nkPrefix and identText(idx[0]) == "^":
+      code = "-" & t.exPrec(idx[1], 11)
+    elif n.len == 2 and idx.kind in {nkCall, nkCommand} and
+        norm(identText(idx[0])) == "slice" and idx.len in 3..4:
+      var parts: seq[string]
+      for a in idx.sons[1..^1]:
+        parts.add(if a.kind == nkNilLit: "" else: t.ex(a))
+      code = parts.join(":")
+    else:
+      code = n.sons[1..^1].mapIt(t.ex(it)).join(", ")
+    (t.exPrec(n[0], atomPrec) & "[" & code & "]", atomPrec)
+  of nkCast:
+    ("cython.cast(" & t.typeExpr(n[0]) & ", " & t.ex(n[1]) & ")", atomPrec)
+  of nkObjConstr:
+    let ti = t.findType(identText(n[0]))
+    if ti == nil:
+      t.fail(n, "unknown object type: " & identText(n[0]))
+      return ("None", atomPrec)
+    var parts: seq[string]
+    for kv in n.sons[1..^1]:
+      let f = t.memberOf(ti, identText(kv[0]))
+      let fname = if f != nil: f.outName else: identText(kv[0])
+      parts.add fname & "=" & t.ex(kv[1], if f != nil: f.typ else: nil)
+    if ti.kind == okClass and parts.len > 0:
+      t.fail(n, "field initialisers on a cdef class are unsupported; " &
+        "assign the fields after construction")
+    (ti.name & "(" & parts.join(", ") & ")", atomPrec)
+  of nkCallStrLit:
+    let lit = n[1].strVal
+    case norm(identText(n[0]))
+    of "b": (bytesLit(lit), atomPrec)
+    of "fmt", "f": t.fstring(n, lit)
+    of "r": ("r" & strLit(lit), atomPrec)
+    else: t.callExpr(n)
+  of nkCall, nkCommand: t.callExpr(n)
+  of nkLambda:
+    let fp = n[3]
+    var ps: seq[string]
+    for defs in fp.sons[1..^1]:
+      for nameNode in defs.sons[0..^3]:
+        ps.add identText(nameNode) &
+          (if defs[^1].kind != nkEmpty: "=" & t.ex(defs[^1]) else: "")
+    var body = n[6]
+    body = unwrap(body)
+    (("lambda" & (if ps.len > 0: " " & ps.join(", ") else: "") & ": " &
+      t.exPrec(body, 1)), 0)
+  of nkInfix:
+    let op = identText(n[0])
+    if op in ["of", "or"]:
+      # `x of A or x of B` is `isinstance(x, (A, B))`
+      proc ofChain(n: PNode; subject: var PNode; types: var seq[PNode]): bool =
+        if n.kind == nkPar and n.len == 1: return ofChain(n[0], subject, types)
+        if n.kind != nkInfix: return false
+        case identText(n[0])
+        of "of":
+          proc plain(n: PNode): bool =
+            n.kind in {nkIdent, nkAccQuoted} or
+              n.kind == nkDotExpr and plain(n[0])
+          if not plain(n[1]): return false   # evaluated once per test
+          if subject != nil and renderTree(n[1]) != renderTree(subject):
+            return false
+          if subject == nil: subject = n[1]
+          types.add n[2]
+          true
+        of "or": ofChain(n[1], subject, types) and ofChain(n[2], subject, types)
+        else: false
+      var subject: PNode = nil
+      var types: seq[PNode]
+      if ofChain(n, subject, types):
+        let ts = types.mapIt(t.ex(it))
+        return ("isinstance(" & t.ex(subject) & ", " &
+          (if ts.len == 1: ts[0] else: "(" & ts.join(", ") & ")") & ")", atomPrec)
+      if op == "of":
+        return ("isinstance(" & t.ex(n[1]) & ", " & t.ex(n[2]) & ")", atomPrec)
+    if op in ["==", "!="]:
+      if n[2].kind == nkNilLit: return t.nilCompare(n[1], op == "!=")
+      if n[1].kind == nkNilLit: return t.nilCompare(n[2], op == "!=")
+    if op in ["and", "or", "xor"]:
+      let bitwise = t.isBitwise(n)
+      let (pyOp, prec) =
+        if bitwise:
+          case op
+          of "and": ("&", 7)
+          of "or": ("|", 5)
+          else: ("^", 6)
+        else:
+          case op
+          of "and": ("and", 2)
+          of "or": ("or", 1)
+          else: ("!=", 4)
+      let l = t.exPrec(n[1], prec)
+      let r = t.exPrec(n[2], prec + 1)
+      return (l & " " & pyOp & " " & r, prec)
+    if op in ["in", "notin"]:
+      # membership in a `set[Enum]` tests a bit
+      let st = t.typeOfExpr(n[2])
+      if isFlagSet(st):
+        return ("(" & t.exPrec(n[2], 8) & " & " & t.flagOperand(st, n[1], 8) &
+          (if op == "in": ") != 0" else: ") == 0"), 4)
+    if op in ["+", "-", "*"] and isFlagSet(t.typeOfExpr(n[1])):
+      let st = t.typeOfExpr(n[1])
+      let l = t.exPrec(n[1], if op == "+": 5 else: 8)
+      case op
+      of "+": return (l & " | " & t.flagOperand(st, n[2], 6), 5)
+      of "*": return (l & " & " & t.flagOperand(st, n[2], 8), 7)
+      else: return (l & " & ~" & t.flagOperand(st, n[2], 11), 7)
+    if op == ":=":
+      t.fail(n, "`:=` is not Nim; write `(var " & t.ex(n[1]) &
+        " = value; " & t.ex(n[1]) & ")`")
+      return ("None", atomPrec)
+    if op == "^":
+      return (t.exPrec(n[1], 13) & " ** " & t.exPrec(n[2], 12), 12)
+    if op in ["..", "..<"]:
+      let hi = if op == "..": t.offsetBy(n[2], 1) else: t.ex(n[2])
+      let lo = if n[1].kind in {nkIntLit..nkInt64Lit} and n[1].intVal == 0: ""
+               else: t.ex(n[1]) & ", "
+      return ("range(" & lo & hi & ")", atomPrec)
+    if op notin binOps:
+      t.fail(n, "unsupported operator: " & op)
+      return ("None", atomPrec)
+    let (pyOp, prec) = binOps[op]
+    let lt = t.typeOfExpr(n[1])
+    let rt = t.typeOfExpr(n[2])
+    if op == "+" and (isText(n[1], lt) or isText(n[2], rt)):
+      t.fail(n, "strings are concatenated with `&`, not `+`")
+    # Nim's `shl`/`shr` bind like `*`; Python's shifts bind looser than `+`.
+    let need = if op in ["shl", "shr"]: 10 else: prec
+    let l = t.exPrec(n[1], need, rt)
+    let r = t.exPrec(n[2], if op in ["shl", "shr"]: 10 else: prec + 1, lt)
+    (l & " " & pyOp & " " & r, prec)
+  of nkPrefix:
+    let op = identText(n[0])
+    case op
+    of "not":
+      t.checkCond(n[1])
+      if isIntLike(t.typeOfExpr(n[1])):
+        ("~" & t.exPrec(n[1], 11), 11)
+      else:
+        ("not " & t.exPrec(n[1], 3), 3)
+    of "-", "+": (op & t.exPrec(n[1], 11), 11)
+    of "*", "**": (op & t.exPrec(n[1], atomPrec), atomPrec)
+    of "&":
+      if n[1].kind in {nkStrLit..nkTripleStrLit}: t.fstring(n, n[1].strVal)
+      else:
+        t.fail(n, "`&` needs a string literal (format string)")
+        ("None", atomPrec)
+    of "$": ("str(" & t.ex(n[1]) & ")", atomPrec)
+    of "@":
+      if n[1].kind == nkBracket: t.expr(n[1])
+      else: ("list(" & t.ex(n[1]) & ")", atomPrec)
+    else:
+      t.fail(n, "unsupported prefix operator: " & op)
+      ("None", atomPrec)
+  of nkIfExpr, nkIfStmt:
+    # Python's conditional expression is right-associative, so an
+    # if/elif/else chain needs no inner parentheses.
+    if n.kind == nkIfStmt and n[^1].kind notin {nkElse, nkElseExpr}:
+      t.fail(n, "an if expression needs an else branch")
+      return ("None", atomPrec)
+    var parts: seq[string]
+    for br in n:
+      if br.kind in {nkElifExpr, nkElifBranch}:
+        t.checkCond(br[0])
+        parts.add t.exPrec(unwrap(br[1]), 1, expected) & " if " & t.exPrec(br[0], 1)
+      else:
+        parts.add t.exPrec(unwrap(br[0]), 0, expected)
+    (parts.join(" else "), 0)
+  of nkPtrTy: (t.typeExpr(n), atomPrec)
+  of nkExprEqExpr: (identText(n[0]) & "=" & t.ex(n[1]), atomPrec)
+  of nkHiddenStdConv, nkHiddenSubConv, nkConv: t.expr(n[1])
+  else:
+    t.fail(n, "unsupported expression: " & $n.kind)
+    ("None", atomPrec)
+
+proc callExpr(t: var Translator; n: PNode): (string, int) =
+  let callee = n[0]
+  let args = n.sons[1..^1]
+  # Method-call syntax `a.f(args)`.
+  if callee.kind == nkDotExpr:
+    let recv = callee[0]
+    let fname = identText(callee[1])
+    if recv.kind == nkIdent and identText(recv) == "builtins" and
+        "builtins" notin t.moduleAliases:
+      # `builtins.id(x)`: the Python builtin, where `id(x)` would mean
+      # `x.id` (Nim's call syntax) because a class has an `id` member
+      return (safeName(fname) & "(" & t.argList(args) & ")", atomPrec)
+    if recv.kind in {nkIdent, nkAccQuoted} and
+        identText(recv) in t.moduleAliases:
+      # An imported module's proc: its parameter types say where `nil` is
+      # `cython.NULL`.
+      var params: seq[CyType]
+      if identText(recv) in t.modules:
+        let g = t.modules[identText(recv)].globals.getOrDefault(norm(fname))
+        if g != nil and g.kind == syProc: params = g.params
+      return (identText(recv) & "." & fname & "(" & t.argList(args, params) &
+        ")", atomPrec)
+    case norm(fname)
+    of "len":
+      if args.len == 0: return ("len(" & t.ex(recv) & ")", atomPrec)
+    of "add":
+      if t.typeOfExpr(recv) == listType:
+        return (t.exPrec(recv, atomPrec) & ".append(" & t.argList(args) & ")",
+          atomPrec)
+    of "contains":
+      if args.len == 1: return (t.ex(args[0]) & " in " & t.exPrec(recv, 5), 4)
+    of "isnil": return t.nilCompare(recv, false)
+    of "topy":
+      if args.len == 0: return t.expr(recv)
+    else: discard
+    let recvType = t.typeOfExpr(recv)
+    let ti = t.typeInfoOf(recvType)
+    let m = if ti != nil: t.memberOf(ti, fname) else: nil
+    if (m == nil or m.kind != syMethod) and recvType != nil and
+        recvType.kind != tkPy:
+      let (prefix, g) = t.ufcsTarget(callee[1], recvType, fname)
+      if g != nil:
+        # UFCS: `x.f(y)` calls the module-level proc `f(x, y)`.
+        return (prefix & g.outName & "(" & t.argList(@[recv] & args, g.params) &
+          ")", atomPrec)
+    let name = if m != nil: m.outName else: safeName(fname)
+    let params = if m != nil: m.params else: @[]
+    return (t.exPrec(recv, atomPrec) & "." & name & "(" &
+      t.argList(args, params) & ")", atomPrec)
+
+  if callee.kind notin {nkIdent, nkAccQuoted}:
+    if callee.kind in {nkPtrTy, nkBracketExpr} and args.len == 1:
+      return ("cython.cast(" & t.typeExpr(callee) & ", " & t.ex(args[0]) &
+        ")", atomPrec)
+    return (t.exPrec(callee, atomPrec) & "(" & t.argList(args) & ")", atomPrec)
+
+  let fname = identText(callee)
+  if norm(fname) in t.ctProcs: return (t.compileTimeCall(n), atomPrec)
+  case norm(fname)
+  of "bitand", "bitor", "bitxor":
+    if args.len == 2:
+      let (op, prec) =
+        case norm(fname)
+        of "bitand": ("&", 7)
+        of "bitor": ("|", 5)
+        else: ("^", 6)
+      return (t.exPrec(args[0], prec) & " " & op & " " & t.exPrec(args[1], prec + 1),
+        prec)
+  of "bitnot":
+    if args.len == 1: return ("~" & t.exPrec(args[0], 11), 11)
+  of "pyor", "pyand":
+    # Python's value-returning `or`/`and` (Nim's are bitwise on integers)
+    if args.len >= 2:
+      let (op, prec) = if norm(fname) == "pyor": ("or", 1) else: ("and", 2)
+      var parts: seq[string]
+      for a in args: parts.add t.exPrec(a, prec + 1)
+      return (parts.join(" " & op & " "), prec)
+  of "echo":
+    let sep = if args.len > 1: ", sep=\"\"" else: ""
+    return ("print(" & t.argList(args) & sep & ")", atomPrec)
+  of "addr", "unsafeaddr":
+    return ("cython.address(" & t.ex(args[0]) & ")", atomPrec)
+  of "sizeof":
+    let a = if t.looksLikeType(args[0]): t.typeExpr(args[0]) else: t.ex(args[0])
+    return ("cython.sizeof(" & a & ")", atomPrec)
+  of "len": return ("len(" & t.ex(args[0]) & ")", atomPrec)
+  of "high", "low":
+    if args.len == 1 and t.looksLikeType(args[0]):
+      let limit = intLimit(t.resolveType(args[0]), norm(fname) == "high")
+      if limit.len == 0:
+        t.fail(n, "`" & fname & "` of a type needs a C integer type")
+        return ("0", atomPrec)
+      return (limit, atomPrec)
+    if norm(fname) == "high": return ("len(" & t.ex(args[0]) & ") - 1", 9)
+  of "$": return ("str(" & t.ex(args[0]) & ")", atomPrec)
+  of "isnil": return t.nilCompare(args[0], false)
+  of "newexception":
+    let rest = if args.len > 1: t.argList(args[1..^1]) else: ""
+    return (t.ex(args[0]) & "(" & rest & ")", atomPrec)
+  of "contains": return (t.ex(args[1]) & " in " & t.exPrec(args[0], 5), 4)
+  of "chr": return ("chr(" & t.ex(args[0]) & ")", atomPrec)
+  of "topy":
+    if args.len == 1: return t.expr(args[0])
+  of "inc", "dec":
+    t.fail(n, fname & " is a statement, not an expression")
+    return ("None", atomPrec)
+  else: discard
+
+  var s = t.lookupProc(fname, if args.len > 0: t.typeOfExpr(args[0]) else: nil)
+  var prefix = ""
+  if s != nil and args.len > 0 and t.misfits(s, t.typeOfExpr(args[0])):
+    s = nil   # another module's `f` may take this argument (below)
+  if s == nil and args.len > 0:
+    let ty = t.typeOfExpr(args[0])
+    let ti = t.typeInfoOf(ty)
+    if ti == nil or t.memberOf(ti, fname) == nil:
+      # `f(x)`: a proc of an imported module whose first parameter takes x
+      (prefix, s) = t.ufcsTarget(callee, ty, fname)
+  if s != nil and s.kind in {syProc, syMethod}:
+    if s.kind == syMethod and args.len > 0:
+      return (t.exPrec(args[0], atomPrec) & "." & s.outName & "(" &
+        t.argList(args[1..^1], s.params) & ")", atomPrec)
+    return (prefix & s.outName & "(" & t.argList(args, s.params) & ")",
+      atomPrec)
+  if s == nil and args.len > 0:
+    # `f(x)` is `x.f()` when `x` is of a known class with a method `f`
+    let ti = t.typeInfoOf(t.typeOfExpr(args[0]))
+    let m = if ti != nil: t.memberOf(ti, fname) else: nil
+    if m != nil and m.kind == syMethod:
+      return (t.exPrec(args[0], atomPrec) & "." & m.outName & "(" &
+        t.argList(args[1..^1], m.params) & ")", atomPrec)
+
+  if t.looksLikeType(callee):
+    let ty = t.resolveType(callee)
+    if args.len == 0 or ty.kind in {tkPy, tkClass}:
+      return (ty.pyName & "(" & t.argList(args) & ")", atomPrec)
+    if ty.kind in {tkPrim, tkNamed, tkPtr, tkConst} and args.len == 1:
+      return ("cython.cast(" & pyAnn(ty) & ", " & t.ex(args[0]) & ")", atomPrec)
+    return (pyAnn(ty) & "(" & t.argList(args) & ")", atomPrec)
+
+  (t.nameRef(callee) & "(" & t.argList(args) & ")", atomPrec)
+
+# ---------------------------------------------------------------------------
+# statements
+
+proc stmt(t: var Translator; n: PNode; ind: int)
+proc emitProc(t: var Translator; info: ProcInfo; ind: int)
+proc forStmt(t: var Translator; n: PNode; ind: int)
+proc stmtBlock(t: var Translator; n: PNode; ind: int)
+proc declareLocalUntypedName(t: var Translator; name: string): string
+
+proc emit(t: var Translator; ind: int; line: string) =
+  t.lines.add repeat("    ", ind) & line
+
+proc stmtBlock(t: var Translator; n: PNode; ind: int) =
+  let before = t.lines.len
+  t.pushScope()
+  t.stmt(n, ind)
+  t.popScope()
+  if t.lines.len == before: t.emit(ind, "pass")
+
+proc isExprNode(n: PNode): bool =
+  n.kind in {nkIdent, nkAccQuoted, nkCharLit..nkTripleStrLit, nkNilLit, nkCallStrLit,
+    nkPar, nkTupleConstr, nkBracket, nkCurly, nkTableConstr, nkDotExpr,
+    nkBracketExpr, nkCast, nkObjConstr, nkCall, nkCommand, nkIfExpr,
+    nkPrefix} or (n.kind == nkInfix and identText(n[0]) notin augOps)
+
+proc lastStmt(n: PNode): PNode =
+  result = n
+  while result.kind == nkStmtList and result.len > 0:
+    result = result[^1]
+
+proc spellable(t: Translator; ty: CyType): bool =
+  ## Whether every type named in `ty` can be written in this module (types
+  ## inferred through imported modules may be spelled differently here).
+  if ty == nil: return false
+  case ty.kind
+  of tkPtr, tkConst, tkArray, tkMemView: t.spellable(ty.base)
+  of tkNamed, tkClass:
+    let name = ty.cName
+    '.' in name or norm(name) in t.types or norm(name) in t.qualified or
+      libcType(name) != nil
+  of tkFunc: false
+  else: true
+
+proc varSection(t: var Translator; n: PNode; ind: int) =
+  ## Typed locals are C declarations (hoisted); untyped ones are plain
+  ## Python assignments -- Cython infers what it safely can. At module
+  ## level a typed variable is `cython.declare`d, or declared in the .pxd
+  ## when exported.
+  for d in n:
+    case d.kind
+    of nkCommentStmt: discard
+    of nkVarTuple:
+      if t.pyValue(d[^1]):
+        t.note(d, @["Exception"], "unpacking a Python value")
+      let names = d.sons[0..^3].mapIt(
+        (if t.fn.active: t.declareLocal(identText(it), nil).outName
+         else: t.declareModule(identText(it), nil)))
+      t.emit(ind, names.join(", ") & " = " & t.ex(d[^1]))
+    of nkIdentDefs, nkConstDef:
+      let declared = d[^2].kind != nkEmpty
+      var typ = if declared: t.resolveType(d[^2]) else: nil
+      if typ != nil and typ.kind == tkVoid: typ = nil
+      let value = d[^1]
+      let inferred = if typ == nil and value.kind != nkEmpty: t.typeOfExpr(value)
+                     else: nil
+      # A Nim type inferred from a non-literal value is declared (it is what
+      # Nim's checker sees); literals stay Python objects, like Python code.
+      let isLiteral = value.kind in {nkCharLit..nkNilLit, nkBracket, nkCurly,
+        nkTableConstr, nkTupleConstr, nkPar, nkCallStrLit} or
+        (value.kind == nkPrefix and value[1].kind in nkLiterals)
+      # (`let` only: a `var` may be rebound to other types, Python style)
+      if typ == nil and inferred != nil and inferred.kind != tkVoid and
+          not isLiteral and t.fn.active and t.spellable(inferred) and
+          n.kind == nkLetSection:
+        typ = inferred
+      for nameNode in d.sons[0..^3]:
+        let nd = nameDef(nameNode)
+        let rhs = if value.kind != nkEmpty: t.ex(value, typ) else: ""
+        if t.fn.active:
+          var outName: string
+          if typ != nil:
+            outName = t.declareLocal(nd.name, typ).outName
+          else:
+            # untyped: remember the inferred type for translation decisions
+            outName = t.declareLocal(nd.name, nil).outName
+            t.scopes[^1][norm(nd.name)].typ = inferred
+          if n.kind == nkLetSection:
+            t.scopes[^1][norm(nd.name)].immutable = "a `let`"
+          # `var x = x` shadowing parameter x: Python's x already holds it.
+          if rhs.len > 0 and rhs != outName:
+            t.emit(ind, outName & " = " & rhs)
+        else:
+          let outName = t.declareModule(nd.name, if typ != nil: typ else: inferred)
+          if n.kind == nkLetSection:
+            t.scopes[^1][norm(nd.name)].immutable = "a `let`"
+          if typ == nil:
+            if rhs.len > 0: t.emit(ind, outName & " = " & rhs)
+          elif nd.exported:
+            t.pxdGlobals.add (outName, typ)
+            if rhs.len > 0: t.emit(ind, outName & " = " & rhs)
+          else:
+            t.emit(ind, outName & " = cython.declare(" & pyAnn(typ) &
+              (if rhs.len > 0: ", " & rhs else: "") & ")")
+    else:
+      t.fail(d, "unsupported declaration: " & $d.kind)
+
+proc loopVar(t: var Translator; n: PNode; typ: CyType): string =
+  ## A loop variable: new in the loop's scope, as in Nim, and immutable.
+  var s: Sym
+  if t.fn.active:
+    s = t.declareLocal(identText(n), typ)
+  else:
+    s = Sym(kind: syVar, outName: safeName(identText(n)), typ: typ)
+    t.scopes[^1][norm(identText(n))] = s
+  s.immutable = "a loop variable"
+  s.outName
+
+proc forStmt(t: var Translator; n: PNode; ind: int) =
+  let vars = n.sons[0..^3]
+  let iter = n[^2]
+  t.pushScope()
+  var header = ""
+  var rangeArgs: seq[string]
+  var counterType: CyType = nil
+  if iter.kind == nkInfix and identText(iter[0]) in ["..", "..<"]:
+    let lo = t.ex(iter[1])
+    let hi = if identText(iter[0]) == "..": t.offsetBy(iter[2], 1)
+             else: t.ex(iter[2])
+    rangeArgs = if lo == "0": @[hi] else: @[lo, hi]
+    counterType = t.typeOfExpr(iter[2])
+  elif iter.kind in {nkCall, nkCommand} and
+      norm(identText(iter[0])) in ["countup", "countdown"]:
+    let up = norm(identText(iter[0])) == "countup"
+    let a = t.ex(iter[1])
+    let step = if iter.len > 3: t.exPrec(iter[3], 11) else: "1"
+    if up:
+      rangeArgs = @[a, t.offsetBy(iter[2], 1)]
+      if step != "1": rangeArgs.add step
+    else:
+      rangeArgs = @[a, t.offsetBy(iter[2], -1), "-" & step]
+    counterType = t.typeOfExpr(iter[1])
+  elif iter.kind in {nkCall, nkCommand} and iter.len in 2..4 and
+      iter[0].kind == nkIdent and norm(identText(iter[0])) == "range" and
+      t.lookup("range") == nil:
+    # Python's `range(stop)`, `range(start, stop[, step])`: typed like a
+    # Nim range, by its bound
+    rangeArgs = iter.sons[1..^1].mapIt(t.ex(it))
+    counterType = t.typeOfExpr(iter[if iter.len == 2: 1 else: 2])
+  if rangeArgs.len > 0:
+    t.noteIter(iter)   # its bounds, if Python values, are converted
+    if vars.len != 1:
+      t.fail(n, "a range loop takes one variable")
+    if not isIntLike(counterType): counterType = intType
+    let v = t.loopVar(vars[0], counterType)
+    if not t.fn.active: t.emit(ind, v & ": " & pyAnn(counterType))
+    header = "for " & v & " in range(" & rangeArgs.join(", ") & "):"
+  else:
+    t.noteIter(iter)
+    var src = iter
+    var mode = ""
+    if iter.kind in {nkCall, nkCommand, nkDotExpr}:
+      let (fn, arg) =
+        if iter.kind == nkDotExpr: (identText(iter[1]), iter[0])
+        elif iter.len == 2: (identText(iter[0]), iter[1])
+        else: ("", nil)
+      if norm(fn) in ["items", "pairs", "keys", "values", "mitems", "mpairs"]:
+        mode = norm(fn)
+        src = arg
+    let seqCode = t.ex(src)
+    let isDict = t.typeOfExpr(src) == dictType
+    # `for x in xs` over a `PyListOf[C]` (or set, tuple) of a class: x is a
+    # C, as Nim types it, so its C fields are reachable.
+    # What `for x in src` yields, as Nim types x: an item of a typed list,
+    # set or tuple, what a class's `items` iterator or a called iterator
+    # yields. Only a class is used, so that x's C fields are reachable.
+    let srcType = t.typeOfExpr(src)
+    var itemType: CyType = nil
+    if vars.len == 1 and mode in ["", "items"]:
+      if srcType != nil and srcType.kind == tkPy:
+        itemType = srcType.elem
+      elif src.kind in nkCallKinds:
+        let s = t.calleeSym(src)
+        if s != nil and s.isIter: itemType = s.typ
+      elif isClass(srcType):
+        let ti = t.typeInfoOf(srcType)
+        let m = if ti != nil: t.memberOf(ti, "items") else: nil
+        if m != nil and m.isIter: itemType = m.typ
+      if itemType != nil and itemType.kind == tkNamed:
+        # declared in a module loaded during an import cycle, where the
+        # class was not known yet
+        let ti = t.findType(itemType.pyName)
+        if ti != nil and ti.kind == okClass: itemType = ti.typ
+      if not isClass(itemType): itemType = nil
+    var names: seq[string]
+    for v in vars:
+      if v.kind == nkVarTuple:
+        names.add t.tupleTarget(v, true)
+      else:
+        names.add t.loopVar(v, itemType)
+    let isList = t.typeOfExpr(src) == listType
+    let source =
+      case mode
+      of "keys": seqCode & ".keys()"
+      of "values": seqCode & ".values()"
+      of "mitems", "mpairs":
+        t.fail(iter, mode & " (mutable iteration) is unsupported")
+        seqCode
+      else:
+        if names.len == 2 and mode == "pairs" or names.len == 2 and isList:
+          if isDict: seqCode & ".items()" else: "enumerate(" & seqCode & ")"
+        elif names.len == 2 and isDict: seqCode & ".items()"
+        else: seqCode
+    header = "for " & names.join(", ") & " in " & source & ":"
+  t.emit(ind, header)
+  t.stmtBlock(n[^1], ind + 1)
+  t.popScope()
+
+proc tailStmt(t: var Translator; n: PNode; ind: int)
+proc castBlock(t: var Translator; n: PNode; ind: int; tail: bool)
+
+proc branchBody(t: var Translator; n: PNode; ind: int; tail: bool) =
+  if tail:
+    let before = t.lines.len
+    t.pushScope()
+    t.tailStmt(n, ind)
+    t.popScope()
+    if t.lines.len == before: t.emit(ind, "pass")
+  else:
+    t.stmtBlock(n, ind)
+
+proc caseStmt(t: var Translator; n: PNode; ind: int; tail = false) =
+  if t.pyValue(n[0]):
+    t.note(n[0], @["Exception"], "matching a Python value")
+  var subject = t.ex(n[0])
+  if n[0].kind notin {nkIdent, nkAccQuoted, nkDotExpr, nkIntLit..nkStrLit}:
+    let tmp = "_case" & $t.fn.tmpCounter
+    inc t.fn.tmpCounter
+    t.emit(ind, tmp & " = " & subject)
+    subject = tmp
+  let subjType = t.typeOfExpr(n[0])
+  # A `case` over an enum of this program (or a bool) that names every
+  # member has nothing left for its last branch to test: it is the `else`.
+  # A C library's enum is not trusted that far; it may hold other values.
+  var exhaustive = false
+  if n.sons[1..^1].allIt(it.kind == nkOfBranch):
+    var members: HashSet[string]
+    let ti = t.typeInfoOf(subjType)
+    if stripConst(subjType) in [boolType, bintType]:
+      members = toHashSet(["true", "false"])
+    elif ti != nil and ti.kind == okEnum and ti.extern == nil:
+      for f in ti.node[2].sons[1..^1]:
+        members.incl norm(nameDef(if f.kind == nkEnumFieldDef: f[0] else: f).name)
+    var named: HashSet[string]
+    var plain = true
+    for br in n.sons[1..^1]:
+      for v in br.sons[0..^2]:
+        let name = if v.kind == nkDotExpr: v[1] else: v
+        if name.kind in {nkIdent, nkAccQuoted}: named.incl norm(identText(name))
+        else: plain = false
+    exhaustive = plain and members.len > 0 and named == members
+  var first = true
+  for i, br in n.sons[1..^1]:
+    case br.kind
+    of nkOfBranch:
+      if exhaustive and i == n.len - 2:
+        t.emit(ind, if first: "if True:" else: "else:")
+        t.branchBody(br[^1], ind + 1, tail)
+        continue
+      var conds: seq[string]
+      for v in br.sons[0..^2]:
+        if v.kind == nkRange or (v.kind == nkInfix and identText(v[0]) == ".."):
+          let (lo, hi) = if v.kind == nkRange: (v[0], v[1]) else: (v[1], v[2])
+          conds.add t.ex(lo) & " <= " & subject & " <= " & t.ex(hi)
+        else:
+          conds.add subject & " == " & t.exPrec(v, 5, subjType)
+      t.emit(ind, (if first: "if " else: "elif ") & conds.join(" or ") & ":")
+      t.branchBody(br[^1], ind + 1, tail)
+    of nkElifBranch:
+      t.emit(ind, (if first: "if " else: "elif ") & t.ex(br[0]) & ":")
+      t.branchBody(br[1], ind + 1, tail)
+    of nkElse:
+      if first: t.emit(ind, "if True:")
+      else: t.emit(ind, "else:")
+      t.branchBody(br[0], ind + 1, tail)
+    else: discard
+    first = false
+
+proc isStatementCall(t: var Translator; n: PNode): bool
+
+proc calleeSym(t: var Translator; n: PNode): Sym =
+  ## The proc or method a call names, when this module can tell.
+  let callee = n[0]
+  if callee.kind == nkDotExpr:
+    if callee[0].kind in {nkIdent, nkAccQuoted} and
+        identText(callee[0]) in t.modules:
+      let g = t.modules[identText(callee[0])].globals.getOrDefault(
+        norm(identText(callee[1])))
+      return if g != nil and g.kind == syProc: g else: nil
+    let ti = t.typeInfoOf(t.typeOfExpr(callee[0]))
+    let m = if ti != nil: t.memberOf(ti, identText(callee[1])) else: nil
+    if m != nil and m.kind in {syProc, syMethod}: return m
+    return t.ufcsProc(t.typeOfExpr(callee[0]), identText(callee[1]))[1]
+  if callee.kind notin {nkIdent, nkAccQuoted}: return nil
+  result = t.plainCallProc(identText(callee), n.sons[1..^1])
+  let k = norm(identText(callee))
+  if result == nil and t.lookup(identText(callee)) == nil and k in t.qualified:
+    # `from libav as lib import f`: f is `lib.f`
+    let parts = t.qualified[k].split('.')
+    if parts.len == 2 and parts[0] in t.modules:
+      let g = t.modules[parts[0]].globals.getOrDefault(norm(parts[1]))
+      if g != nil and g.kind == syProc: result = g
+
+proc checkDiscard(t: var Translator; n: PNode) =
+  ## As in Nim, a value may not be thrown away silently: an expression used
+  ## as a statement must be `discard`ed, unless it has no value or the proc
+  ## is `{.discardable.}`. Only what this module can type is checked; a call
+  ## into Python (an `auto` or `PyObject` callee) is not.
+  if n.kind in nkCallKinds:
+    if t.isStatementCall(n): return
+    let s = t.calleeSym(n)
+    if s != nil and s.discardable: return
+  let ty = t.typeOfExpr(n)
+  if ty != nil and ty.kind != tkVoid:
+    t.fail(n, "this value (" & pyAnn(ty) & ") is thrown away; use it, or " &
+      "write `discard` in front of it")
+
+proc heldByValue(ty: CyType): bool =
+  ## Whether a value of `ty` is the variable's own: a C scalar, struct or
+  ## array, not a pointer, class instance or Python object.
+  var s = stripConst(ty)
+  while s != nil and s.kind == tkNamed and s.base != nil:
+    s = stripConst(s.base)   # `type PP = ptr T`
+  s != nil and s.kind in {tkPrim, tkNamed, tkArray}
+
+proc checkAssignable(t: var Translator; target: PNode) =
+  ## As in Nim, a parameter is immutable: neither it nor a field or item of
+  ## one held by value may be assigned. (Through a pointer, class instance
+  ## or Python object, the field is not the parameter's own.)
+  var n = target
+  while true:
+    case n.kind
+    of nkIdent, nkAccQuoted:
+      let s = t.lookup(identText(n))
+      if s != nil and s.kind == syParam and s.typ != nil and s.typ.byRef:
+        return   # a `var` parameter: the caller's variable
+      if s != nil and (s.kind == syParam or s.immutable.len > 0):
+        let name = identText(n)
+        let what = if s.kind == syParam: "parameter " & name
+                   else: name & ", " & s.immutable & ","
+        t.fail(target, what & " is immutable, as in Nim" &
+          (if n == target: "" else: ", and so is this part of its value") &
+          "; to change a copy, declare one first: `var " & name & " = " &
+          name & "`")
+      return
+    of nkDotExpr, nkBracketExpr:
+      if n.kind == nkBracketExpr and n.len == 1: return   # `p[]`
+      if not heldByValue(t.typeOfExpr(n[0])): return
+      n = n[0]
+    of nkPar:
+      if n.len != 1: return
+      n = n[0]
+    of nkTupleConstr:
+      for it in n: t.checkAssignable(it)
+      return
+    else: return
+
+proc callStmt(t: var Translator; n: PNode; ind: int) =
+  t.noteExpr(n)
+  let callee = n[0]
+  let fname = if callee.kind == nkDotExpr: identText(callee[1])
+              else: identText(callee)
+  let args =
+    if callee.kind == nkDotExpr: @[callee[0]] & n.sons[1..^1]
+    else: n.sons[1..^1]
+  if callee.kind != nkDotExpr:
+    case norm(fname)
+    of "with":
+      if n.len != 3:
+        t.fail(n, "with takes one context manager and a block")
+        return
+      let ctx = n[1]
+      if ctx.kind == nkInfix and identText(ctx[0]) == "as":
+        let name = t.declareLocalUntypedName(identText(ctx[2]))
+        t.emit(ind, "with " & t.ex(ctx[1]) & " as " & name & ":")
+      else:
+        t.emit(ind, "with " & t.ex(ctx) & ":")
+      t.stmtBlock(n[2], ind + 1)
+      return
+    of "global":
+      var names: seq[string]
+      for a in n.sons[1..^1]:
+        names.add identText(a)
+        t.fn.globals.incl norm(identText(a))
+      t.emit(ind, "global " & names.join(", "))
+      return
+    of "del":
+      t.emit(ind, "del " & n.sons[1..^1].mapIt(t.ex(it)).join(", "))
+      return
+    of "yieldfrom":
+      t.emit(ind, "yield from " & t.ex(n[1]))
+      return
+    of "assert":
+      let msg = if n.len > 2: ", " & t.ex(n[2]) else: ""
+      t.emit(ind, "assert " & t.ex(n[1]) & msg)
+      return
+    else: discard
+  case norm(fname)
+  of "releasegil", "acquiregil":
+    if callee.kind == nkDotExpr or n.len != 2 or n[1].kind != nkStmtList:
+      t.fail(n, fname & " takes a block: `" & fname & ":`")
+      return
+    t.emit(ind, if norm(fname) == "releasegil": "with cython.nogil:"
+                else: "with cython.gil:")
+    # a template: its body is in the scope of the statement itself
+    let before = t.lines.len
+    t.stmt(n[1], ind + 1)
+    if t.lines.len == before: t.emit(ind + 1, "pass")
+  of "inc", "dec":
+    t.checkAssignable(args[0])
+    let op = if norm(fname) == "inc": " += " else: " -= "
+    let amount = if args.len > 1: t.ex(args[1]) else: "1"
+    t.emit(ind, t.ex(args[0]) & op & amount)
+  of "incl", "excl":
+    let st = if args.len == 2: t.typeOfExpr(args[0]) else: nil
+    if isFlagSet(st):
+      # `flags.incl x` / `flags.excl x` on a `set[Enum]` set or clear bits
+      t.checkAssignable(args[0])
+      t.emit(ind, t.ex(args[0]) &
+        (if norm(fname) == "incl": " |= " & t.flagOperand(st, args[1], 1)
+         else: " &= ~" & t.flagOperand(st, args[1], 11)))
+    else:
+      t.emit(ind, t.ex(n))
+  of "add":
+    if args.len == 2 and t.typeOfExpr(args[0]) == strType:
+      t.checkAssignable(args[0])   # a Nim string is a value
+      t.emit(ind, t.ex(args[0]) & " += " & t.ex(args[1]))
+    elif args.len == 2 and t.typeOfExpr(args[0]) == listType:
+      t.emit(ind, t.exPrec(args[0], atomPrec) & ".append(" & t.ex(args[1]) & ")")
+    else:
+      t.emit(ind, t.ex(n))
+  of "doassert", "assert":
+    let msg = if args.len > 1: ", " & t.ex(args[1]) else: ""
+    t.emit(ind, "assert " & t.ex(args[0]) & msg)
+  else:
+    t.checkDiscard(n)
+    t.emit(ind, t.ex(n))
+
+proc declareLocalUntypedName(t: var Translator; name: string): string =
+  if t.fn.active: return t.declareLocal(name, nil).outName
+  let s = Sym(kind: syVar, outName: safeName(name))
+  t.scopes[^1][norm(name)] = s
+  s.outName
+
+proc ifStmt(t: var Translator; n: PNode; ind: int; tail: bool) =
+  for i, br in n:
+    if br.kind in {nkElifBranch, nkElifExpr}:
+      t.checkCond(br[0])
+      t.emit(ind, (if i == 0: "if " else: "elif ") & t.ex(br[0]) & ":")
+      t.branchBody(br[1], ind + 1, tail)
+    else:
+      t.emit(ind, "else:")
+      t.branchBody(br[0], ind + 1, tail)
+
+proc stmt(t: var Translator; n: PNode; ind: int) =
+  case n.kind
+  of nkStmtList, nkStmtListExpr:
+    for s in n: t.stmt(s, ind)
+  of nkEmpty: discard
+  of nkCommentStmt:
+    for line in n.comment.splitLines:
+      t.emit(ind, ("# " & line).strip(leading = false))
+  of nkVarSection, nkLetSection, nkConstSection: t.varSection(n, ind)
+  of nkAsgn:
+    t.checkAssignable(n[0])
+    let lt = t.typeOfExpr(n[0])
+    let setter = t.setterOf(n[0])
+    if setter != nil:
+      t.noteSym(n, setter, "property setter " & setter.outName)
+      t.fn.skip.add n[0]   # the getter is not called
+    if n[0].kind in {nkPar, nkTupleConstr} and t.pyValue(n[1]):
+      t.note(n, @["Exception"], "unpacking a Python value")
+    let lhs = t.ex(n[0])
+    let rhs = n[1]
+    if rhs.kind in nkCallKinds and rhs.len == 3 and rhs[0].kind == nkIdent and
+        norm(identText(rhs[0])) in ["bitand", "bitor", "bitxor"] and
+        t.ex(rhs[1]) == lhs:
+      # `x = bitor(x, y)` is Python's `x |= y`
+      let op = case norm(identText(rhs[0]))
+        of "bitand": "&="
+        of "bitor": "|="
+        else: "^="
+      t.emit(ind, lhs & " " & op & " " & t.ex(rhs[2]))
+    elif rhs.kind == nkInfix and identText(rhs[0]) in ["and", "or", "xor"] and
+        t.isBitwise(rhs) and t.ex(rhs[1]) == lhs:
+      # `x = x or y` on integers is Python's `x |= y`
+      let op = case identText(rhs[0])
+        of "and": "&="
+        of "or": "|="
+        else: "^="
+      t.emit(ind, lhs & " " & op & " " & t.ex(rhs[2]))
+    else:
+      t.emit(ind, lhs & " = " & t.ex(rhs, lt))
+  of nkInfix:
+    let op = identText(n[0])
+    if op in augOps:
+      t.checkAssignable(n[1])
+      let setter = t.setterOf(n[1])
+      if setter != nil:
+        t.noteSym(n, setter, "property setter " & setter.outName)
+      if t.pyValue(n[1]) or t.pyValue(n[2]):
+        t.note(n, @["Exception"], "`" & op & "` on a Python value")
+      if op == "+=" and (isText(n[1], t.typeOfExpr(n[1])) or
+          isText(n[2], t.typeOfExpr(n[2]))):
+        t.fail(n, "strings are appended with `&=`, not `+=`")
+      t.emit(ind, t.ex(n[1]) & " " & augOps[op] & " " & t.ex(n[2]))
+    else:
+      t.checkDiscard(n)
+      t.emit(ind, t.ex(n))
+  of nkCall, nkCommand: t.callStmt(n, ind)
+  of nkDiscardStmt:
+    if n[0].kind == nkEmpty: t.emit(ind, "pass")
+    else: t.emit(ind, t.ex(n[0]))
+  of nkIfStmt: t.ifStmt(n, ind, tail = false)
+  of nkWhenStmt:
+    t.fail(n, "`when` (compile-time branching) is unsupported")
+  of nkWhileStmt:
+    t.checkCond(n[0])
+    t.emit(ind, "while " & t.ex(n[0]) & ":")
+    t.stmtBlock(n[1], ind + 1)
+  of nkForStmt: t.forStmt(n, ind)
+  of nkCaseStmt: t.caseStmt(n, ind)
+  of nkBlockStmt:
+    if n[0].kind != nkEmpty:
+      t.fail(n, "labelled blocks are unsupported")
+    t.pushScope()
+    t.stmt(n[1], ind)
+    t.popScope()
+  of nkBreakStmt:
+    if n[0].kind != nkEmpty: t.fail(n, "labelled break is unsupported")
+    t.emit(ind, "break")
+  of nkContinueStmt: t.emit(ind, "continue")
+  of nkReturnStmt:
+    if n[0].kind == nkEmpty:
+      t.emit(ind, if t.fn.usesResult: "return result" else: "return")
+    elif n[0].kind == nkAsgn:   # `return x` in a proc with result
+      t.emit(ind, "return " & t.ex(n[0][1], t.fn.ret))
+    else:
+      t.emit(ind, "return " & t.ex(n[0], t.fn.ret))
+  of nkRaiseStmt:
+    if n[0].kind == nkEmpty:
+      # re-raises what the enclosing `except` handles
+      let handled = if t.fn.handling.len > 0: t.fn.handling[^1] else: @["*"]
+      t.note(n, (if "*" in handled: @["BaseException"] else: handled),
+        "a raise")
+      t.emit(ind, "raise")
+    else:
+      var e = n[0]
+      if e.kind == nkInfix and identText(e[0]) == "from": e = e[1]
+      var name = "Exception"
+      if e.kind in nkCallKinds and e[0].kind in {nkIdent, nkAccQuoted,
+          nkDotExpr}:
+        let s = t.calleeSym(e)
+        if norm(identText(e[0])) == "newexception" and e.len > 1:
+          name = t.excName(e[1])
+          t.fn.skip.add e   # building the exception is not counted
+        elif s != nil and s.kind in {syProc, syMethod}:
+          # an exception built by a proc: its class
+          name = if isClass(s.typ): stripConst(s.typ).pyName else: "Exception"
+        else:
+          name = t.excName(e[0])
+          t.fn.skip.add e
+      elif e.kind in {nkIdent, nkAccQuoted, nkDotExpr}:
+        let ty = t.typeOfExpr(e)
+        name =
+          if t.namesType(e): t.excName(e)
+          elif isClass(ty): stripConst(ty).pyName
+          else: "Exception"
+      t.note(n, @[name], "a raise")
+      if n[0].kind == nkInfix and identText(n[0][0]) == "from":
+        t.emit(ind, "raise " & t.ex(n[0][1]) & " from " & t.ex(n[0][2]))
+      else: t.emit(ind, "raise " & t.ex(n[0]))
+  of nkYieldStmt:
+    if n[0].kind == nkEmpty: t.emit(ind, "yield")
+    else: t.emit(ind, "yield " & t.ex(n[0]))
+  of nkTryStmt:
+    # what the `except` branches handle, for the body's effects
+    var caught: seq[string]
+    var branches: seq[seq[string]]
+    for br in n.sons[1..^1]:
+      if br.kind != nkExceptBranch: continue
+      var names: seq[string]
+      if br.len == 1: names.add "*"
+      for e in br.sons[0..^2]:
+        let what = if e.kind == nkInfix and identText(e[0]) == "as": e[1]
+                   else: e
+        # `except (A, B):`; anything but names catches nothing known
+        for c in (if what.kind in {nkPar, nkTupleConstr}: what.sons
+                  else: @[what]):
+          if c.kind in {nkIdent, nkAccQuoted, nkDotExpr}:
+            names.add t.excName(c)
+      caught.add names
+      branches.add names
+    t.emit(ind, "try:")
+    t.fn.catching.add caught
+    t.stmtBlock(n[0], ind + 1)
+    discard t.fn.catching.pop
+    var bi = 0
+    for br in n.sons[1..^1]:
+      if br.kind == nkExceptBranch:
+        t.fn.handling.add branches[bi]
+        inc bi
+        if br.len == 1:
+          t.emit(ind, "except:")
+        else:
+          var asName = ""
+          var excs: seq[string]
+          for e in br.sons[0..^2]:
+            if e.kind == nkInfix and identText(e[0]) == "as":
+              excs.add t.ex(e[1])
+              asName = t.declareLocalUntypedName(identText(e[2]))
+            else:
+              excs.add t.ex(e)
+          let what = if excs.len == 1: excs[0] else: "(" & excs.join(", ") & ")"
+          t.emit(ind, "except " & what &
+            (if asName.len > 0: " as " & asName else: "") & ":")
+        t.stmtBlock(br[^1], ind + 1)
+        discard t.fn.handling.pop
+      elif br.kind == nkFinally:
+        t.emit(ind, "finally:")
+        t.stmtBlock(br[0], ind + 1)
+  of nkPragma: discard
+  of nkPragmaBlock: t.castBlock(n, ind, tail = false)
+  of nkProcDef, nkFuncDef, nkIteratorDef:
+    # a nested function (closure); always a plain Python def
+    t.lastProc = nil
+    t.collectProc(n, initTable[string, PNode](), nested = true)
+    let info = t.lastProc
+    if info != nil:
+      info.flavor = pfDef
+      info.noexcept = false   # a Python function reports its errors
+      info.decorators = info.decorators.filterIt(it notin
+        ["@cython.cfunc", "@cython.exceptval(check=False)"])
+      let s = info.sym
+      t.scopes[^1][norm(info.name)] = s
+      let savedFn = t.fn
+      let savedScopes = t.scopes
+      t.emitProc(info, ind)
+      t.fn = savedFn
+      t.scopes = savedScopes
+      t.scopes[^1][norm(info.name)] = s
+  of nkMethodDef:
+    t.fail(n, "nested methods are unsupported")
+  of nkTypeSection:
+    t.fail(n, "local type sections are unsupported")
+  of nkImportStmt, nkFromStmt:
+    # a local (Python) import stays where it is
+    let before = t.pyImports.len
+    t.collectImport(n)
+    for line in t.pyImports[before..^1]: t.emit(ind, line)
+    t.pyImports.setLen(before)
+  else:
+    if n.kind in {nkNilLit, nkCharLit..nkFloat128Lit, nkCallStrLit} and t.fn.active:
+      # e.g. the last expression of an `auto` proc, which is not returned
+      t.fail(n, "this value is discarded; `return` it, or give the proc " &
+        "a return type other than `auto` so its last expression is returned")
+    elif isExprNode(n):
+      t.checkDiscard(n)
+      t.emit(ind, t.ex(n))
+    else: t.fail(n, "unsupported statement: " & $n.kind)
+
+proc isStatementCall(t: var Translator; n: PNode): bool =
+  ## Whether a call in tail position is a plain statement (void call).
+  if n.kind notin {nkCall, nkCommand}: return false
+  if n[^1].kind == nkStmtList: return true   # `releaseGil:`, `with x:` ...
+  let callee = n[0]
+  if callee.kind == nkDotExpr:
+    # A method of the receiver's class decides, whatever its name: `g.add(x)`
+    # on a class with an `add` that returns something is a value.
+    let ti = t.typeInfoOf(t.typeOfExpr(callee[0]))
+    let m = if ti != nil: t.memberOf(ti, identText(callee[1])) else: nil
+    if m != nil and m.kind in {syProc, syMethod}: return m.typ == nil
+    let (_, g) = t.ufcsProc(t.typeOfExpr(callee[0]), identText(callee[1]))
+    if g != nil: return g.typ == nil
+  let name = if callee.kind == nkDotExpr: identText(callee[1])
+             else: identText(callee)
+  if norm(name) in ["echo", "inc", "dec", "add", "assert", "doassert", "incl",
+                    "excl"]:
+    return true
+  let s =
+    if callee.kind == nkDotExpr: t.lookup(name)
+    else: t.plainCallProc(name, n.sons[1..^1])
+  s != nil and s.kind in {syProc, syMethod} and s.typ == nil
+
+proc castBlock(t: var Translator; n: PNode; ind: int; tail: bool) =
+  ## `{.cast(raises: [...]).}: body`, Nim's way to vouch for what `body`
+  ## raises: its effects are taken to be the listed ones.
+  let pr = n[0]
+  if pr.len == 1 and pr[0].kind == nkCast and pr[0].len == 2 and
+      pr[0][1].kind == nkExprColonExpr and
+      norm(identText(pr[0][1][0])) == "raises" and
+      pr[0][1][1].kind == nkBracket:
+    let listed = pr[0][1][1].sons.mapIt(t.excName(it))
+    if listed.len > 0: t.note(n, listed, "the {.cast(raises).} block")
+    inc t.fn.muted
+    if tail: t.tailStmt(n[1], ind) else: t.stmt(n[1], ind)
+    dec t.fn.muted
+  else:
+    t.fail(n, "the only pragma block supported is {.cast(raises: [...]).}:")
+
+proc tailStmt(t: var Translator; n: PNode; ind: int) =
+  ## A statement in tail position of a proc with a return value: Nim uses
+  ## the value of a trailing expression (also through if/case/block).
+  case n.kind
+  of nkStmtList, nkStmtListExpr:
+    if n.kind == nkStmtListExpr and n.len == 1 and
+        n[0].kind in {nkIfExpr, nkIfStmt} and
+        n[0].sons.allIt(it.kind in {nkElifExpr, nkElseExpr}):
+      # `(if c: a else: b)` as a value: a conditional expression
+      t.emit(ind, "return " & t.ex(n, t.fn.ret))
+      return
+    for i, s in n:
+      if i == n.len - 1: t.tailStmt(s, ind) else: t.stmt(s, ind)
+  of nkIfStmt: t.ifStmt(n, ind, tail = true)
+  of nkCaseStmt: t.caseStmt(n, ind, tail = true)
+  of nkPragmaBlock: t.castBlock(n, ind, tail = true)
+  of nkBlockStmt:
+    t.pushScope()
+    t.tailStmt(n[1], ind)
+    t.popScope()
+  else:
+    if isExprNode(n) and not t.isStatementCall(n):
+      t.emit(ind, "return " & t.ex(n, t.fn.ret))
+    else:
+      t.stmt(n, ind)
+
+# ---------------------------------------------------------------------------
+# procs
+
+proc mentionsResult(n: PNode): bool =
+  if n.kind in {nkIdent, nkAccQuoted}: return norm(identText(n)) == "result"
+  if n.kind in {nkProcDef, nkFuncDef, nkMethodDef, nkLambda, nkIteratorDef}:
+    return false
+  if n.kind in {nkSym, nkEmpty, nkNilLit} or n.kind in nkLiterals: return false
+  for c in n:
+    if mentionsResult(c): return true
+
+proc pxdSignature(t: var Translator; info: ProcInfo): string =
+  var params: seq[string]
+  for i, p in info.params:
+    if info.isMethod and i == 0 and not info.isStatic:
+      params.add "self"
+      continue
+    var d = if p.typ != nil: cDecl(p.typ, safeName(p.name)) else: safeName(p.name)
+    if p.default.kind != nkEmpty: d.add "=*"
+    params.add d
+  let name = info.name & "(" & params.join(", ") & ")"
+  result = $info.flavor & " " & (if info.inline: "inline " else: "") &
+    (if info.autoRet: name
+     elif info.ret == nil: cDecl(voidType, name)
+     else: cDecl(info.ret, name))
+  if info.exceptval != nil: result.add t.exceptSpec(info, true)
+  elif info.noexcept: result.add " noexcept"
+  if info.nogil: result.add " nogil"
+  if info.withGil: result.add " with gil"
+
+proc cnameSuffix(e: Extern): string =
+  if e.cname.len > 0: " " & strLit(e.cname) else: ""
+
+proc externProcDecl(t: var Translator; info: ProcInfo; blockNogil: bool): string =
+  ## `const char *avfilter_pad_get_name(const AVFilterPad *pads, int index)`
+  var params: seq[string]
+  for p in info.params:
+    params.add(if p.typ != nil: cDecl(p.typ, safeName(p.name))
+               else: safeName(p.name))
+  if info.varargs: params.add "..."
+  let ret = if info.ret != nil: info.ret else: voidType
+  result = cDecl(ret, info.name & cnameSuffix(info.extern) & "(" &
+    params.join(", ") & ")")
+  if info.exceptval != nil: result.add t.exceptSpec(info, true)
+  elif info.noexcept: result.add " noexcept"
+  if info.nogil and not blockNogil: result.add " nogil"
+
+proc enumItems(t: var Translator; ti: TypeInfo): seq[string] =
+  for f in ti.node[2].sons[1..^1]:
+    let nameNode = if f.kind == nkEnumFieldDef: f[0] else: f
+    let nd = nameDef(nameNode)
+    var line = nd.name
+    let cn = strPragma(nd.pragmas, "importc")
+    if cn.len > 0 and cn != nd.name: line.add " " & strLit(cn)
+    if f.kind == nkEnumFieldDef: line.add " = " & t.ex(f[1])
+    result.add "    " & line
+
+proc structFields(t: var Translator; ti: TypeInfo): seq[string] =
+  for k, f in ti.fields: result.add "    " & cDecl(f.typ, f.outName)
+  if ti.fields.len == 0: result.add "    pass"
+
+proc externTypeDecl(t: var Translator; ti: TypeInfo): seq[string] =
+  let e = ti.extern
+  let head = ti.name & cnameSuffix(e)
+  case ti.kind
+  of okStruct:
+    let kw = if e.keyword.len > 0: e.keyword else: "ctypedef struct"
+    result.add kw & " " & head & ":"
+    result.add t.structFields(ti)
+  of okEnum:
+    if ti.anonymous:
+      result.add (if ti.cpdefEnum: "cpdef enum:" else: "enum:")
+    else:
+      let kw = if e.keyword.len > 0: e.keyword else: "ctypedef enum"
+      result.add (if ti.cpdefEnum: "cpdef " & e.keyword else: kw) & " " & head & ":"
+    result.add t.enumItems(ti)
+  of okAlias:
+    if "incompleteenum" in ti.pragmas.mapIt(pragmaKey(it)):
+      # an enum declared without its values
+      let kw = if e.keyword.len > 0: e.keyword else: "ctypedef enum"
+      result.add kw & " " & head & ":"
+      result.add "    pass"
+      return
+    let target = if ti.typ.base != nil: ti.typ.base else: ti.typ
+    result.add "ctypedef " & cDecl(target, head)
+  of okClass: discard
+
+proc externBlocks(t: var Translator): seq[string] =
+  ## Consecutive imported declarations from one header share a block; the
+  ## block is `nogil` when every function in it is.
+  var i = 0
+  while i < t.externs.len:
+    var j = i
+    while j < t.externs.len and t.externs[j].header == t.externs[i].header and
+        t.externs[j].verbatim == t.externs[i].verbatim:
+      inc j
+    let items = t.externs[i..<j]
+    let procs = items.filterIt(it.kind == eiProc)
+    let blockNogil = procs.len > 0 and procs.allIt(it.info.nogil)
+    let header = if items[0].header.len > 0: strLit(items[0].header) else: "*"
+    if result.len > 0: result.add ""
+    result.add "cdef extern from " & header & (if blockNogil: " nogil:" else: ":")
+    if items[0].verbatim.len > 0:
+      result.add "    \"\"\""
+      for line in items[0].verbatim.strip(leading = false).splitLines:
+        result.add(if line.len > 0: "    " & line else: "")
+      result.add "    \"\"\""
+    for k, it in items:
+      var decl: seq[string]
+      case it.kind
+      of eiType: decl = t.externTypeDecl(it.ti)
+      of eiProc: decl = @[t.externProcDecl(it.info, blockNogil)]
+      of eiVar:
+        let e = Extern(cname: it.v.cname)
+        decl = @[cDecl(it.v.typ, it.v.name & cnameSuffix(e))]
+      # A blank line between multi-line declarations keeps blocks readable.
+      if k > 0 and (decl.len > 1 or items[k-1].kind == eiType): result.add ""
+      for line in decl: result.add "    " & line
+    i = j
+
+proc docType(ty: CyType): string =
+  ## How Python code sees a value of type `ty`, for a docstring's `:type:`;
+  ## "" when that says nothing (`object`) or has no Python form (pointers).
+  let base = stripConst(ty)
+  case base.kind
+  of tkPy, tkClass:
+    let ann = pyAnn(base)
+    if ann == "object" or ann.startsWith("object |"): "" else: ann
+  of tkPrim, tkNamed:
+    if base == boolType or base == bintType: "bool"
+    elif base.isFloat: "float"
+    elif base.isInt: "int"
+    else: ""
+  else: ""
+
+proc inPxd(t: Translator; info: ProcInfo): bool =
+  ## Whether the .pxd declares `info`'s signature too.
+  if info.flavor == pfDef or info.extern != nil: return false
+  if info.isMethod:
+    let owner = t.types.getOrDefault(info.owner)
+    owner != nil and owner.exported and not owner.pyclass
+  else: info.exported and not info.inline
+
+proc annotation(t: Translator; info: ProcInfo; ty: CyType): string =
+  if t.inPxd(info): declaredAnn(ty) else: pyAnn(ty)
+
+proc paramCode(t: var Translator; info: ProcInfo; p: Param; i: int): string =
+  case p.kind
+  of pkKwOnly: return "*"
+  of pkPosOnly: return "/"
+  of pkVarargs:
+    return "*" & safeName(p.name) & (if p.typ != nil: ": " & pyAnn(p.typ) else: "")
+  of pkKwargs: return "**" & safeName(p.name)
+  of pkNormal: discard
+  result = safeName(p.name)
+  if info.isMethod and i == 0 and not info.isStatic: return
+  if p.typ != nil:
+    if info.flavor == pfCdef and not t.inPxd(info) and
+        p.typ.kind == tkClass and not p.typ.orNone:
+      # A Nim `ref` may be nil. Declared in the .pxd, `C x` takes None
+      # too; a bare `x: C` annotation in the .py would reject it.
+      result.add ": " & pyAnn(orNoneOf(p.typ))
+    else:
+      result.add ": " & t.annotation(info, p.typ)
+  if p.default.kind != nkEmpty:
+    result.add (if p.typ != nil: " = " else: "=") & t.ex(p.default, p.typ)
+
+proc emitProc(t: var Translator; info: ProcInfo; ind: int) =
+  let n = info.node
+  var body = n[6]
+  t.fn = FnState(active: true, ret: info.ret)
+  t.pushScope()
+  t.fn.paramDepth = t.scopes.len
+  var params: seq[string]
+  inc t.fn.muted   # default values are not the body's effects
+  for i, p in info.params:
+    if p.kind in {pkNormal, pkVarargs, pkKwargs}:
+      let s = Sym(kind: syParam, outName: safeName(p.name), typ: p.typ)
+      t.scopes[^1][norm(p.name)] = s
+      t.fn.used.incl s.outName
+      t.fn.decls.add Hoisted(name: s.outName, typ: nil)
+    params.add t.paramCode(info, p, i)
+  dec t.fn.muted
+  if info.ret != nil and mentionsResult(body):
+    t.fn.usesResult = true
+    t.fn.used.incl "result"
+
+  # Docstring: a leading `##` comment in the body.
+  var doc = ""
+  var stmts: seq[PNode]
+  if body.kind == nkStmtList:
+    stmts = body.sons
+    if stmts.len > 0 and stmts[0].kind == nkCommentStmt:
+      doc = stmts[0].comment
+      stmts = stmts[1..^1]
+  elif body.kind != nkEmpty:
+    stmts = @[body]
+
+  let implicitReturn = info.ret != nil and not info.autoRet and
+    not t.fn.usesResult and not info.isIter
+  let saved = move t.lines
+  t.lines = @[]
+  for i, s in stmts:
+    if i == stmts.high and implicitReturn:
+      t.tailStmt(s, ind + 1)
+    else:
+      t.stmt(s, ind + 1)
+  if t.fn.usesResult and (stmts.len == 0 or lastStmt(n[6]).kind != nkReturnStmt):
+    t.emit(ind + 1, "return result")
+  var bodyLines = move t.lines
+  t.lines = saved
+
+  for d in info.decorators: t.emit(ind, d)
+  var retAnn = ""
+  if info.ret != nil:
+    # On a `def`, Cython uses a return annotation only to convert the value:
+    # callers still see a Python object. A C type is kept (it is what makes
+    # a `bool` proc return True/False); a Python type would add nothing but
+    # a runtime type check, so it is left out. (A Python value naming the
+    # type, `Discard` from a `py/` import, is no type to Cython: it checks
+    # nothing, and the annotation documents the signature.)
+    let r = stripConst(info.ret)
+    if info.flavor != pfDef or r.kind notin {tkPy, tkClass} or
+        norm(r.pyName) in t.pyValues:
+      retAnn = " -> " & t.annotation(info, info.ret)
+  elif info.flavor != pfDef and not info.autoRet: retAnn = " -> cython.void"
+  let header = "def " & info.sym.outName & "(" & params.join(", ") & ")" &
+    retAnn & ":"
+  if header.len + 4 * ind <= 88:
+    t.emit(ind, header)
+  else:
+    t.emit(ind, "def " & info.sym.outName & "(")
+    for p in params: t.emit(ind + 1, p & ",")
+    t.emit(ind, ")" & retAnn & ":")
+  if doc.len > 0:
+    # A documented property says what it returns: `:type:`, from its return
+    # type, unless the comment already has one.
+    var text = doc
+    if info.isProperty and not info.isSetter and info.ret != nil:
+      let ty = docType(info.ret)
+      let at = doc.find(":type:")
+      if at < 0:
+        if ty.len > 0: text = doc.strip & "\n\n:type: " & ty
+      elif ty.len > 0:
+        # A hand-written `:type:` may say more than the return type
+        # (`Literal[...]`), but not disagree with it about `None`.
+        let written = doc[at + 6 .. ^1].splitLines[0]
+        if ("None" in written) != ty.endsWith(" | None"):
+          t.fail(info.node, "the doc comment says `:type:" & written &
+            "` but the return type is `" & ty & "`: they disagree about None")
+    t.lines.add docstring(text, repeat("    ", ind + 1))
+  # Peephole: the first assignment to a typed local (or `result`) carries
+  # its declaration, `x: T = value`, instead of a bare declaration at the top
+  # that a later line fills in. Only a statement of the body itself
+  # qualifies, not one nested in a block, and only when no earlier line
+  # mentions the name.
+  var declType: OrderedTable[string, string]
+  if t.fn.usesResult: declType["result"] = pyAnn(info.ret)
+  for h in t.fn.decls:
+    if h.typ != nil and stripConst(h.typ).kind != tkArray:
+      declType[h.name] = pyAnn(h.typ)
+  proc words(line: string): seq[string] =
+    var cur = ""
+    for ch in line:
+      if ch in IdentChars: cur.add ch
+      elif cur.len > 0:
+        result.add cur
+        cur = ""
+    if cur.len > 0: result.add cur
+  var folded, seen: HashSet[string]
+  var leading = 0
+  let pad = repeat("    ", ind + 1)
+  for i in 0 ..< bodyLines.len:
+    let line = bodyLines[i]
+    block fold:
+      if not line.startsWith(pad) or line.len == pad.len or
+          line[pad.len] == ' ': break fold
+      if i + 1 < bodyLines.len and bodyLines[i + 1].startsWith(pad & " "):
+        break fold   # opens a block, or continues on the next line
+      let eq = line.find(" = ", pad.len)
+      if eq < 0: break fold
+      let name = line[pad.len..<eq]
+      let value = line[eq + 3..^1]
+      if name notin declType or name in folded or name in seen or
+          name in words(value): break fold
+      bodyLines[i] = pad & name & ": " & declType[name] & " = " & value
+      folded.incl name
+      if leading == i: inc leading
+    for w in words(line): seen.incl w
+  # the declarations that open the body stay ahead of the bare ones
+  t.lines.add bodyLines[0 ..< leading]
+  bodyLines.delete(0 .. leading - 1)
+  if t.fn.usesResult and "result" notin folded:
+    let dv = defaultValue(info.ret)
+    t.emit(ind + 1, "result: " & pyAnn(info.ret) &
+      (if dv.len > 0: " = " & dv else: ""))
+  for h in t.fn.decls:
+    if h.typ == nil or h.name in folded: continue
+    if stripConst(h.typ).kind == tkArray:
+      # Cython 3.3 types an annotated local array differently from a
+      # declared one (it won't pass to a `const T[n]` parameter)
+      t.emit(ind + 1, h.name & " = cython.declare(" & pyAnn(h.typ) & ")")
+    else:
+      t.emit(ind + 1, h.name & ": " & pyAnn(h.typ))
+  t.lines.add bodyLines
+  if doc.len == 0 and bodyLines.len == 0 and not t.fn.usesResult and
+      t.fn.decls.allIt(it.typ == nil):
+    t.emit(ind + 1, "pass")
+  t.popScope()
+  info.effects = move t.fn.effects
+  info.analyzed = true
+  t.analyzed.add info
+  t.fn = FnState()
+
+# ---------------------------------------------------------------------------
+# types
+
+proc alignRank(t: var Translator; ty: CyType; depth = 0): int =
+  ## Where a field of type `ty` goes in a class: 0 for the widest alignment,
+  ## 6 for a single byte. The ranks are ordered so that a lower one never
+  ## aligns less than a higher one on any ABI: 64-bit scalars before pointers
+  ## (32-bit ARM aligns them to 8), pointers before `long` (4 bytes on 64-bit
+  ## Windows), and so on down.
+  const
+    widest = 0
+    wide64 = 1
+    pointer = 2
+    long = 3
+  if ty == nil: return pointer   # an untyped field is a Python object
+  case ty.kind
+  of tkConst, tkArray: t.alignRank(ty.base, depth)
+  of tkPtr, tkPy, tkClass, tkFunc, tkMemView, tkVoid: pointer
+  of tkPrim, tkNamed:
+    if ty.kind == tkNamed and ty.base != nil:
+      return t.alignRank(ty.base, depth)   # a typedef
+    case ty.cName
+    of "long double": widest
+    of "double", "long long", "unsigned long long", "int64_t", "uint64_t",
+        "intmax_t", "uintmax_t": wide64
+    of "Py_ssize_t", "size_t", "ssize_t", "intptr_t", "uintptr_t",
+        "ptrdiff_t", "Py_hash_t": pointer
+    of "long", "unsigned long": long
+    of "int", "unsigned int", "float", "bint", "int32_t", "uint32_t": 4
+    of "short", "unsigned short", "int16_t", "uint16_t": 5
+    of "char", "signed char", "unsigned char", "c_bool", "int8_t",
+        "uint8_t": 6
+    else:
+      if ty.kind == tkPrim or depth > 8: return widest
+      # an enum, or a struct held by value: as wide as its widest member
+      let dot = ty.cName.rfind('.')
+      var info: TypeInfo = nil
+      if dot >= 0:
+        let alias = ty.cName[0 ..< dot]
+        let k = norm(ty.cName[dot + 1 .. ^1])
+        if alias in t.modules and k in t.modules[alias].types:
+          info = t.modules[alias].types[k]
+      elif norm(ty.cName) in t.types:
+        info = t.types[norm(ty.cName)]
+      if info == nil: widest
+      elif info.kind == okEnum: 4
+      elif info.kind == okAlias and info.typ != nil and info.typ != ty:
+        t.alignRank(info.typ, depth + 1)
+      elif info.kind == okStruct and info.fields.len > 0:
+        var best = 6
+        for k, f in info.fields: best = min(best, t.alignRank(f.typ, depth + 1))
+        best
+      else: widest   # nothing known about it: assume the worst
+
+proc layoutOrder(t: var Translator; ti: TypeInfo): seq[string] =
+  ## A class's fields (their keys) in the order they are declared to Cython:
+  ## widest alignment first, which leaves no padding between them whatever
+  ## the platform. Fields of one width keep their source order.
+  for k in ti.fields.keys: result.add k
+  var ranks = initTable[string, int]()
+  for k, f in ti.fields: ranks[k] = t.alignRank(f.typ)
+  result.sort(proc (a, b: string): int = cmp(ranks[a], ranks[b]))   # stable
+
+proc classHead(t: var Translator; ti: TypeInfo): string =
+  let base =
+    if ti.base.len == 0: ""
+    elif ti.base in t.types: t.types[ti.base].name
+    else: t.foreignTypes[ti.base].name
+  ti.name & (if base.len > 0: "(" & base & ")" else: "")
+
+proc pxdType(t: var Translator; ti: TypeInfo): seq[string] =
+  if ti.extern != nil or ti.foreign: return   # in its `cdef extern from` block
+  let ctypedef = ti.pragmas.anyIt(pragmaKey(it) == "ctypedef")
+  case ti.kind
+  of okAlias:
+    if ti.typ.kind == tkNamed and ti.typ.base != nil:
+      result.add "ctypedef " & cDecl(ti.typ.base, ti.name)
+  of okEnum:
+    if ti.anonymous: result.add (if ti.cpdefEnum: "cpdef enum:" else: "cdef enum:")
+    else:
+      result.add (if ti.cpdefEnum: "cpdef enum " elif ctypedef: "ctypedef enum "
+                  else: "cdef enum ") & ti.name & ":"
+    result.add t.enumItems(ti)
+  of okStruct:
+    result.add (if ctypedef: "ctypedef struct " else: "cdef struct ") & ti.name & ":"
+    result.add t.structFields(ti)
+  of okClass:
+    if ti.pyclass or not ti.exported: return
+    result.add "cdef class " & t.classHead(ti) & ":"
+    for k in t.layoutOrder(ti):
+      let f = ti.fields[k]
+      var vis = ti.fieldVis[k]
+      if vis.len > 0 and not isPythonConvertible(f.typ):
+        t.fail(ti.node, "field '" & f.outName & "' has a C pointer/array " &
+          "type and cannot be exported to Python")
+        vis = ""
+      result.add "    cdef " & (if vis.len > 0: vis & " " else: "") &
+        (if f.typ == nil: "object " & f.outName else: cDecl(f.typ, f.outName))
+      if k in ti.fieldDocs:
+        result.add docstring(ti.fieldDocs[k], "    ")
+    for m in ti.methods:
+      if m.flavor != pfDef: result.add "    " & t.pxdSignature(m)
+    if result.len == 1: result.add "    pass"
+
+proc emitClass(t: var Translator; ti: TypeInfo) =
+  if ti.final: t.emit(0, "@cython.final")
+  for p in ti.pragmas:
+    if pragmaKey(p) == "decorator" and p.kind == nkExprColonExpr:
+      t.emit(0, "@" & t.ex(p[1]))
+  t.emit(0, "@cython.cclass")
+  t.emit(0, "class " & t.classHead(ti) & ":")
+  let before = t.lines.len
+  if ti.doc.len > 0: t.lines.add docstring(ti.doc, "    ")
+  if not ti.exported:
+    # not in the .pxd: attributes are declared in the class body
+    for k in t.layoutOrder(ti):
+      let f = ti.fields[k]
+      let vis = ti.fieldVis[k]
+      if vis.len > 0:
+        t.emit(1, f.outName & " = cython.declare(" &
+          (if f.typ == nil: "object" else: pyAnn(f.typ)) &
+          ", visibility=" & strLit(vis) & ")")
+      else:
+        t.emit(1, f.outName & ": " & (if f.typ == nil: "object" else: pyAnn(f.typ)))
+  for i, m in ti.methods:
+    if i > 0 or t.lines.len > before: t.lines.add ""
+    t.emitProc(m, 1)
+  if t.lines.len == before: t.emit(1, "pass")
+
+proc emitPyClass(t: var Translator; ti: TypeInfo) =
+  for p in ti.pragmas:
+    if pragmaKey(p) == "decorator" and p.kind == nkExprColonExpr:
+      t.emit(0, "@" & t.ex(p[1]))
+  let bases = ti.pyBases.mapIt(t.ex(it))
+  t.emit(0, "class " & ti.name & (if bases.len > 0: "(" & bases.join(", ") & ")"
+                                  else: "") & ":")
+  let before = t.lines.len
+  if ti.doc.len > 0: t.lines.add docstring(ti.doc, "    ")
+  t.pushScope()
+  for defs in ti.attrs:
+    let value = defs[^1]
+    for nameNode in defs.sons[0..^3]:
+      let nd = nameDef(nameNode)
+      var line = safeName(nd.name)
+      let ann = strPragma(nd.pragmas, "annotation")
+      if ann.len > 0: line.add ": " & strLit(ann)
+      elif defs[^2].kind != nkEmpty:
+        let ty = t.resolveType(defs[^2])
+        if ty != nil: line.add ": " & pyAnn(ty)
+      if value.kind != nkEmpty: line.add " = " & t.ex(value)
+      t.emit(1, line)
+      # later attributes may refer to earlier ones
+      t.scopes[^1][norm(nd.name)] = Sym(kind: syVar, outName: safeName(nd.name))
+  t.popScope()
+  # Like a Nim object, a plain class with only fields is constructed from
+  # them: with no `__init__` of its own (or from a base or a decorator such
+  # as `dataclass`), one taking every field without a default is written.
+  var initParams, initBody: seq[string]
+  if ti.pyBases.len == 0 and
+      not ti.pragmas.anyIt(pragmaKey(it) == "decorator") and
+      not ti.methods.anyIt(it.name in ["__init__", "__new__"]):
+    for defs in ti.attrs:
+      if defs[^1].kind != nkEmpty or defs[^2].kind == nkEmpty: continue
+      let ty = t.resolveType(defs[^2])
+      for nameNode in defs.sons[0..^3]:
+        let nd = nameDef(nameNode)
+        if strPragma(nd.pragmas, "annotation").len > 0: continue
+        let name = safeName(nd.name)
+        initParams.add name & (if ty != nil: ": " & pyAnn(ty) else: "")
+        initBody.add "self." & name & " = " & name
+  if initParams.len > 0:
+    if t.lines.len > before: t.lines.add ""
+    let header = "def __init__(self, " & initParams.join(", ") & "):"
+    if header.len + 4 <= 88:
+      t.emit(1, header)
+    else:
+      t.emit(1, "def __init__(")
+      t.emit(2, "self,")
+      for p in initParams: t.emit(2, p & ",")
+      t.emit(1, "):")
+    for line in initBody: t.emit(2, line)
+  for m in ti.methods:
+    if t.lines.len > before: t.lines.add ""
+    t.emitProc(m, 1)
+  if t.lines.len == before: t.emit(1, "pass")
+
+# ---------------------------------------------------------------------------
+# module
+
+proc blank(t: var Translator; count = 2) =
+  if t.lines.len == 0: return
+  var trailing = 0
+  for i in countdown(t.lines.high, 0):
+    if t.lines[i].len == 0: inc trailing else: break
+  for _ in trailing..<count: t.lines.add ""
+
+proc forwardDecls(decls: seq[(TypeInfo, seq[string])]): seq[string] =
+  ## `cdef struct X` / `cdef class X` for types used before their definition.
+  for i, (ti, _) in decls:
+    if ti.kind notin {okStruct, okClass}: continue
+    var usedBefore = false
+    for j in 0..<i:
+      for line in decls[j][1]:
+        for word in line.split({' ', '(', ')', '*', ',', '[', ']', ':'}):
+          if word == ti.name: usedBefore = true
+    if usedBefore:
+      let ctypedef = ti.pragmas.anyIt(pragmaKey(it) == "ctypedef")
+      if ti.kind == okClass: result.add "cdef class " & ti.name
+      elif not ctypedef: result.add "cdef struct " & ti.name
+
+proc translate*(module: PNode; filename = "input.nim"; dir = "";
+                searchPaths: seq[string] = @[]): TranslateResult =
+  ## Translates a parsed Nim module. Raises `TranslateError` listing every
+  ## unsupported construct found, with source positions. `dir` and
+  ## `searchPaths` locate cimported `.nim` modules, whose declarations are
+  ## used for typing.
+  var t = Translator(filename: filename, dir: dir, searchPaths: searchPaths)
+  t.pushScope()
+  t.collect(module)
+
+  var pxd: seq[string]
+  for inc in t.includes: pxd.add "include " & strLit(inc & ".pxd")
+  let externs = t.externBlocks()
+  if externs.len > 0:
+    if pxd.len > 0: pxd.add ""
+    pxd.add externs
+  var typeDecls: seq[(TypeInfo, seq[string])]
+  for ti in t.typeOrder:
+    let decl = t.pxdType(ti)
+    if decl.len > 0: typeDecls.add (ti, decl)
+  let fwd = forwardDecls(typeDecls)
+  if fwd.len > 0:
+    if pxd.len > 0: pxd.add ""
+    pxd.add fwd
+  for (_, decl) in typeDecls:
+    if pxd.len > 0: pxd.add ""
+    pxd.add decl
+  var exportedProcs: seq[string]
+  for p in t.procs:
+    if not p.isMethod and p.exported and p.flavor != pfDef and
+        not p.inline and p.extern == nil:
+      exportedProcs.add t.pxdSignature(p)
+  if exportedProcs.len > 0:
+    if pxd.len > 0: pxd.add ""
+    pxd.add exportedProcs
+
+  var stmts = module.sons
+  var moduleDoc = ""
+  if stmts.len > 0 and stmts[0].kind == nkCommentStmt:
+    moduleDoc = stmts[0].comment
+    stmts = stmts[1..^1]
+
+  for n in stmts:
+    case n.kind
+    of nkImportStmt, nkFromStmt, nkIncludeStmt, nkExportStmt: discard
+    of nkTypeSection:
+      for td in n:
+        if td.kind != nkTypeDef: continue
+        let ti = t.findType(nameDef(td[0]).name)
+        if ti != nil and ti.kind == okClass and not ti.foreign:
+          t.blank()
+          if ti.pyclass: t.emitPyClass(ti) else: t.emitClass(ti)
+        elif ti != nil and ti.union.len > 0 and not ti.foreign:
+          if t.lines.len > 0 and t.lines[^1].startsWith(" "): t.blank()
+          if td.comment.len > 0:
+            for line in td.comment.splitLines: t.emit(0, ("# " & line).strip)
+          t.emit(0, ti.name & ": TypeAlias = " & ti.union.mapIt(pyAnn(it)).join(" | "))
+          if not t.pyImports.anyIt("TypeAlias" in it):
+            t.pyImports.add "from typing import TypeAlias"
+    of nkProcDef, nkFuncDef, nkIteratorDef:
+      for p in t.procs:
+        if p.node == n and p.extern == nil and not p.isMethod:
+          t.blank()
+          t.emitProc(p, 0)
+    of nkMethodDef, nkTemplateDef, nkMacroDef, nkConverterDef:
+      discard
+    of nkCommentStmt:
+      t.blank(1)
+      t.stmt(n, 0)
+    of nkPragma: discard
+    of nkVarSection, nkLetSection:
+      if n notin t.externNodes:
+        if t.lines.len > 0 and t.lines[^1].startsWith(" "): t.blank()
+        t.stmt(n, 0)
+    else:
+      if t.lines.len > 0 and t.lines[^1].startsWith(" "): t.blank()
+      t.stmt(n, 0)
+
+  if t.pxdGlobals.len > 0:
+    if pxd.len > 0: pxd.add ""
+    for (name, typ) in t.pxdGlobals: pxd.add "cdef " & cDecl(typ, name)
+  # The .pxd cimports what its declarations use and what is `export`ed
+  # (cimport cycles between .pxd files are fragile); the .py sees those and
+  # cimports the rest. Their order is the order of the Nim imports: it
+  # decides the order in which the module imports others at init, which
+  # circular imports between modules can depend on.
+  # Nim's `bool` is C99's: `c_bool`, from Cython's `libc.stdbool`. Its
+  # `int8` ... `uint64` are `<stdint.h>`'s, from
+  # `libc.stdint`, as are the limits `high(T)` and `low(T)` name (with
+  # `libc.limits` for C's own `int`, `long` and so on). Each is
+  # cimported when used, unless the module already cimports it.
+  const wordSeps = {' ', '(', ')', '*', ',', '[', ']', ':', '.', '|', '=', '<',
+    '>', '&', '-', '+', '~', '/', '%', '^'}   # `-INT32_MAX`, `x&MASK`, ...
+  proc usesWord(lines: seq[string]; word: string): bool =
+    for line in lines:
+      if word in line and word in line.split(wordSeps): return true
+  var needed: seq[(string, string)]   # module, spelled names
+  for (module, name, asName) in @[("libc.stdbool", "bool", "c_bool"),
+                                 ("libc.stdint", "int8_t", "int8_t"),
+                                 ("libc.stdint", "uint8_t", "uint8_t"),
+                                 ("libc.stdint", "int16_t", "int16_t"),
+                                 ("libc.stdint", "uint16_t", "uint16_t"),
+                                 ("libc.stdint", "int32_t", "int32_t"),
+                                 ("libc.stdint", "uint32_t", "uint32_t"),
+                                 ("libc.stdint", "int64_t", "int64_t"),
+                                 ("libc.stdint", "uint64_t", "uint64_t"),
+                                 ("libc.math", "INFINITY", "INFINITY"),
+                                 ("libc.math", "NAN", "NAN")] &
+      stdintLimits.mapIt(("libc.stdint", it, it)) &
+      limitsLimits.mapIt(("libc.limits", it, it)):
+    if module == "libc.math" and name notin t.floatsUsed:
+      continue   # only for `Inf`/`NaN`, not a name of this module's own
+    var imported = false
+    for c in t.cimportsPxd:
+      let parts = c.split(" cimport ")
+      if parts.len == 2 and
+          parts[1].split(", ").anyIt(it.split(" as ")[^1].strip == asName):
+        imported = true
+    if not imported and (usesWord(pxd, asName) or usesWord(t.lines, asName)):
+      let spelled = if asName == name: name else: name & " as " & asName
+      if needed.len > 0 and needed[^1][0] == module:
+        needed[^1][1].add ", " & spelled
+      else:
+        needed.add (module, spelled)
+  for (module, spelled) in needed:
+    # Joins the module's own cimport of that libc header, if it has one.
+    let pxdLine = "from " & module & " cimport "
+    let pyLine = "from cython.cimports." & module & " import "
+    let atPxd = t.cimportsPxd.mapIt(it.startsWith(pxdLine)).find(true)
+    let atPy = t.cimportsPy.mapIt(it.startsWith(pyLine)).find(true)
+    if atPxd >= 0 and atPy >= 0:
+      t.cimportsPxd[atPxd].add ", " & spelled
+      t.cimportsPy[atPy].add ", " & spelled
+    else:
+      t.cimportsPxd.add pxdLine & spelled
+      t.cimportsPy.add pyLine & spelled
+  var words: HashSet[string]
+  for line in pxd:
+    for w in line.split(wordSeps):
+      if w.len > 0: words.incl w
+  var used: seq[string]
+  for c in t.cimportsPxd:
+    if c.startsWith("from "):
+      let parts = c.split(" cimport ")
+      var keep: seq[string]
+      for part in parts[1].split(", "):
+        if part.split(" as ")[^1].strip in words or
+            part.split(" as ")[^1].strip in t.pxdExports: keep.add part
+      if keep.len > 0: used.add parts[0] & " cimport " & keep.join(", ")
+    elif c.split(" as ")[^1].split(".")[^1].strip in words:
+      used.add c
+  if used.len > 0:
+    pxd.insert(used & (if pxd.len > 0: @[""] else: @[]), 0)
+  t.checkRaises()
+  if t.errors.len > 0:
+    t.errors.sort()
+    raise newException(TranslateError,
+      t.errors.deduplicate.mapIt(it[2]).join("\n"))
+
+  let header = "# Generated by nimtocy from " & filename & "; do not edit."
+  if t.lines.len == 0:
+    # Declarations only (e.g. a C binding module): a .pxd is the whole module.
+    if pxd.len > 0:
+      var doc = ""
+      for line in moduleDoc.strip.splitLines:
+        doc.add ("# " & line).strip(leading = false) & "\n"
+      result.pxd = header & "\n" & (if doc.len > 0: "#\n" & doc else: "") &
+        "\n" & pxd.join("\n") & "\n"
+    return
+  var py: seq[string]
+  py.add header
+  if moduleDoc.len > 0: py.add docstring(moduleDoc, "")
+  py.add ""
+  py.add "import cython"
+  py.add t.pyImports
+  py.add t.cimportsPy
+  if t.lines.len > 0:
+    py.add ""
+    py.add ""
+    py.add t.lines
+  while py.len > 0 and py[^1].len == 0: discard py.pop
+  result.py = py.join("\n") & "\n"
+  if pxd.len > 0:
+    result.pxd = header & "\n\n" & pxd.join("\n") & "\n"

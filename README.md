@@ -1,0 +1,423 @@
+# NimToCy
+
+Write Cython in Nim syntax. NimToCy parses a `.nim` file with the real Nim
+compiler parser and emits Cython in **pure-Python mode**:
+
+- `name.py` holds the implementation, using `@cython.cfunc`, `cython.pointer[...]` and similar.
+- `name.pxd` holds the C-level declarations: `cdef class` layouts, structs, enums, typedefs and
+  exported signatures.
+
+It is real Nim syntax, but the semantics are Cython's: there is no Nim
+runtime and no GC, and `ref object` is a Cython extension type.
+
+```sh
+nimble build
+./nimtocy examples/codec_context.nim          # writes codec_context.py/.pxd
+./nimtocy --stdout examples/codec_context.nim # print instead
+./nimtocy -o:build --cython src/*.nim         # also run `cython` on the output
+./nimtocy --check -p:examples examples/filters.nim  # type-check with `nim check`
+nimble test
+```
+
+## Example
+
+```nim
+from libav as lib import AVCodecContext, AVCodec, AVMEDIA_TYPE_VIDEO
+
+type
+  CodecContext* = ref object
+    `ptr`: ptr AVCodecContext
+    options* {.public.}: PyDict
+    sharedOptions {.exportc: "_shared_options".}: PyObject
+
+  VideoCodecContext* = ref object of CodecContext
+
+method init(self: CodecContext; ctx: ptr AVCodecContext;
+            codec: ptr Const[AVCodec]) {.exportc: "_init".} =
+  self.ptr = ctx
+
+proc wrapCodecContext*(c_ctx: ptr AVCodecContext;
+                       c_codec: ptr Const[AVCodec]): CodecContext =
+  ## Build an av.CodecContext for an existing AVCodecContext.
+  var pyCtx: CodecContext
+  if c_ctx.codec_type == AVMEDIA_TYPE_VIDEO:
+    pyCtx = VideoCodecContext()
+  else:
+    pyCtx = CodecContext()
+  py_ctx.init(c_ctx, c_codec)
+  return pyCtx
+```
+
+becomes this `.pxd`:
+
+```cython
+cimport libav as lib
+
+cdef class CodecContext:
+    cdef lib.AVCodecContext *ptr
+    cdef public dict options
+    cdef object _shared_options
+    cdef void _init(self, lib.AVCodecContext *ctx, const lib.AVCodec *codec)
+
+cdef class VideoCodecContext(CodecContext):
+    pass
+
+cdef CodecContext wrapCodecContext(lib.AVCodecContext *c_ctx, const lib.AVCodec *c_codec)
+```
+
+and this `.py`:
+
+```python
+@cython.cfunc
+def wrapCodecContext(
+    c_ctx: cython.pointer[lib.AVCodecContext],
+    c_codec: cython.pointer[cython.const[lib.AVCodec]],
+) -> CodecContext:
+    """Build an av.CodecContext for an existing AVCodecContext."""
+    pyCtx: CodecContext
+    if c_ctx.codec_type == lib.AVMEDIA_TYPE_VIDEO:
+        pyCtx = VideoCodecContext()
+    ...
+```
+
+The full output is in `tests/expected/`.
+
+## Design decisions
+
+| Question | Answer |
+|---|---|
+| Output target | Pure-Python-mode `.py` plus an augmenting `.pxd`. Cython compiles both (or `--cython` produces C). The output stays valid Python syntax. |
+| `const` | Nim has no `const` qualifier, so it is written as a type: `ptr Const[T]` → `const T *` / `cython.pointer[cython.const[T]]`. |
+| `cimport libav as lib` | `from libav as lib import X, Y` emits `cimport libav as lib`, and the listed names are written `lib.X` in the output. `import m` / `from m import X` become plain cimports. `import py/numpy as np` is a Python `import`. |
+| Names Nim can't spell (`_shared_options`, `__init__`) | `{.exportc: "_shared_options".}` on any field, proc or method sets the output name. Keywords can be backtick-quoted: `` `ptr` ``. |
+| Nim's style-insensitive identifiers (`pyCtx` vs `py_ctx`) | References resolve the Nim way and are written with the declaration's spelling. |
+| Nim checker | `nimtocy --check` runs the real `nim check` (see [Type checking](#type-checking)). The translator itself still works from the parsed syntax tree. |
+| C libraries | Declared in Nim's standard FFI style (`importc`, `header`). They translate to `cdef extern from` blocks (see [C declarations](#c-declarations)). |
+
+## Mapping
+
+**Types**
+
+| Nim | `.pxd` | `.py` |
+|---|---|---|
+| `int` / `uint` | `Py_ssize_t` / `size_t` | `cython.Py_ssize_t` / `cython.size_t` |
+| `cint`, `cuint`, `clong`, `clonglong`, `cuchar`, ... | the C type | `cython.int`, `cython.longlong`, ... |
+| `int8`, `uint8`, `int16`, ... `uint64` | `int8_t`, `uint8_t`, `int16_t`, ... `uint64_t` (cimported from `libc.stdint` automatically) | the same |
+| `float`/`float64`, `float32`, `char` | `double`, `float`, `char` | `cython.double`, ... |
+| `bool` | C99 `bool`, as `c_bool` (cimported from `libc.stdbool` automatically) | `c_bool` |
+| `bint` | `bint` (a C `int`) | `cython.bint` |
+| `ptr T`, `pointer`, `cstring` | `T *`, `void *`, `char *` | `cython.pointer[T]` |
+| `Const[T]` | `const T` | `cython.const[T]` |
+| `array[N, T]` | `T x[N]` | `T[N]` |
+| `PyObject`, `PyDict`, `PyList`, `PyStr`/`string`, `PyTuple`, `PyBytes`, `seq[T]`, `Table[K, V]` | `object`, `dict`, `list`, `str`, ... | same |
+| `PyInt`, `PyBool`, a class imported from `py/`, a `{.pyclass.}`, a union, `Iterator[T]` | `object` (a C declaration has no other spelling; `int` and `bool` mean something else there) | `int`, `bool`, ... — but `object` in the signature of a function the `.pxd` declares, which must agree with it |
+| `PyFloat` | `double` | `float` (which Cython reads as `double`) |
+| `type X = ref object [of B]` | `cdef class X(B)` | `@cython.cclass class X(B)` |
+| `type X = object` | `cdef struct X` | used via the `.pxd` |
+| `type X = enum` | `cdef enum X` | |
+| `set[E]`, `E` an enum of the module's (no explicit values, at most 64 members) | a bit set, as in Nim: `uint8_t` for up to 8 members, then `uint16_t`, `uint32_t`, `uint64_t` | the same. `s.incl a` is `s \|= 1`, `s.excl a` is `s &= ~1`, `a in s` is `(s & 1) != 0`, `{a, b}` is `3`, `{}` is `0`; `+`, `*`, `-` are `\|`, `&`, `& ~` |
+| `type X = cint` | `ctypedef int X` | |
+
+**Fields:** as in Nim, a field of an exported class can be used from another module only if it
+is declared `x*`; using a field without `*` from another module is an error. (Every field is
+in the `.pxd` regardless, since Cython needs the whole object layout there.) A field is visible
+to Python only with `{.public.}` (read and write) or `{.readonly.}`, and such a field needs no
+`*`. A class without `*` lives only in the `.py`; there `x*` is a shorthand for `{.public.}`.
+
+A class's fields are declared to Cython widest first (64-bit scalars, then pointers and Python
+objects, `long`, 4-, 2- and 1-byte types), so the object has no padding between its fields on
+any platform, 32-bit and Windows included. Order them in the Nim source however reads best;
+fields of one width keep that order. A struct held by value counts as its widest member. Plain
+`object` structs are never reordered: their layout is C's.
+
+**Procs**
+
+| Nim | Output |
+|---|---|
+| `proc` / `func` | `@cython.cfunc` (`cdef`). If exported with `*`, it is also declared in the `.pxd`. |
+| `{.cpdef.}` | `@cython.ccall` (`cpdef`) |
+| `{.def.}` | A plain `def` |
+| `{.inline.}`, `{.nogil.}`, `{.raises: [].}` | `@cython.inline`, `@cython.nogil`, `@cython.exceptval(check=False)` (`noexcept`) on a cdef proc; see **Exceptions** |
+| `method m(self: C, ...)` | A method of class `C`. Cdef and cpdef methods are always declared in the `.pxd`, because Cython requires it. A cdef or cpdef method must be written with `method`; a cdef `proc` taking `self: C` is a function. |
+| `let PyDunderAll = [...]` | `__all__ = [...]` |
+| `type Value* = PyStr \| PyInt \| Fraction` | `Value: TypeAlias = str \| int \| Fraction` (with `from typing import TypeAlias`). A parameter of that type is any object to Cython. |
+| `` `=name` ``, `` x.`=name` `` | `__name__`, `x.__name__` |
+| `` `=doc` ``, `` x.`=doc` `` | `__doc__`, `x.__doc__` |
+| ``proc `=getattr`(self: C; name: PyStr)``, `` x.`=getattr`(name) `` | `def __getattr__(self, name)`, `x.__getattr__(name)` |
+| ``proc `=enter`(self: C)``, ``proc `=exit`(self: C; excType, excValue, traceback: PyObject)`` | `def __enter__(self)`, `def __exit__(self, ...)`: a context manager, for Python's `with` |
+| `` p.`=set`(obj, value) ``, ``proc `=set`(self: D; obj, value: auto)`` | `p.__set__(obj, value)`, `def __set__(self, obj, value)` |
+| `` C.`=new`(C, args) ``, ``proc `=new`(cls: typedesc[C]; ...)`` | `C.__new__(C, args)`, `def __new__(cls, ...)` |
+| `proc f(...): T {.compileTime.}` | Not emitted. The proc is plain Nim, run by `nim` when translating; each call `f(args)` is replaced by its result (a number, bool or string literal). |
+| `x.className`, `x.classModule` | `x.__class__.__name__`, `x.__class__.__module__` |
+| ``proc `=repr`(self: C): PyStr``, ``proc `$`(self: C): PyStr``, ``proc `=bool`(self: C): PyBool`` | `def __repr__(self)`, `def __str__(self)`, `def __bool__(self)` |
+| `` `=eq` ``, `` `=hash` ``, `` `=lt` ``, `` `=le` ``, `` `=gt` ``, `` `=ge` ``, `` `=neg` ``, `` `=add` ``, `` `=radd` ``, `` `=sub` ``, `` `=rsub` ``, `` `=mul` ``, `` `=rmul` ``, `` `=truediv` ``, `` `=rtruediv` ``, `` `=float` ``, `` `=int` ``, `` `=reduce` ``, `` `=setattr` ``, `` `=class_getitem` ``, `` `=dlpack` ``, `` `=dlpack_device` `` | Python's special methods `__eq__`, `__hash__`, `__lt__` … `__dlpack_device__`: ``proc `=lt`(self: C; other: auto): bool`` is `def __lt__(self, other)` (no `{.def.}` needed), and `` x.`=eq`(y) `` is `x.__eq__(y)`. |
+| ``proc `=getbuffer`(self: C; view: ptr Py_buffer; flags: cint)``, ``proc `=releasebuffer`(self: C; view: ptr Py_buffer)`` | `def __getbuffer__(self, view, flags)`, `def __releasebuffer__(self, view)`: the buffer protocol |
+| `proc f(...): T {.def.}` | `def f(...) -> T` when `T` is a C type, which Cython converts the result to. A Python type (`PyStr`, a class, `OrNone[...]`) is not annotated: on a `def` Cython would only add a runtime type check, and callers see a Python object either way. `cdef`/`cpdef` procs always carry their return type. |
+| `proc x(self: C): T {.def, property.}` with a doc comment | The docstring ends with `:type: T`, as Python sees `T` (`int`, `float`, `bool`, `str \| None`, a class name), unless the comment has its own `:type:` line or `T` is `auto`, `PyObject` or a pointer. A hand-written `:type:` may be more specific, but it is an error for it to disagree with `T` about `None`. |
+| On a class: `len(self)`, `` `[]`(self, key) ``, `` `[]=`(self, key, value) ``, `` `=del`(self, key) ``, `contains(self, key)`, `iterator items(self)` | `__len__`, `__getitem__`, `__setitem__`, `__delitem__`, `__contains__`, `__iter__` |
+| ``proc `=init`(self: C, ...)``, ``proc `=cinit`(self: C, ...)`` | `def __init__(self, ...)` and `def __cinit__(self, ...)`, the C-level constructor of a `cdef class` (neither is a Nim hook, but they are named like one). `` super().`=init`(args) `` calls the base's `__init__`. |
+| ``proc `=destroy`(self: C)`` | `def __dealloc__(self)`, Cython's destructor for a `cdef class` |
+| ``proc `=del`(self: C)`` | `def __del__(self)`, Python's finalizer; with a key, `` `=del`(self, key) `` is `__delitem__` |
+| `` `=weakref`: PyObject `` (a field) | `__weakref__`, which makes a `cdef class` weakly referenceable |
+| `result` | Declared with Nim's zero value (`0`, `NULL`, an empty list/dict/set/string, else `None`) and returned at the end. |
+| Trailing expression, also inside `if`/`case` | Returned |
+| Default arguments | `=*` in the `.pxd` |
+
+**Statements and expressions**
+
+- **Locals:** a typed local is declared where it is first assigned, `x: cython.int = 0`, when
+  that assignment is a statement of the function body itself and nothing earlier mentions the
+  name. Otherwise (first assigned inside a block, say) its declaration is moved to the top of
+  the function, as Cython wants. A name redeclared with a different type in another block is
+  renamed.
+- **Literals:** `nil` becomes `cython.NULL` where a pointer is expected (assignments, comparisons,
+  arguments, returns) and `None` elsewhere.
+- **Pointers:** `addr x` becomes `cython.address(x)`, `p[]` becomes `p[0]`, `cast[T](x)` becomes
+  `cython.cast(T, x)`, and a conversion `cint(x)` (or `x.cint`) becomes a cast.
+- **Type tests:** `x of T` is `isinstance(x, T)`, and `x of A or x of B` is
+  `isinstance(x, (A, B))`. As in Nim, `T` must be an object type: a class, or one of cy.nim's
+  `PyObject` types (`PyInt`, `PyList`, ...). `PyStr` is a `string`, so test it, and names
+  imported from Python, with `isinstance`.
+- **Float constants:** `Inf`, `NegInf` and `NaN` are C's `INFINITY`, `-INFINITY` and `NAN`
+  (cimported from `libc.math`), the constants Nim's own C uses.
+- **Operators:** `and`/`or`/`not`/`xor` are bitwise on integers and logical otherwise, as in
+  Nim: `flags and MASK` is `flags & MASK`, `x = x or BIT` is `x |= BIT`, and `not MASK` is
+  `~MASK`. An integer variable also decides for an operand whose type is unknown; an integer
+  literal does not, so `value or 0` stays Python's `or`. Test a mask with `(x and M) != 0` or
+  `== 0`, since `not` on an integer flips its bits. `bitand`/`bitor`/`bitxor`/`bitnot` (`std/bitops`) are always `&`/`|`/`^`/`~`, and
+  `x = bitor(x, y)` becomes `x |= y`. `pyOr(a, b)`/`pyAnd(a, b)` are Python's value-returning
+  `a or b`/`a and b`. `div`, `mod` and `shl`/`shr` are translated, with parentheses added where
+  Nim's precedence differs from Python's. Strings are joined with `&` and appended with `&=`
+  (Python's `+` and `+=`); `+` or `+=` on a `str` or `bytes` is an error.
+- **Scope:** a local belongs to the block that declares it, as in Nim. Using it after that block
+  has ended (a `var` in one branch of an `if`, assigned in the other; a loop variable after its
+  loop) is an error, though Python would allow it: declare it before the block. `releaseGil:`
+  and `acquireGil:` are templates, not blocks, so what they declare stays visible. A local or
+  loop variable that shadows one still in scope gets its own Python name, so the outer one
+  keeps its value.
+- **Exceptions:** `{.raises: [E, ...].}` says what a proc may raise, and is checked, as in Nim.
+  What counts:
+  - its `raise`s;
+  - the procs it calls, by their own `{.raises.}`, or, for a proc of this module without one,
+    by what its body raises. A method without one (a `method`, or a Python method of a class
+    that is not final) may raise anything, since an override may; an override raises no more
+    than the method it overrides allows, and inherits its list;
+  - its Python operations: a call into Python, an attribute or item of a Python object, an
+    operator on a Python value or its truth, a format string, iterating or unpacking a Python
+    object, and taking a Python value as a C value or a class instance.
+
+  A `try`/`except` removes what it catches, by Python's exception classes. C functions raise
+  nothing, and one declared to raise needs `{.exceptval.}` to report it; what is cimported from
+  `libc` raises nothing (given C values), but `cpython`'s functions may raise. A call through a
+  function pointer raises what its type's `{.raises.}` lists, or anything without one, and a
+  proc taken as one raises no more than that list. As in Nim, defects (division by zero, a failed
+  `assert`) are not counted. `{.raises: [].}` on a cdef proc (or a C function or
+  function-pointer type) that returns a C value is Cython's `noexcept`; `{.noexcept.}` itself
+  is an error. Where the check can't see that something won't fail, vouch for it with Nim's
+  `{.cast(raises: []).}:` block.
+- **Conditions:** as in Nim, a C pointer or a class instance is not a `bool`: test it with
+  `== nil` or `!= nil` (`cython.NULL` or `None` in Python). A Python value (`PyObject`,
+  `PyList`, `PyStr`, ...) keeps Python's truthiness, so `if xs:` tests for an empty list. Where
+  a class has `=bool` or `len`, which Python's truth test would call, call it yourself.
+- **Immutability:** as in Nim, parameters, `let`s and loop variables can't be assigned, nor
+  can a field or item of one held by value (a C struct or array). To change a copy, shadow it:
+  `var x = x`, which emits nothing when `x` is a parameter.
+- **`var` parameters:** a cdef proc (or an imported C function) may take `x: var T` of a C
+  type, passed by reference as Nim does: a pointer that the body reads and writes as `x[0]`,
+  and that callers fill with `cython.address(v)`. The argument must be a variable that may be
+  changed. A Python object can't be passed by reference, and Python callers can't pass a
+  variable, so `var` of a Python type, or on a def or cpdef proc, is an error.
+- **Discarding:** as in Nim, a value may not be thrown away silently. A call or expression
+  used as a statement is an error when it has a value; write `discard f(x)`, or mark the proc
+  `{.discardable.}` when callers usually ignore its result (an error-checking helper, say).
+  Only what NimToCy can type is checked: a call into Python (an untyped or `auto` callee) is
+  not.
+- **Limits:** `high(T)` and `low(T)` of an integer type are C's names for them, cimported when
+  used: `high(int32)` is `INT32_MAX`, `low(cint)` is `INT_MIN`, `high(int)` is `PTRDIFF_MAX`
+  (a `Py_ssize_t`), and `low` of an unsigned type is `0`.
+- **Loops:** `for i in a..b`, `a..<b`, `countup` and `countdown` become `range(...)` with a typed
+  counter. `for k, v in x` uses `enumerate` or `.items()` (for dicts).
+- **Indexing:** `x[a..b]`, `x[a..<b]`, `x[a..^1]` and `x[^1]` become Python slices and indexes.
+- **Control flow:** `case` becomes an `if`/`elif` chain; when it names every member of an enum
+  declared in Nim (or both values of a `bool`), the last branch is the `else:`. `try`/`except E as e`/`finally` and
+  `raise newException(E, msg)` map directly.
+- **Builtins:** `echo`, `inc`/`dec`, `len`/`.len`, `add` (`append` on lists, `+=` on strings),
+  `isNil`, `$` and `@[...]`.
+- **Calls:** UFCS calls are resolved. `x.f(y)` (and `x.f`) becomes `f(x, y)` for procs, of
+  this module or imported ones, and stays a method call for methods. Under Nim's rules `id(self)`
+  means `self.id` when the class has an `id` member; `builtins.id(self)` always calls Python's
+  builtin.
+- **Overloads:** Nim picks among procs of one name by their arguments; a Python module has one
+  name per function. Procs of one name from different modules may be imported (or one declared
+  locally): each imported one is cimported as `module_f`, and a call goes to the one whose first
+  parameter is nearest the argument's class. Two procs of one name in one module are an error,
+  and so are two methods of one name in one class (Python keeps only the last), including names
+  that differ only in case or `_`, which Nim treats as one. A property's setter `` `x=` `` may
+  share its getter's name.
+
+**Python-level constructs**
+
+Code ported from Cython needs Python's own constructs. They're written in Nim syntax:
+
+| Nim | Python / Cython |
+|---|---|
+| `method m(self: C; ...) {.base.}`, where `C` is a class of the module | a cdef method of `C`, in its vtable: a subclass overrides it with `method m(self: D; ...)`. With `{.cpdef.}`, a cpdef method, which Python can call. |
+| `proc m(self: C; ...)` | a plain cdef function of the module, called as `m(x)` or `x.m()`. Only `method` makes a vtable entry: a cpdef `proc` of `C` is an error, and so is a `proc` named like a method of `C` or its base. |
+| `proc m(self: C; ...) {.def.}`, `{.property.}`, special methods (`=init`, `$`, `len`, ...) | a Python method of `C`, written with `proc`; a special method declared with `method` is an error, since Python, not a vtable, dispatches it |
+| `proc f(_: typedesc[C]) {.staticmethod.}`, `proc f(cls: typedesc[C]) {.classmethod.}` | `@staticmethod`, `@classmethod` |
+| `proc x(self: C): T {.property.}` and ``proc `x=`(self: C; v: T)`` | `@property` and its setter |
+| `type P {.pyclass.} = ref object of B` (or `{.bases: [A, B].}`) | a plain Python `class`; fields with defaults are class attributes. With no base, decorator or `__init__` of its own, an `__init__` taking the other fields is generated. |
+| `{.exceptval: v.}`, `{.exceptvalCheck: v.}`, `{.final.}`, `{.cdivision.}`, `{.binding.}`, `{.decorator: expr.}` | `except v`, `except? v`, `@cython.final`, ... |
+| `auto` parameter / return | untyped (`object`) |
+| `args: varargs[T]`, `kw: PyKwargs`, `_: KwOnly`, `_: PosOnly` | `*args`, `**kw`, `*`, `/` |
+| `OrNone[T]`, `PyUnion[A, B]`, `PyListOf[T]`, `PyDictOf[K, V]`, `(A, B)` | `T \| None`, `A \| B`, `list[T]`, `dict[K, V]`, `tuple[A, B]` |
+| `MemoryView[T]`, `MemoryViewC[T]` | `T[:]`, `T[::1]` |
+| `iterator` | a generator; `yieldFrom x` is `yield from x` |
+| `[for x in xs: (if c: f(x))]`, `{for ...: {k: v}}`, `(for ...)` | comprehensions and generator expressions |
+| `&"{x!r:>8}"`, `b"..."` | f-strings, bytes literals |
+| `with x as y:`, `global x`, `del x`, `raise E from e` | the Python statements |
+| `(var y = f(); y != nil)`, `(let y = f(); y)` | `(y := f()) is not None`, `(y := f())`: Nim's statement-list expression declares `y` and Python's `:=` binds it at its first use in the expression after the `;`. `(var y: cint = f(); y > 0)` gives it a C type. |
+| nested procs, `from py/m import x` inside a proc | nested functions, local imports |
+| `export Name` (of a cimported name) | keeps `Name` cimported in the `.pxd`, in import order |
+
+A name that Nim can't tell apart from another (`py_result`/`pyResult`, or `result`) must be
+spelled differently in the Nim source.
+
+## Type checking
+
+`nimtocy --check file.nim` runs `nim check` with
+[`src/nimtocy/cy.nim`](src/nimtocy/cy.nim) imported implicitly. That module
+describes NimToCy's vocabulary to the checker:
+- the Python types (`PyObject`, `PyDict`, ...), with permissive operators,
+  attribute access and conversions;
+- `Const[T]`;
+- the NimToCy pragmas (`cpdef`, `def`, `readonly`, `public`, `nogil`, `withGil`,
+  `property`, `pyclass`, `exceptval`, ...) and helper types (`OrNone`, `PyListOf`, `KwOnly`,
+  ...);
+- the GIL blocks.
+
+The checker catches mistakes the translator alone can't, such as wrong argument types, misspelled
+fields, missing arguments to C functions and undeclared names (see `tests/checkerrors/`).
+
+- **Python modules:** `import py/math` has no Nim declarations. For the checker it becomes
+  `let math = pyImport("math")`, a dynamic `PyObject`, in a temporary copy with the same line
+  numbers. Error paths still point at your file.
+- **Search paths:** `-p:DIR` adds a search path, for example to find `libav.nim`.
+- **Checker-only imports:** `import std/...` and `import nimtocy/cy` are ignored by the
+  translator, so you can use them for the checker.
+- **Editor support (nimsuggest/LSP):** put `--import:"<path>/nimtocy/cy.nim"` in the project's
+  `config.nims`, or `import nimtocy/cy` in the file.
+
+Things to know:
+- **Constness isn't enforced.** In check mode, `Const[T]` is just `T`; the translator still
+  emits `const`.
+- **Nim's rules apply.** A class you inherit from must be `ref object of RootObj`, and an empty
+  dict is written `PyDict()` because `{:}` has no type.
+- **A Nim 2.4 bug can stop checking early.** When an erroneous expression is a proc's implicit
+  return value, Nim reports it and then stops ("illformed AST"). Later errors appear on the next
+  run. `result = ...` doesn't have this problem.
+
+## C declarations
+
+C libraries are declared in Nim's standard FFI style, which the Nim checker understands
+natively. NimToCy turns them into `cdef extern from` blocks. For example, this:
+
+```nim
+{.push header: "libavfilter/avfilter.h", importc, nogil.}
+proc avfilter_version*(): cuint
+proc avfilter_pad_get_name*(pads: ptr Const[AVFilterPad]; index: cint): ptr Const[cchar]
+{.pop.}
+
+{.push header: "libavfilter/avfilter.h", importc.}
+type
+  AVFilterPad* {.importc: "struct AVFilterPad", incompleteStruct.} = object
+  AVFilter* {.importc: "struct AVFilter".} = object
+    name*: ptr Const[cchar]
+    inputs*: ptr Const[AVFilterPad]
+    flags*: cint
+{.pop.}
+```
+
+becomes:
+
+```cython
+cdef extern from "libavfilter/avfilter.h" nogil:
+    unsigned int avfilter_version()
+    const char *avfilter_pad_get_name(const AVFilterPad *pads, int index)
+
+    struct AVFilterPad:
+        pass
+
+    struct AVFilter:
+        const char *name
+        const AVFilterPad *inputs
+        int flags
+```
+
+How the declarations map:
+- **Which declarations are extern:** anything with `importc`, given directly or through
+  `{.push.}`. Procs, `object`/`enum` types, type aliases and `var`s are all supported.
+- **Blocks:** consecutive declarations for the same `header` share one block (no header means
+  `cdef extern from *`). A block gets `nogil` when every function in it is `nogil`.
+- **C names:** `importc: "struct X"` (or `"enum X"`, `"union X"`) declares a tagged type.
+  Without a tag, the type is a `ctypedef`. A C name that differs from the Nim name becomes a
+  Cython name string: `unsigned int version "avfilter_version"()`.
+- **Other pragmas:** `{.varargs.}` becomes `...`, and `{.raises: [].}` becomes `noexcept`.
+- **Declaration-only modules:** a module with nothing but declarations, like
+  [`examples/libav.nim`](examples/libav.nim), produces only a `.pxd`. Other modules
+  `from libav as lib import ...` it, and the Nim checker reads the same file.
+
+## GIL
+
+| Nim | Cython |
+|---|---|
+| `proc f() {.nogil.}` | `@cython.nogil` / `... nogil` |
+| `proc cb() {.withGil.}` (callbacks from C threads) | `@cython.with_gil` / `... with gil` |
+| `releaseGil:` block | `with cython.nogil:` |
+| `acquireGil:` block (inside a released region) | `with cython.gil:` |
+| `nogil` on extern functions | `cdef extern from "h" nogil:` or per-function `nogil` |
+
+The blocks aren't called `nogil:`/`gil:` because a template named `nogil` would shadow the
+`{.nogil.}` pragma inside `{.push.}`.
+
+Cython checks at compile time that `nogil` code doesn't touch Python objects. The Nim checker
+doesn't model the GIL. See [`examples/filters.nim`](examples/filters.nim).
+
+## Not supported
+
+The following report an error with the source position: `when`, generics,
+templates and macros, `var` parameters of Python types or on def/cpdef procs, labelled blocks and
+breaks, case objects, and Python's for/else (set a flag before `break`
+and test it after the loop). `cpdef`/`def` procs can't take or return C pointers
+or arrays, because Python callers can't pass them.
+
+`--check` covers the core vocabulary; Python-heavy code (like the PyAV port)
+uses constructs the checker can't model yet.
+
+## Layout
+
+```
+src/nimtocy.nim            CLI
+src/nimtocy/parse.nim      wrapper over compiler/parser
+src/nimtocy/types.nim      Cython type model; .pxd / .py renderings
+src/nimtocy/translate.nim  collection pass + code generation
+src/nimtocy/check.nim      `--check`: runs `nim check` with cy.nim
+src/nimtocy/cy.nim         declarations for the Nim checker (embedded)
+tools/cy2nim.py            one-time converter: pure-Python-mode Cython (.py + .pxd) -> .nim
+tools/cycompare.py         compares a port's generated .py with the Cython it replaced
+examples/                  codec-context and GIL examples, libav bindings in Nim
+tests/cases/               feature tests (+ *_check.py behaviour checks)
+tests/expected/            golden output
+tests/errors/              translator error-reporting tests
+tests/checkerrors/         mistakes `--check` must catch
+```
+
+`nimble test` checks the golden files and error messages, and runs the Nim
+checker over every example and case. If a Python with
+Cython is available (`NIMTOCY_PYTHON=/path/to/python`, default `python3`), it
+also compiles every generated module. For cases that have a `_check.py`, it
+builds an extension module and runs the check against it.
+
+The compiler's parser comes from the Nim sources. `config.nims` uses the
+running compiler's tree if it is complete. Otherwise (Homebrew ships it without
+`dist/`) it falls back to the nimble `nim` package (`nimble install nim`).

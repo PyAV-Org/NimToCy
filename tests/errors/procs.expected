@@ -1,0 +1,15 @@
+procs.nim(7, 1) Error: proc speak of class Sub has the name of a method of Sub or a base; declare it with `method` to override it, or rename it
+procs.nim(12, 5) Error: proc polish is not exported by its module; declare it `polish*` to use it here
+procs.nim(13, 5) Error: no proc wipe takes a Gadget, and its class has no member wipe
+procs.nim(17, 1) Error: `=repr` (__repr__) is a special method, which Python dispatches itself; declare it with `proc`
+procs.nim(18, 1) Error: `$` (__str__) is a special method, which Python dispatches itself; declare it with `proc`
+procs.nim(19, 1) Error: `len` (__len__) is a special method, which Python dispatches itself; declare it with `proc`
+procs.nim(20, 1) Error: `=init` (__init__) is a special method, which Python dispatches itself; declare it with `proc`
+procs.nim(26, 1) Error: class Twice already has `size`, at line 25; Python has no overloads, so rename one
+procs.nim(28, 1) Error: class Twice already has `to_text`, at line 27 (to Nim, `to_text` and `toText` are one name); Python has no overloads, so rename one
+procs.nim(32, 1) Error: class Twice already has `pages` (exported as pages1), at line 31; Nim would see two overloads of pages, which a call can't tell apart here, so rename one
+procs.nim(33, 1) Error: class Twice has a field n; a method of that name would hide it, so rename one
+procs.nim(34, 1) Error: `depth=` sets a property; declare the {.property.} `depth` before it
+procs.nim(36, 1) Error: class Twice already has `[]` (__getitem__), at line 35; Python has one __getitem__ per class, so merge them into one proc
+procs.nim(41, 1) Error: `toText` overrides `to_text` of Shape2; spell it as the base does, the name Python sees
+procs.nim(58, 1) Error: a cpdef method can be {.final.} only in a {.final.} class, as Cython requires; mark Opened {.final.}, or make the method cdef

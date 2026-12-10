@@ -1,0 +1,1 @@
+hidden_field.nim(5, 23) Error: field 'secret' of Gadget is not exported by its module; declare it `secret*` to use it here

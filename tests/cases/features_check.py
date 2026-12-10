@@ -1,0 +1,77 @@
+"""Behaviour checks for the compiled `features` module (see features.nim)."""
+
+import features as f
+
+sq = f.newSquare(3.0)
+assert sq.name == "square" and sq.sides == 4, (sq.name, sq.sides)
+assert sq.area() == 9.0
+assert f.shapeArea(sq) == 9.0                 # cpdef override dispatch
+assert f.newSquare(2.0, "sq2").name == "sq2"
+try:
+    sq.sides = 5
+    raise SystemExit("readonly attribute was writable")
+except AttributeError:
+    pass
+
+assert f.sumTo(100) == 5050
+assert f.countdownList(3) == [3, 2, 1]
+assert f.bits(6, 3) == (6 & 3) | ((6 ^ 3) << 1)
+assert f.logic(True, True) is False and f.logic(True, False) is True
+assert [f.classify(n) for n in (0, 2, 7, 42)] == ["zero", "small", "medium", "large"]
+assert f.colorValue(0) == 0 and f.colorValue(5) == 50 and f.colorValue(6) == 60
+assert f.pointDist(0, 0, 3, 4) == 5.0
+assert f.firstPositive([-1, 0, 7, 9]) == 7 and f.firstPositive([-1]) is None
+assert f.pointerWork() == 42
+assert f.strings("nim") == "hello, nim! (11)"
+assert f.slices([0, 1, 2, 3, 4]) == [4, [1, 2], [1], [1, 2, 3, 4]]
+assert f.safeDiv(7, 2) == 3 and f.safeDiv(1, 0) == -1
+assert f.mapping() == {"a": 10, "b": 20}
+assert f.shadow(True) == 3 and f.shadow(False) == 5
+assert f.whileLoop(4) == 4
+assert [f.ternary(x) for x in (5, -5, 0)] == ["pos", "neg", "zero"]
+print("features: all checks passed")
+
+assert f.minusMax() == -32767
+marker = f.Marker(1.0, 2.0, "m")
+assert f.callBump(10**30, True, marker) == 10**30 + 1
+assert f.callBump(5, False, marker) == 5
+
+def documented(): pass
+assert f.setDoc(documented, "hello") == "hello"
+assert documented.__doc__ == "hello"
+assert f.Widget().dirtied()
+assert not f.Gadget().dirtied()
+assert f.shadows(10, True) == 24
+assert f.shadows(10, False) == 13
+assert f.dirtyCount([f.Widget(), f.Gadget(), f.Widget()]) == 2
+assert f.shelfCount([f.Widget(), f.Gadget()]) == 1
+assert f.evens(7) == 12
+assert f.swapped(1, 5) == (5, 3)
+e = f.Tagged("x")
+assert str(e) == "tagged: x" and e.tag == "x" and isinstance(e, ValueError)
+assert f.Echo().spam == "spam!"
+assert f.firstNegative([3, -2, -5]) == -2
+try:
+    f.firstNegative([1])
+    assert False
+except ValueError:
+    pass
+g = f.Guard()
+assert f.guarded(g) == 1 and g.depth == 0
+with g as inside:
+    assert inside is g and g.depth == 1
+assert g.depth == 0
+log = []
+k = f.knobOf(3, log)
+assert int(k) == 3
+k.level = 7
+assert int(k) == 7 and f.Knob[int] is int
+del k
+assert log == [7]
+assert f.halves(8, 7, [1, 2, 3]) == (4, -1, 3)
+assert f.ratios(1, 2) == 0.5
+assert f.ratios(1, 0) == float("inf") and f.ratios(-1, 0) == float("-inf")
+assert f.ratios(0, 0) != f.ratios(0, 0)
+assert f.isGadget(f.Gadget()) and not f.isGadget(f.Widget())
+assert f.isSequence([1]) and f.isSequence((1,)) and not f.isSequence(1)
+assert f.spanned(1, 2, 3) == 9.0

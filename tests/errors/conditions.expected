@@ -1,0 +1,8 @@
+conditions.nim(10, 6) Error: a pointer is not a bool, as in Nim; test it with `== nil` or `!= nil`
+conditions.nim(12, 10) Error: a pointer is not a bool, as in Nim; test it with `== nil` or `!= nil`
+conditions.nim(12, 15) Error: an instance of Box is not a bool, as in Nim; test it with `== nil` or `!= nil`
+conditions.nim(14, 9) Error: an instance of Box is not a bool, as in Nim; test it with `== nil` or `!= nil`
+conditions.nim(16, 6) Error: an instance of Bag is not a bool, as in Nim; test it with `== nil` or `!= nil` (Python's truth test would call its `len`; call that to mean it)
+conditions.nim(18, 15) Error: an instance of Box is not a bool, as in Nim; test it with `== nil` or `!= nil`
+conditions.nim(24, 25) Error: an instance of Box is not a bool, as in Nim; test it with `== nil` or `!= nil`
+conditions.nim(26, 12) Error: a pointer is not a bool, as in Nim; test it with `== nil` or `!= nil`

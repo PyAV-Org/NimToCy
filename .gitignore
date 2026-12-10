@@ -1,0 +1,7 @@
+nimcache/
+/nimtocy
+/tests/tester
+*.c
+*.so
+build/
+__pycache__/

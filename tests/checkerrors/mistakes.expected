@@ -1,0 +1,4 @@
+mistakes.nim(14, 4) Error: type mismatch
+mistakes.nim(17, 13) Error: undeclared field: 'cuont'
+mistakes.nim(20, 37) Error: type mismatch
+mistakes.nim(23, 20) Error: undeclared identifier: 'missing'

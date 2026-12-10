@@ -1,0 +1,1 @@
+unimported.nim(4, 5) Error: proc shine of module gadget takes a Gadget; import it to call it here
