@@ -196,6 +196,7 @@ type
       ## evaluated by Nim, never emitted
     ctCache: Table[string, string]   ## call source -> Python literal
     defines*: seq[string]   ## `-d:name[=value]`, for `when defined(name)`
+    slotDocs: bool   ## a special method's docstring may be unused C
     whenDecls: seq[PNode]
       ## module-level consts and `{.compileTime.}` procs seen so far, which
       ## a `when` condition may use
@@ -373,10 +374,21 @@ proc strLit(s: string): string =
   if '"' in s and '\'' notin s: "'" & strBody(s, '\'') & "'"
   else: "\"" & strBody(s) & "\""
 
+const slotDocsPragma = [
+  ## A module with a documented `slotOnlyDocs` method: when Cython does not
+  ## attach the docstrings (limited-API builds), they are unused C strings,
+  ## which GCC and Clang would warn about, one by one.
+  "cdef extern from *:",
+  "    \"\"\"",
+  "    #if !CYTHON_UPDATE_DESCRIPTOR_DOC && defined(__GNUC__)",
+  "    #pragma GCC diagnostic ignored \"-Wunused-const-variable\"",
+  "    #endif",
+  "    \"\"\""]
+
 const slotOnlyDocs = [
   ## Special methods of a cdef class that only fill a type slot: Cython
   ## attaches their docstrings to the slot's wrapper at import, which a
-  ## limited-API build does not do, leaving an unused C string (a warning).
+  ## limited-API build does not do, leaving an unused C string.
   "__abs__", "__call__", "__contains__", "__delattr__", "__delete__",
   "__delitem__", "__eq__", "__float__", "__ge__", "__get__",
   "__getattribute__", "__getitem__", "__gt__", "__hash__", "__iadd__",
@@ -4964,11 +4976,8 @@ proc emitProc(t: var Translator; info: ProcInfo; ind: int) =
   let owner = if info.isMethod: t.types.getOrDefault(info.owner) else: nil
   if doc.len > 0 and info.name in slotOnlyDocs and owner != nil and
       not owner.pyclass:
-    # Only a type slot calls it, whose docstring Cython attaches at import,
-    # except in limited-API builds, where C compilers warn that it's unused.
-    for line in doc.strip.splitLines:
-      t.emit(ind + 1, ("# " & line).strip)
-  elif doc.len > 0:
+    t.slotDocs = true   # see `slotDocsPragma`
+  if doc.len > 0:
     # A documented property says what it returns: `:type:`, from its return
     # type, unless the comment already has one.
     var text = doc
@@ -5344,6 +5353,9 @@ proc translate*(module: PNode; filename = "input.nim"; dir = "";
   if t.pxdGlobals.len > 0:
     if pxd.len > 0: pxd.add ""
     for (name, typ) in t.pxdGlobals: pxd.add "cdef " & cDecl(typ, name)
+  if t.slotDocs:
+    if pxd.len > 0: pxd.add ""
+    pxd.add slotDocsPragma
   # The .pxd cimports what its declarations use and what is `export`ed
   # (cimport cycles between .pxd files are fragile); the .py sees those and
   # cimports the rest. Their order is the order of the Nim imports: it

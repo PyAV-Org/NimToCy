@@ -334,7 +334,7 @@ type Local = ref object
   ratio: float32
 
 proc `=eq`(self: Local; other: auto): bool =
-  ## Equal to its owner. (Only a type slot calls this: a comment.)
+  ## Equal to its owner. (Only a type slot calls this.)
   if other.`=eq`(self.owner):
     return true
   self.flag
