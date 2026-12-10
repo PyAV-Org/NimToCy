@@ -56,6 +56,18 @@ type
     why: string
     caught: seq[seq[string]]
 
+  GcUse = object
+    ## A use, in a proc, of its parameter `param` (a Python object) that
+    ## matters when the proc runs as the object is being freed (in or under
+    ## `=destroy`): reading `field`, a Python object, or passing it to
+    ## `callee` as argument `arg`, or to code NimToCy can't follow (`escapes`).
+    param: int
+    node: PNode
+    field: Sym
+    callee: Sym
+    arg: int
+    escapes: bool
+
   ProcInfo = ref object
     hasRaises: bool          ## `{.raises: [...].}` given
     raisesFrom: string       ## the overridden method it inherits them from
@@ -81,6 +93,7 @@ type
     exceptCheck: bool
     decorators: seq[string]  ## Python decorator lines, in order
     autoRet: bool          ## `: auto` -- no annotation
+    gcUses: seq[GcUse]     ## recorded while the body was translated
 
   ObjKind = enum okClass, okStruct, okEnum, okAlias
 
@@ -119,6 +132,7 @@ type
     exported: bool         ## `Name*`: declared in the .pxd
     pyclass: bool          ## `{.pyclass.}`: a plain Python class
     final, anonymous, cpdefEnum, incomplete: bool
+    noGcClear: bool        ## `@cython.no_gc_clear`: the GC leaves its fields
     pragmas: seq[PNode]    ## the type's own pragma list, in order
     fieldDocs: Table[string, string]
     union: seq[CyType]     ## `type X = A | B`: the alternatives of a type alias
@@ -147,6 +161,12 @@ type
     handling: seq[seq[string]] ## exceptions of the enclosing `except` branches
     muted: int                 ## > 0: effects are vouched for
     skip: seq[PNode]           ## nodes whose own effects are not counted
+    paramSyms: seq[Sym]        ## the parameters, by index
+    gcUses: seq[GcUse]
+    gcOk: seq[PNode]           ## parameter uses that don't count (`p == nil`)
+    gcGuards: seq[(string, int)]
+      ## fields known not to be None here (`p.f`, as rendered), and the
+      ## depth of the scope that knows it
 
   Iface = ref object
     ## What an imported module declares (for typing only).
@@ -377,6 +397,7 @@ proc findType(t: Translator; name: string): TypeInfo =
 proc pushScope(t: var Translator) = t.scopes.add initTable[string, Sym]()
 proc popScope(t: var Translator) =
   let scope = t.scopes.pop
+  t.fn.gcGuards.keepItIf(it[1] <= t.scopes.len)
   if t.fn.active and t.scopes.len > 1:
     for k in scope.keys: t.fn.closed.incl k
 
@@ -1076,6 +1097,11 @@ proc registerTypeName(t: var Translator; td: PNode;
   if td[0].kind == nkPragmaExpr: ti.pragmas = pragmaList(td[0][1])
   ti.pyclass = "pyclass" in pr
   ti.final = "final" in pr
+  ti.noGcClear = "nogcclear" in pr or ti.pragmas.anyIt(
+    pragmaKey(it) == "decorator" and it.kind == nkExprColonExpr and
+    renderTree(it[1]) == "cython.no_gc_clear")
+  if "nogcclear" in pr and (kind != okClass or "pyclass" in pr):
+    t.fail(td, "{.noGcClear.} is for a class")
   ti.anonymous = "anonymous" in pr
   ti.cpdefEnum = "cpdef" in pr
   ti.incomplete = "incompletestruct" in pr
@@ -2227,10 +2253,22 @@ proc offsetBy(t: var Translator; n: PNode; delta: int): string =
   if delta == 0: return t.ex(n)
   t.exPrec(n, 9) & (if delta > 0: " + " else: " - ") & $abs(delta)
 
-proc sliceCode(t: var Translator; n: PNode): string =
+proc fromEndCode(t: var Translator; k: PNode; size: string): string =
+  ## The index `^k` is: `-k` in a Python sequence, `N - k` in a C array of N.
+  if size.len == 0: return "-" & t.exPrec(k, 11)
+  if k.kind in {nkIntLit..nkInt64Lit} and size.allIt(it in Digits):
+    return $(parseInt(size) - k.intVal)
+  size & " - " & t.exPrec(k, 10)
+
+proc sliceCode(t: var Translator; n: PNode; size = ""): string =
   ## `a[1..3]` -> `a[1:4]`, `a[1..<3]` -> `a[1:3]`, `a[1..^1]` -> `a[1:]`.
+  ## `size`: the length of a C array, which Cython does not count from the
+  ## end of.
   var op = identText(n[0])
-  let lo = t.ex(n[1])
+  let lo =
+    if n[1].kind == nkPrefix and identText(n[1][0]) == "^":
+      t.fromEndCode(n[1][1], size)
+    else: t.ex(n[1])
   var hiNode = n[2]
   var fromEnd = hiNode.kind == nkPrefix and identText(hiNode[0]) == "^"
   if fromEnd:
@@ -2239,7 +2277,11 @@ proc sliceCode(t: var Translator; n: PNode): string =
     fromEnd = true
     op = if op == "..^": ".." else: "..<"
   var hi: string
-  if fromEnd:
+  if fromEnd and size.len > 0:
+    hi = t.fromEndCode(hiNode, size)   # `N - k`, past the end for `..<`
+    if op == "..":
+      hi = if hi.allIt(it in Digits): $(parseInt(hi) + 1) else: hi & " + 1"
+  elif fromEnd:
     let k = t.ex(hiNode)
     if op == "..":
       hi =
@@ -2869,6 +2911,64 @@ proc setterOf(t: var Translator; target: PNode): Sym =
          elif ti.base in t.types: t.types[ti.base]
          else: t.foreignTypes.getOrDefault(ti.base)
 
+proc paramIndex(t: var Translator; n: PNode): int =
+  ## The index of the parameter holding a Python object that `n` names, or -1.
+  if n.kind notin {nkIdent, nkAccQuoted}: return -1
+  let s = t.lookup(identText(n))
+  if s == nil or s.kind != syParam or
+      not (s.typ == nil or isPyObject(stripConst(s.typ))): return -1
+  t.fn.paramSyms.find(s)
+
+proc noteGc(t: var Translator; n: PNode) =
+  ## Records the uses of a parameter that `=destroy` must not make of the
+  ## object it frees (see `checkGc`). A node is seen before its operands.
+  if not t.fn.active: return
+  case n.kind
+  of nkIdent, nkAccQuoted:
+    let i = t.paramIndex(n)
+    if i >= 0 and not t.fn.gcOk.anyIt(it == n):
+      t.fn.gcUses.add GcUse(param: i, node: n, escapes: true)
+  of nkDotExpr:
+    let i = t.paramIndex(n[0])
+    if i < 0: return
+    let ty = t.typeOfExpr(n[0])
+    let ti = t.typeInfoOf(ty)
+    var m = if ti != nil: t.memberOf(ti, identText(n[1])) else: nil
+    if m == nil: m = t.ufcsProc(ty, identText(n[1]))[1]
+    if m == nil: return
+    t.fn.gcOk.add n[0]
+    if m.kind == syField:
+      let r = renderTree(n, {renderNoComments})
+      if (m.typ == nil or isPyObject(stripConst(m.typ))) and
+          not t.fn.gcOk.anyIt(it == n) and not t.fn.gcGuards.anyIt(it[0] == r):
+        t.fn.gcUses.add GcUse(param: i, node: n, field: m)
+    elif m.kind in {syProc, syMethod}:   # `p.f`: a property or UFCS call
+      t.fn.gcUses.add GcUse(param: i, node: n, callee: m, arg: 0)
+  of nkCall, nkCommand:
+    let s = t.calleeSym(n)
+    if s == nil or s.info == nil: return
+    var args = n.sons[1..^1]
+    if n[0].kind == nkDotExpr and not t.namesType(n[0][0]) and
+        not (n[0][0].kind == nkIdent and identText(n[0][0]) in t.modules):
+      args.insert n[0][0]   # `p.f(x)` is `f(p, x)`
+    for j, a in args:
+      var a = a
+      var arg = j
+      if a.kind == nkExprEqExpr:
+        arg = s.info.params.mapIt(norm(it.name)).find(norm(identText(a[0])))
+        a = a[1]
+      let i = t.paramIndex(a)
+      if i >= 0 and arg >= 0:
+        t.fn.gcOk.add a
+        t.fn.gcUses.add GcUse(param: i, node: a, callee: s, arg: arg)
+  of nkInfix:
+    if identText(n[0]) in ["==", "!=", "is", "isnot"]:
+      if n[2].kind == nkNilLit: t.fn.gcOk.add n[1]
+      if n[1].kind == nkNilLit: t.fn.gcOk.add n[2]
+  of nkPrefix:
+    if identText(n[0]) == "isNil": t.fn.gcOk.add n[1]
+  else: discard
+
 proc noteExpr(t: var Translator; n: PNode) =
   ## What evaluating `n` itself (not its operands) may raise. As in Nim,
   ## defects (division by zero, a nil access) are not counted.
@@ -2981,6 +3081,67 @@ proc checkRaises(t: var Translator) =
         "), which its " & allowed & " does not allow; catch it with " &
         "try/except, or list it")
 
+proc checkGc(t: var Translator) =
+  ## When a class instance in a reference cycle is collected, the GC first
+  ## clears its fields that hold Python objects, setting them to None
+  ## (Cython's `tp_clear`); then `=destroy` (`__dealloc__`) runs. Reading such
+  ## a field there gets None, which Cython takes for the declared class:
+  ## through it, a C field or cdef method reads None's memory. And an object
+  ## being freed must not be handed to code that could keep it. So
+  ## `=destroy`, and what it passes the object to, may not do either, unless
+  ## the class declaring the field is `{.noGcClear.}`.
+  proc kept(t: Translator; cls: string): bool =
+    let k = norm(cls)
+    let ti = if k in t.types: t.types[k] else: t.foreignTypes.getOrDefault(k)
+    ti != nil and ti.noGcClear
+  proc isSubclass(t: Translator; cls, base: string): bool =
+    var k = cls
+    while k.len > 0:
+      if k == base: return true
+      let ti = if k in t.types: t.types[k] else: t.foreignTypes.getOrDefault(k)
+      if ti == nil: return false
+      k = ti.base
+  proc targets(t: Translator; info: ProcInfo): seq[ProcInfo] =
+    ## The procs a call of `info` may run: a method's overrides too.
+    result.add info
+    if info.isMethod:
+      for q in t.analyzed:
+        if q != info and q.isMethod and norm(q.name) == norm(info.name) and
+            t.isSubclass(q.owner, info.owner):
+          result.add q
+  var reported: seq[PNode]
+  for d in t.analyzed:
+    if d.name != "__dealloc__" or d.params.len == 0: continue
+    let cls = d.params[0].typ
+    let clsName = if cls != nil: pyAnn(cls) else: "its class"
+    var stack = @[(d, 0, "")]
+    var seen: seq[(ProcInfo, int)]
+    while stack.len > 0:
+      let (q, idx, via) = stack.pop()
+      if seen.anyIt(it[0] == q and it[1] == idx): continue
+      seen.add (q, idx)
+      for u in q.gcUses:
+        if u.param != idx or reported.anyIt(it == u.node): continue
+        let at = "`=destroy` of " & clsName &
+          (if via.len > 0: " (through " & via & ")" else: "")
+        if u.field != nil:
+          if t.kept(u.field.owner): continue
+          reported.add u.node
+          t.fail(u.node, "`" & renderTree(u.node) & "` is a Python object, " &
+            "which " & at & " may find cleared to None: when the object is " &
+            "in a reference cycle, the GC clears such fields first. Use it " &
+            "in `=del`, which runs before that, or mark " & u.field.owner &
+            " {.noGcClear.}")
+        elif u.escapes:
+          reported.add u.node
+          t.fail(u.node, at & " hands the object it frees to code NimToCy " &
+            "can't follow, which could keep it or use its fields; do this " &
+            "in `=del`")
+        elif u.callee != nil and u.callee.info != nil:
+          for target in t.targets(u.callee.info):
+            stack.add (target, u.arg,
+              (if via.len > 0: via & ", " else: "") & target.nimName)
+
 proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
   if n.kind == nkCall and n.len == 1 and t.dotConversion(n[0]) != nil:
     return t.expr(n[0], expected)   # `x.cdouble()`
@@ -2991,6 +3152,7 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
       var s = t.lookup(identText(n))
       if s == nil: s = t.globals.getOrDefault(norm(identText(n)))
       if s != nil and s.kind == syProc: t.fnPtrChecks.add (n, s, fty.raises)
+  t.noteGc(n)
   t.noteExpr(n)
   t.noteConvert(n, expected)
   case n.kind
@@ -3127,6 +3289,36 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
       return (t.exPrec(n[0], atomPrec) & "[0]", atomPrec)
     let idx = n[1]
     var code: string
+    # As in Nim: `a[^1]` is the last item, `a[^0]` is out of bounds, and so is
+    # a negative index of a sequence (in Python, `a[-1]` would count from the
+    # end). A C array's `^k` is `N - k`: Cython doesn't count from its end.
+    let at = stripConst(t.typeOfExpr(n[0]))
+    let size = if at != nil and at.kind == tkArray: at.size else: ""
+    let isSeq = at != nil and (at.kind in {tkArray, tkMemView} or
+      at.kind == tkPy and (at.elem != nil or at.cName in
+        ["list", "tuple", "str", "bytes", "bytearray"]))
+    proc negLit(x: PNode): bool =
+      x.kind in {nkIntLit..nkInt64Lit} and x.intVal < 0 or
+        x.kind == nkPrefix and identText(x[0]) == "-" and
+        x[1].kind in {nkIntLit..nkInt64Lit}
+    for it in n.sons[1..^1]:
+      let ends = if it.kind == nkInfix and identText(it[0]) in
+                   ["..", "..<", "..^", "..<^"]: @[it[1], it[2]] else: @[it]
+      for e in ends:
+        if isSeq and negLit(e):
+          t.fail(e, "a negative index is out of bounds, as in Nim; count " &
+            "from the end with `^`: `a[^1]` is the last item")
+        if e.kind == nkPrefix and identText(e[0]) == "^":
+          if e[1].kind in {nkIntLit..nkInt64Lit} and e[1].intVal <= 0:
+            t.fail(e, "`" & renderTree(e) & "` is out of bounds, as in Nim: " &
+              "`^1` is the last item")
+          if at != nil and at.kind == tkPtr and e == it:
+            t.fail(e, "`^` counts from the end, and a pointer has none")
+      if it.kind == nkInfix and identText(it[0]) in ["..^", "..<^"]:
+        if it[2].kind in {nkIntLit..nkInt64Lit} and it[2].intVal <= 0:
+          t.fail(it, "`^" & renderTree(it[2]) & "` is out of bounds, as " &
+            "in Nim: `^1` is the last item")
+        # (`p[0..^1]` of a `char *` is fine: a C string ends at its NUL)
     if n.len > 2:
       var parts: seq[string]
       for it in n.sons[1..^1]:
@@ -3136,9 +3328,9 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
           parts.add t.ex(it)
       code = parts.join(", ")
     elif idx.kind == nkInfix and identText(idx[0]) in ["..", "..<", "..^", "..<^"]:
-      code = t.sliceCode(idx)
+      code = t.sliceCode(idx, size)
     elif idx.kind == nkPrefix and identText(idx[0]) == "^":
-      code = "-" & t.exPrec(idx[1], 11)
+      code = t.fromEndCode(idx[1], size)
     elif n.len == 2 and idx.kind in {nkCall, nkCommand} and
         norm(identText(idx[0])) == "slice" and idx.len in 3..4:
       var parts: seq[string]
@@ -3820,6 +4012,7 @@ proc checkAssignable(t: var Translator; target: PNode) =
     else: return
 
 proc callStmt(t: var Translator; n: PNode; ind: int) =
+  t.noteGc(n)
   t.noteExpr(n)
   let callee = n[0]
   let fname = if callee.kind == nkDotExpr: identText(callee[1])
@@ -3906,15 +4099,59 @@ proc declareLocalUntypedName(t: var Translator; name: string): string =
   t.scopes[^1][norm(name)] = s
   s.outName
 
+proc gcFacts(t: var Translator; cond: PNode; holds: bool;
+             facts: var seq[PNode]) =
+  ## The expressions known not to be None (nil) where `cond` is `holds`;
+  ## for `checkGc`, which lets `=destroy` read a field once it is tested.
+  ## Testing an expression's truth (None is false) is not a use of it.
+  case cond.kind
+  of nkPar:
+    if cond.len == 1: t.gcFacts(cond[0], holds, facts)
+  of nkPrefix:
+    if identText(cond[0]) == "not": t.gcFacts(cond[1], not holds, facts)
+    elif identText(cond[0]) == "isNil" and not holds: facts.add cond[1]
+  of nkInfix:
+    let op = identText(cond[0])
+    if op == "and" and holds or op == "or" and not holds:
+      t.gcFacts(cond[1], holds, facts)
+      t.gcFacts(cond[2], holds, facts)
+    elif op in ["==", "is", "!=", "isnot"] and
+        (op in ["!=", "isnot"]) == holds:
+      if cond[2].kind == nkNilLit: facts.add cond[1]
+      elif cond[1].kind == nkNilLit: facts.add cond[2]
+  of nkCall, nkCommand:
+    if cond.len == 2 and identText(cond[0]) == "isNil" and not holds:
+      facts.add cond[1]
+  of nkDotExpr:
+    if identText(cond[1]) == "isNil":
+      if not holds: facts.add cond[0]
+    elif t.pyValue(cond):
+      t.fn.gcOk.add cond   # a truth test
+      if holds: facts.add cond
+  else: discard
+
 proc ifStmt(t: var Translator; n: PNode; ind: int; tail: bool) =
+  var prev: seq[PNode]
+  proc guarded(t: var Translator; conds: seq[PNode]; last: PNode;
+               depth: int) =
+    var facts: seq[PNode]
+    for c in conds: t.gcFacts(c, false, facts)
+    if last != nil: t.gcFacts(last, true, facts)
+    for f in facts: t.fn.gcGuards.add (renderTree(f, {renderNoComments}), depth)
   for i, br in n:
     if br.kind in {nkElifBranch, nkElifExpr}:
       t.checkCond(br[0])
+      t.guarded(prev, br[0], t.scopes.len + 1)   # in the branch
       t.emit(ind, (if i == 0: "if " else: "elif ") & t.ex(br[0]) & ":")
       t.branchBody(br[1], ind + 1, tail)
+      prev.add br[0]
     else:
+      t.guarded(prev, nil, t.scopes.len + 1)
       t.emit(ind, "else:")
       t.branchBody(br[0], ind + 1, tail)
+  if n.len == 1 and n[0].kind == nkElifBranch and lastStmt(n[0][1]).kind in
+      {nkReturnStmt, nkRaiseStmt, nkBreakStmt, nkContinueStmt}:
+    t.guarded(prev, nil, t.scopes.len)   # `if p.f == nil: return`
 
 proc stmt(t: var Translator; n: PNode; ind: int) =
   case n.kind
@@ -3934,6 +4171,7 @@ proc stmt(t: var Translator; n: PNode; ind: int) =
       t.fn.skip.add n[0]   # the getter is not called
     if n[0].kind in {nkPar, nkTupleConstr} and t.pyValue(n[1]):
       t.note(n, @["Exception"], "unpacking a Python value")
+    t.fn.gcOk.add n[0]   # assigned, not read
     let lhs = t.ex(n[0])
     let rhs = n[1]
     if rhs.kind in nkCallKinds and rhs.len == 3 and rhs[0].kind == nkIdent and
@@ -4365,6 +4603,8 @@ proc emitProc(t: var Translator; info: ProcInfo; ind: int) =
     if p.kind in {pkNormal, pkVarargs, pkKwargs}:
       let s = Sym(kind: syParam, outName: safeName(p.name), typ: p.typ)
       t.scopes[^1][norm(p.name)] = s
+      while t.fn.paramSyms.len < i: t.fn.paramSyms.add nil
+      t.fn.paramSyms.add s
       t.fn.used.incl s.outName
       t.fn.decls.add Hoisted(name: s.outName, typ: nil)
     params.add t.paramCode(info, p, i)
@@ -4496,6 +4736,7 @@ proc emitProc(t: var Translator; info: ProcInfo; ind: int) =
     t.emit(ind + 1, "pass")
   t.popScope()
   info.effects = move t.fn.effects
+  info.gcUses = move t.fn.gcUses
   info.analyzed = true
   t.analyzed.add info
   t.fn = FnState()
@@ -4606,6 +4847,8 @@ proc pxdType(t: var Translator; ti: TypeInfo): seq[string] =
 
 proc emitClass(t: var Translator; ti: TypeInfo) =
   if ti.final: t.emit(0, "@cython.final")
+  if ti.noGcClear and not ti.pragmas.anyIt(pragmaKey(it) == "decorator"):
+    t.emit(0, "@cython.no_gc_clear")   # (above `cclass`, or Cython refuses)
   for p in ti.pragmas:
     if pragmaKey(p) == "decorator" and p.kind == nkExprColonExpr:
       t.emit(0, "@" & t.ex(p[1]))
@@ -4866,6 +5109,7 @@ proc translate*(module: PNode; filename = "input.nim"; dir = "";
   if used.len > 0:
     pxd.insert(used & (if pxd.len > 0: @[""] else: @[]), 0)
   t.checkRaises()
+  t.checkGc()
   if t.errors.len > 0:
     t.errors.sort()
     raise newException(TranslateError,

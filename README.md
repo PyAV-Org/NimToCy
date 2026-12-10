@@ -147,7 +147,7 @@ A class's fields are declared to Cython widest first (64-bit scalars, then point
 | `proc x(self: C): T {.def, property.}` with a doc comment | The docstring ends with `:type: T`, as Python sees `T` (`int`, `float`, `bool`, `str \| None`, a class name), unless the comment has its own `:type:` line or `T` is `auto`, `PyObject` or a pointer. A hand-written `:type:` may be more specific, but it is an error for it to disagree with `T` about `None`. |
 | On a class: `len(self)`, `` `[]`(self, key) ``, `` `[]=`(self, key, value) ``, `` `=del`(self, key) ``, `contains(self, key)`, `iterator items(self)` | `__len__`, `__getitem__`, `__setitem__`, `__delitem__`, `__contains__`, `__iter__` |
 | ``proc `=init`(self: C, ...)``, ``proc `=cinit`(self: C, ...)`` | `def __init__(self, ...)` and `def __cinit__(self, ...)`, the C-level constructor of a `cdef class` (neither is a Nim hook, but they are named like one). `` super().`=init`(args) `` calls the base's `__init__`. |
-| ``proc `=destroy`(self: C)`` | `def __dealloc__(self)`, Cython's destructor for a `cdef class` |
+| ``proc `=destroy`(self: C)`` | `def __dealloc__(self)`, Cython's destructor for a `cdef class`; see **Destructors and the GC** |
 | ``proc `=del`(self: C)`` | `def __del__(self)`, Python's finalizer; with a key, `` `=del`(self, key) `` is `__delitem__` |
 | `` `=weakref`: PyObject `` (a field) | `__weakref__`, which makes a `cdef class` weakly referenceable |
 | `result` | Declared with Nim's zero value (`0`, `NULL`, an empty list/dict/set/string, else `None`) and returned at the end. |
@@ -170,7 +170,7 @@ A class's fields are declared to Cython widest first (64-bit scalars, then point
 - **Discarding:** as in Nim, a value may not be thrown away silently. A call or expression used as a statement is an error when it has a value; write `discard f(x)`, or mark the proc `{.discardable.}` when callers usually ignore its result (an error-checking helper, say). Only what NimToCy can type is checked: a call into Python (an untyped or `auto` callee) is not.
 - **Limits:** `high(T)` and `low(T)` of an integer type are C's names for them, cimported when used: `high(int32)` is `INT32_MAX`, `low(cint)` is `INT_MIN`, `high(int)` is `PTRDIFF_MAX` (a `Py_ssize_t`), and `low` of an unsigned type is `0`.
 - **Loops:** `for i in a..b`, `a..<b`, `countup` and `countdown` become `range(...)` with a typed counter. `for k, v in x` uses `enumerate` or `.items()` (for dicts).
-- **Indexing:** `x[a..b]`, `x[a..<b]`, `x[a..^1]` and `x[^1]` become Python slices and indexes.
+- **Indexing:** `x[a..b]`, `x[a..<b]`, `x[a..^1]` and `x[^1]` become Python slices and indexes. As in Nim, `^1` is the last item and `^0` is out of bounds. In a C array of `N`, `a[^k]` is `a[N - k]` (Cython doesn't count from a C array's end, and would read before its start); a pointer has no end to count from. A negative literal index, `x[-1]`, is an error on a list, tuple, `str`, `bytes`, `bytearray`, C array or memoryview, where Python would count from the end but Nim would fail. It is still allowed on a pointer (C pointer arithmetic) and on a dict or other Python object, where it may be a key.
 - **`when`:** the branch Nim would compile is chosen when translating, and only it is translated, in statements, expressions, object fields and at module level (where a branch may declare procs and types). A condition may use `defined(X)` (set with `-d:X`, as with `nim`; platform symbols such as `posix` are the host's), the module's consts and `{.compileTime.}` procs declared before it, and `isMainModule`, which is false (an extension module is imported). Other conditions are evaluated by `nim`, like `{.compileTime.}` calls. `declared` and `compiles` are errors: the evaluation does not see the module's other declarations.
 - **Control flow:** `case` becomes an `if`/`elif` chain; when it names every member of an enum declared in Nim (or both values of a `bool`), the last branch is the `else:`. `try`/`except E as e`/`finally` and `raise newException(E, msg)` map directly.
 - **Builtins:** `echo`, `inc`/`dec`, `len`/`.len`, `add` (`append` on lists, `+=` on strings), `isNil`, `$` and `@[...]`.
@@ -219,6 +219,22 @@ C code:
 - `{.raises: [].}` on a C function or function-pointer type is `noexcept`.
 
 Where the check can't see that something won't fail, vouch for it with Nim's `{.cast(raises: []).}:` block, and say why in a comment.
+
+### Destructors and the GC
+
+When a class instance in a reference cycle is collected, the GC first clears its fields that hold Python objects, setting them to `None`, and only then runs `=destroy` (`__dealloc__`). Cython takes that `None` for the field's declared class, so reading a C field or calling a cdef method through it reads `None`'s memory. NimToCy therefore checks `=destroy`, and every proc or method it passes the object to:
+
+- A field holding a Python object may only be compared with `nil`, tested for truth or assigned, unless a test has shown it is not `nil`: inside `if self.f != nil:` (or `if self.f:`), or after `if self.f == nil: return`.
+- The object may not be passed to anything NimToCy can't follow (Python, C, another module's procs), which could keep a reference to it or use its fields.
+
+```nim
+proc `=destroy`(self: Holder) =
+  discard self.cache.len   # Error: `self.cache` is a Python object, which `=destroy` of Holder may find cleared to None: ...
+  if self.cache != nil:
+    self.cache.clear()     # fine
+```
+
+Two ways out: do the work in `=del` (`__del__`), which runs before the GC clears anything, or mark the class `{.noGcClear.}` (`@cython.no_gc_clear`), so that the GC leaves its fields alone. A cycle made only of `{.noGcClear.}` objects then can't be broken, and leaks. The check doesn't see objects reached through C, such as one stored in a C struct and passed back to a callback.
 
 ### Python-level constructs
 

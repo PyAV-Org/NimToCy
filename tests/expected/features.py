@@ -771,3 +771,37 @@ def rigged(x: cython.int) -> cython.int:
     r.boost = 2
     result += r.boost
     return result
+
+
+@cython.no_gc_clear
+@cython.cclass
+class Keeper:
+    items: list
+    loop: list
+
+    def __dealloc__(self):
+        self.items.clear()
+
+
+def keeperCycle():
+    result: list = []
+    k = Keeper()
+    k.items = result
+    k.loop = []
+    k.loop.append(k)
+    result.append(1)
+    return result
+
+
+def lastOf(xs: list):
+    return xs[-1]
+
+
+def lastTwo(xs: list):
+    return xs[-2:]
+
+
+def fromEnd(k: cython.int) -> cython.int:
+    a = cython.declare(cython.int[4])
+    a = [10, 20, 30, 40]
+    return a[3] + a[4 - k]

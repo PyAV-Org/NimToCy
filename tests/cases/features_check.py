@@ -78,3 +78,9 @@ assert f.spanned(1, 2, 3) == 9.0
 assert f.hasTick(True) and not f.hasTick(False)
 assert f.tierName() == "high"
 assert f.rigged(1) == 4
+import gc
+kept = f.keeperCycle()
+gc.collect()
+assert kept == [], kept   # `=destroy` could still reach `items`
+assert f.lastOf([1, 2, 3]) == 3 and f.lastTwo([1, 2, 3]) == [2, 3]
+assert f.fromEnd(2) == 40 + 30

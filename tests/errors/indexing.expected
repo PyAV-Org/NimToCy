@@ -1,0 +1,5 @@
+indexing.nim(2, 14) Error: a negative index is out of bounds, as in Nim; count from the end with `^`: `a[^1]` is the last item
+indexing.nim(3, 13) Error: a negative index is out of bounds, as in Nim; count from the end with `^`: `a[^1]` is the last item
+indexing.nim(4, 13) Error: a negative index is out of bounds, as in Nim; count from the end with `^`: `a[^1]` is the last item
+indexing.nim(5, 14) Error: `^0` is out of bounds, as in Nim: `^1` is the last item
+indexing.nim(6, 13) Error: `^` counts from the end, and a pointer has none

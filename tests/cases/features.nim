@@ -613,3 +613,29 @@ proc rigged(x: cint): cint {.def.} =
   var r = Rig()
   r.boost = 2
   result += (when Tier >= 2: r.boost else: r.base)
+
+# {.noGcClear.}: the GC leaves the fields of a Keeper in a cycle, so
+# `=destroy` may still use them.
+type Keeper {.noGcClear.} = ref object of RootObj
+  items: PyList
+  loop: PyList
+
+proc `=destroy`(self: Keeper) =
+  discard self.items.clear()
+
+proc keeperCycle(): PyList {.def.} =
+  result = @[]
+  var k = Keeper()
+  k.items = result
+  k.loop = @[]
+  k.loop.add k   # a cycle the GC breaks by clearing the list, not k
+  result.add 1
+
+# `^k` counts from the end, as in Nim: `-k` in a Python sequence, `N - k` in a
+# C array (Cython would read before a C array's start).
+proc lastOf(xs: PyList): PyObject {.def.} = xs[^1]
+proc lastTwo(xs: PyList): PyList {.def.} = xs[^2..^1]
+
+proc fromEnd(k: cint): cint {.def.} =
+  var a: array[4, cint] = [10, 20, 30, 40]
+  a[^1] + a[^k]

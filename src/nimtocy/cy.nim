@@ -59,6 +59,7 @@ template property*() {.pragma.}      ## `@property` (the setter is `name=`)
 template staticmethod*() {.pragma.}  ## `@staticmethod` (`_: typedesc[C]`)
 template classmethod*() {.pragma.}   ## `@classmethod` (`cls: typedesc[C]`)
 template pyclass*() {.pragma.}       ## a plain Python class
+template noGcClear*() {.pragma.}     ## `@cython.no_gc_clear`: see the README
 template bases*(b: untyped) {.pragma.}         ## Python class bases
 template annotation*(doc: string) {.pragma.}   ## class attribute annotation
 template decorator*(d: untyped) {.pragma.}     ## any other `@decorator`
