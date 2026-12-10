@@ -686,3 +686,7 @@ when not defined(nimcheck):
   proc rackProducts(rack: Rack): PyList {.def.} = [for i, s in rack: i * s.n]
   proc slotNs(slots: PyListOf[Slot]): PyList {.def.} = [for s in slots: s.n]
   proc dictKeys(d: PyDict): PyList {.def.} = [for k in d.keys: k]
+
+proc kwargLengths(kwargs: PyKwargs): int {.def.} =
+  for k, v in kwargs:
+    result += len(k) * 10 + len($v)

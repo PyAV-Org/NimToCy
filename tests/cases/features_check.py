@@ -90,3 +90,4 @@ assert f.arraySum(1) == (0 + 2 + 6) + (1 + 2 + 3)
 assert f.invertedPairs({"a": 1}) == {1: "a"} and f.afterFirst((7, 8, 9)) == [8, 9]
 assert f.rackProducts(f.rackOf(slots)) == [0, 6, 14] and f.slotNs(slots) == [5, 6, 7]
 assert f.dictKeys({"a": 1}) == ["a"]
+assert f.kwargLengths(ab=1, c=234) == 21 + 13

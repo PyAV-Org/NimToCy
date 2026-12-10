@@ -1403,7 +1403,9 @@ proc collectProc(t: var Translator; n: PNode; pushed: Table[string, PNode];
       kind = pkVarargs
       if tn.kind == nkBracketExpr and typeHead(tn[1]) != "Pyobject":
         pt = t.resolveType(tn[1])
-    of "Pykwargs": kind = pkKwargs
+    of "Pykwargs":
+      kind = pkKwargs
+      pt = dictType   # what `**kwargs` holds
     of "Kwonly": kind = pkKwOnly
     of "Posonly": kind = pkPosOnly
     of "typedesc":

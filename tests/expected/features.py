@@ -907,3 +907,10 @@ def slotNs(slots: list[Slot]):
 
 def dictKeys(d: dict):
     return [k for k in d.keys()]
+
+
+def kwargLengths(**kwargs) -> cython.Py_ssize_t:
+    result: cython.Py_ssize_t = 0
+    for k, v in kwargs.items():
+        result += len(k) * 10 + len(str(v))
+    return result
