@@ -753,6 +753,11 @@ proc resolveType(t: var Translator; n: PNode): CyType =
   of nkTupleConstr, nkPar, nkTupleTy:
     let ty = newPy(t.pyGeneric(n))
     ty.cName = t.pyGeneric(n, c = true)
+    for it in n:
+      if it.kind == nkIdentDefs:   # a named field, `tuple[a, b: T]`
+        for _ in 0 ..< it.len - 2: ty.elems.add t.resolveType(it[^2])
+      else:
+        ty.elems.add t.resolveType(it)
     ty
   of nkVarTy:
     t.fail(n, "`var T` has no Cython equivalent; use `ptr T` instead")
@@ -3765,6 +3770,46 @@ proc loopVar(t: var Translator; n: PNode; typ: CyType): string =
   s.immutable = "a loop variable"
   s.outName
 
+proc isPyKind(ty: CyType; name: string): bool =
+  ## `ty` is the Python type `name`, typed (`list[T]`) or not.
+  ty != nil and ty.kind == tkPy and
+    (ty.pyName == name or ty.pyName.startsWith(name & "["))
+
+proc isPySequence(ty: CyType): bool =
+  ## A Python sequence, which `pairs` enumerates.
+  for name in ["list", "tuple", "str", "bytes", "bytearray"]:
+    if isPyKind(ty, name): return true
+
+proc isFieldOf(t: var Translator; obj: PNode; name: string): bool =
+  ## `obj.name` is a field of `obj`'s class, not a call of a proc `name`.
+  let ty = t.typeOfExpr(obj)
+  let ti = if isClass(ty): t.typeInfoOf(ty) else: nil
+  let m = if ti != nil: t.memberOf(ti, name) else: nil
+  m != nil and m.kind == syField
+
+proc loopItemType(t: var Translator; ty: CyType; scalars = false): CyType =
+  ## How a loop variable holding a `ty` is declared: as a class, so that its
+  ## C fields are reachable (or, with `scalars`, a C integer), else untyped.
+  var ty = ty
+  if ty != nil and ty.kind == tkNamed:
+    # declared in a module loaded during an import cycle, where the class
+    # was not known yet
+    let ti = t.findType(ty.pyName)
+    if ti != nil and ti.kind == okClass: ty = ti.typ
+  if isClass(ty) or scalars and isIntLike(ty): ty else: nil
+
+proc arrayLoop(t: var Translator; n: PNode; ind: int; arrCode: string;
+               arr: CyType; counter: string; item: PNode) =
+  ## A loop over a C array's items, counted: Cython cannot iterate an array
+  ## whose length it does not know (a parameter's).
+  if stripConst(arr.base).kind == tkArray:
+    t.fail(n[^2], "a loop over an array of arrays is unsupported; index it")
+  let x = t.loopVar(item, arr.base)
+  t.emit(ind, "for " & counter & " in range(" & arr.size & "):")
+  t.emit(ind + 1, x & " = " & arrCode & "[" & counter & "]")
+  t.stmtBlock(n[^1], ind + 1)
+  t.popScope()
+
 proc forStmt(t: var Translator; n: PNode; ind: int) =
   let vars = n.sons[0..^3]
   let iter = n[^2]
@@ -3813,17 +3858,61 @@ proc forStmt(t: var Translator; n: PNode; ind: int) =
         if iter.kind == nkDotExpr: (identText(iter[1]), iter[0])
         elif iter.len == 2: (identText(iter[0]), iter[1])
         else: ("", nil)
-      if norm(fn) in ["items", "pairs", "keys", "values", "mitems", "mpairs"]:
+      if norm(fn) in ["items", "pairs", "keys", "values", "mitems", "mpairs"] and
+          not (iter.kind == nkDotExpr and t.isFieldOf(arg, fn)):
         mode = norm(fn)
         src = arg
     let seqCode = t.ex(src)
-    let isDict = t.typeOfExpr(src) == dictType
-    # `for x in xs` over a `PyListOf[C]` (or set, tuple) of a class: x is a
+    let srcType = t.typeOfExpr(src)
+    let isDict = isPyKind(srcType, "dict")
+    if mode in ["mitems", "mpairs"]:
+      t.fail(iter, mode & " (mutable iteration) is unsupported")
+    # `for i, x in xs` is Nim's `pairs`: an index and an item, or a key and
+    # a value, or what a class's own `pairs` iterator yields.
+    if vars.len == 2 and mode in ["", "pairs"] and
+        vars.allIt(it.kind != nkVarTuple):
+      let ti = if isClass(srcType): t.typeInfoOf(srcType) else: nil
+      let own = if ti != nil: t.memberOf(ti, "pairs") else: nil
+      let arr = stripConst(srcType)
+      if own != nil and own.isIter:
+        let yields = if own.typ != nil: own.typ.elems else: @[]
+        var names: seq[string]
+        for i, v in vars:
+          names.add t.loopVar(v, t.loopItemType(
+            if yields.len == 2: yields[i] else: nil, scalars = true))
+        header = "for " & names.join(", ") & " in " & seqCode & ".pairs():"
+      elif isDict:
+        let names = vars.mapIt(t.loopVar(it, nil))
+        header = "for " & names.join(", ") & " in " & seqCode & ".items():"
+      elif arr != nil and arr.kind == tkArray:
+        t.arrayLoop(n, ind, seqCode, arr, t.loopVar(vars[0], intType), vars[1])
+        return
+      elif mode == "pairs" or isPySequence(srcType):
+        let i = t.loopVar(vars[0], intType)
+        let x = t.loopVar(vars[1], t.loopItemType(
+          if srcType != nil and srcType.kind == tkPy: srcType.elem else: nil))
+        header = "for " & i & ", " & x & " in enumerate(" & seqCode & "):"
+      else:
+        # Nothing says what `x` is: its items are unpacked, as Python does.
+        let names = vars.mapIt(t.loopVar(it, nil))
+        header = "for " & names.join(", ") & " in " & seqCode & ":"
+      t.emit(ind, header)
+      t.stmtBlock(n[^1], ind + 1)
+      t.popScope()
+      return
+    let arr = stripConst(srcType)
+    if vars.len == 1 and vars[0].kind != nkVarTuple and mode in ["", "items"] and
+        arr != nil and arr.kind == tkArray:
+      let i = "_i" & $t.fn.tmpCounter
+      inc t.fn.tmpCounter
+      let counter = if t.fn.active: t.declareLocal(i, intType).outName else: i
+      t.arrayLoop(n, ind, seqCode, arr, counter, vars[0])
+      return
+    # `for x in src` over a `PyListOf[C]` (or set, tuple) of a class: x is a
     # C, as Nim types it, so its C fields are reachable.
     # What `for x in src` yields, as Nim types x: an item of a typed list,
     # set or tuple, what a class's `items` iterator or a called iterator
     # yields. Only a class is used, so that x's C fields are reachable.
-    let srcType = t.typeOfExpr(src)
     var itemType: CyType = nil
     if vars.len == 1 and mode in ["", "items"]:
       if srcType != nil and srcType.kind == tkPy:
@@ -3835,30 +3924,19 @@ proc forStmt(t: var Translator; n: PNode; ind: int) =
         let ti = t.typeInfoOf(srcType)
         let m = if ti != nil: t.memberOf(ti, "items") else: nil
         if m != nil and m.isIter: itemType = m.typ
-      if itemType != nil and itemType.kind == tkNamed:
-        # declared in a module loaded during an import cycle, where the
-        # class was not known yet
-        let ti = t.findType(itemType.pyName)
-        if ti != nil and ti.kind == okClass: itemType = ti.typ
-      if not isClass(itemType): itemType = nil
+      itemType = t.loopItemType(itemType)
     var names: seq[string]
     for v in vars:
       if v.kind == nkVarTuple:
         names.add t.tupleTarget(v, true)
       else:
         names.add t.loopVar(v, itemType)
-    let isList = t.typeOfExpr(src) == listType
     let source =
       case mode
       of "keys": seqCode & ".keys()"
       of "values": seqCode & ".values()"
-      of "mitems", "mpairs":
-        t.fail(iter, mode & " (mutable iteration) is unsupported")
-        seqCode
       else:
-        if names.len == 2 and mode == "pairs" or names.len == 2 and isList:
-          if isDict: seqCode & ".items()" else: "enumerate(" & seqCode & ")"
-        elif names.len == 2 and isDict: seqCode & ".items()"
+        if names.len == 2 and isDict: seqCode & ".items()"
         else: seqCode
     header = "for " & names.join(", ") & " in " & source & ":"
   t.emit(ind, header)

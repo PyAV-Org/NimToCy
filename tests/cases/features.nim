@@ -632,3 +632,49 @@ proc lastTwo(xs: PyList): PyList {.def.} = xs[^2..^1]
 proc fromEnd(k: cint): cint {.def.} =
   var a: array[4, cint] = [10, 20, 30, 40]
   a[^1] + a[^k]
+
+# Nim's `pairs`: an index and an item, a key and a value, or a class's own
+type Slot = ref object
+  n: cint
+
+type Rack = ref object
+  items: PyListOf[Slot]   # a field named like the iterator
+
+iterator pairs(self: Rack): (int, Slot) =
+  for i, s in self.items:
+    yield (i, s)
+
+proc slotOf(n: cint): Slot {.def.} =
+  result = Slot()
+  result.n = n
+
+proc rackOf(slots: PyListOf[Slot]): Rack {.def.} =
+  result = Rack()
+  result.items = slots
+
+proc slotSum(slots: PyListOf[Slot]): int {.def.} =
+  for i, s in slots:
+    result += i * s.n
+
+proc rackSum(rack: Rack): int {.def.} =
+  for i, s in rack:
+    result += i * s.n
+  for i, s in rack.pairs:
+    result += i * s.n
+
+proc charIndexes(s: PyStr; t: PyTuple): int {.def.} =
+  for i, ch in s:
+    result += i
+  for i, x in t:
+    result += i
+
+proc dictPairs(d: PyDictOf[PyStr, int]): int {.def.} =
+  for k, v in d:
+    result += len(k) * v
+
+proc arraySum(k: cint): int {.def.} =
+  var arr: array[3, cint] = [k, 2 * k, 3 * k]
+  for i, x in arr:
+    result += i * x
+  for x in arr:
+    result += x

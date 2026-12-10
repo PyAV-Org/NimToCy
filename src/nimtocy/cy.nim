@@ -134,6 +134,8 @@ iterator range*[T: SomeInteger](start, stop: T; step: T = 1): T = discard
 iterator items*[T](a: PyListOf[T] | PySetOf[T]): T = discard
 proc `[]`*[T](a: PyListOf[T]; i: int | BackwardsIndex): T = discard
 iterator pairs*(a: PyObject): (PyObject, PyObject) = discard
+iterator pairs*[T](a: PyListOf[T]): (int, T) = discard
+  ## `enumerate`: an index and an item
 proc add*(a: PyList; x: auto) = discard
 proc keys*(a: PyDict): PyList = discard
 proc values*(a: PyDict): PyList = discard

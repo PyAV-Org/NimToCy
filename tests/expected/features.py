@@ -722,9 +722,12 @@ def isSequence(o: object) -> c_bool:
 @cython.exceptval(check=False)
 def spans(a: cython.int, b: cython.int, c: cython.int) -> cython.double:
     xs = cython.declare(cython.int[3])
+    _i0: cython.Py_ssize_t
+    x: cython.int
     xs = [a, b, c]
     total: cython.int = 0
-    for x in xs:
+    for _i0 in range(3):
+        x = xs[_i0]
         total += x
     return cython.cast(cython.double, total) + cython.cast(cython.double, c)
 
@@ -799,3 +802,84 @@ def fromEnd(k: cython.int) -> cython.int:
     a = cython.declare(cython.int[4])
     a = [10, 20, 30, 40]
     return a[3] + a[4 - k]
+
+
+@cython.cclass
+class Slot:
+    n: cython.int
+
+
+@cython.cclass
+class Rack:
+    items: list[Slot]
+
+    def pairs(self):
+        i: cython.Py_ssize_t
+        s: Slot
+        for i, s in enumerate(self.items):
+            yield (i, s)
+
+
+def slotOf(n: cython.int):
+    result: Slot = Slot()
+    result.n = n
+    return result
+
+
+def rackOf(slots: list[Slot]):
+    result: Rack = Rack()
+    result.items = slots
+    return result
+
+
+def slotSum(slots: list[Slot]) -> cython.Py_ssize_t:
+    result: cython.Py_ssize_t = 0
+    i: cython.Py_ssize_t
+    s: Slot
+    for i, s in enumerate(slots):
+        result += i * s.n
+    return result
+
+
+def rackSum(rack: Rack) -> cython.Py_ssize_t:
+    result: cython.Py_ssize_t = 0
+    i: cython.Py_ssize_t
+    s: Slot
+    for i, s in rack.pairs():
+        result += i * s.n
+    for i, s in rack.pairs():
+        result += i * s.n
+    return result
+
+
+def charIndexes(s: str, t: tuple) -> cython.Py_ssize_t:
+    result: cython.Py_ssize_t = 0
+    i: cython.Py_ssize_t
+    for i, ch in enumerate(s):
+        result += i
+    for i, x in enumerate(t):
+        result += i
+    return result
+
+
+def dictPairs(d: dict[str, cython.Py_ssize_t]) -> cython.Py_ssize_t:
+    result: cython.Py_ssize_t = 0
+    for k, v in d.items():
+        result += len(k) * v
+    return result
+
+
+def arraySum(k: cython.int) -> cython.Py_ssize_t:
+    result: cython.Py_ssize_t = 0
+    arr = cython.declare(cython.int[3])
+    i: cython.Py_ssize_t
+    x: cython.int
+    _i0: cython.Py_ssize_t
+    arr = [k, 2 * k, 3 * k]
+    for i in range(3):
+        x = arr[i]
+        result += i * x
+    for _i0 in range(3):
+        x = arr[_i0]
+        result += x
+    return result

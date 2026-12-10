@@ -81,3 +81,9 @@ gc.collect()
 assert kept == [], kept   # `=destroy` could still reach `items`
 assert f.lastOf([1, 2, 3]) == 3 and f.lastTwo([1, 2, 3]) == [2, 3]
 assert f.fromEnd(2) == 40 + 30
+slots = [f.slotOf(n) for n in (5, 6, 7)]
+assert f.slotSum(slots) == 0 * 5 + 1 * 6 + 2 * 7
+assert f.rackSum(f.rackOf(slots)) == 2 * (6 + 14)
+assert f.charIndexes("abc", (9, 9)) == 3 + 1
+assert f.dictPairs({"ab": 2, "c": 3}) == 4 + 3
+assert f.arraySum(1) == (0 + 2 + 6) + (1 + 2 + 3)

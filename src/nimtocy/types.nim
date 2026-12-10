@@ -34,6 +34,7 @@ type
     raises*: seq[string]  ## tkFunc: its exceptions, by Python name
     elem*: CyType      ## tkPy: the item type of `PyListOf[T]`, `PySetOf[T]`
                        ## or `PyTupleOf[T]`
+    elems*: seq[CyType]  ## tkPy: the item types of a tuple type `(A, B)`
     flags*: seq[string]
       ## `set[E]` of an enum: E's members (normalized), member `i` being
       ## bit `1 shl i` of this unsigned integer
