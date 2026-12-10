@@ -64,7 +64,8 @@ cdef object bump(object x, object flag, object m)
 
 cdef extern from *:
     """
-    #if !CYTHON_UPDATE_DESCRIPTOR_DOC && defined(__GNUC__)
+    #if !CYTHON_UPDATE_DESCRIPTOR_DOC && defined(__GNUC__) && \
+        defined(__PYX_HAVE__features)
     #pragma GCC diagnostic ignored "-Wunused-const-variable"
     #endif
     """

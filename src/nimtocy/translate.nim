@@ -374,16 +374,26 @@ proc strLit(s: string): string =
   if '"' in s and '\'' notin s: "'" & strBody(s, '\'') & "'"
   else: "\"" & strBody(s) & "\""
 
-const slotDocsPragma = [
-  ## A module with a documented `slotOnlyDocs` method: when Cython does not
-  ## attach the docstrings (limited-API builds), they are unused C strings,
-  ## which GCC and Clang would warn about, one by one.
-  "cdef extern from *:",
-  "    \"\"\"",
-  "    #if !CYTHON_UPDATE_DESCRIPTOR_DOC && defined(__GNUC__)",
-  "    #pragma GCC diagnostic ignored \"-Wunused-const-variable\"",
-  "    #endif",
-  "    \"\"\""]
+proc slotDocsPragma(file: string): seq[string] =
+  ## For a module with a documented `slotOnlyDocs` method: when Cython does
+  ## not attach the docstrings (limited-API builds), they are unused C
+  ## strings, which GCC and Clang would warn about, one by one. Verbatim C
+  ## in a .pxd also lands in every module that cimports it, so the module's
+  ## own include guard limits it to this one.
+  var name = file.splitFile.name
+  var dir = file.parentDir
+  # the package, as Cython finds it: directories with an `__init__`
+  while dir.len > 0 and ["py", "pxd", "pyx"].anyIt(
+      fileExists(dir / ("__init__." & it))):
+    name = dir.lastPathPart & "." & name
+    dir = dir.parentDir
+  @["cdef extern from *:",
+    "    \"\"\"",
+    "    #if !CYTHON_UPDATE_DESCRIPTOR_DOC && defined(__GNUC__) && \\",
+    "        defined(__PYX_HAVE__" & name.replace(".", "__") & ")",
+    "    #pragma GCC diagnostic ignored \"-Wunused-const-variable\"",
+    "    #endif",
+    "    \"\"\""]
 
 const slotOnlyDocs = [
   ## Special methods of a cdef class that only fill a type slot: Cython
@@ -5355,7 +5365,7 @@ proc translate*(module: PNode; filename = "input.nim"; dir = "";
     for (name, typ) in t.pxdGlobals: pxd.add "cdef " & cDecl(typ, name)
   if t.slotDocs:
     if pxd.len > 0: pxd.add ""
-    pxd.add slotDocsPragma
+    pxd.add slotDocsPragma(absolutePath(t.dir / t.filename))
   # The .pxd cimports what its declarations use and what is `export`ed
   # (cimport cycles between .pxd files are fragile); the .py sees those and
   # cimports the rest. Their order is the order of the Nim imports: it
