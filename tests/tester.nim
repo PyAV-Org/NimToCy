@@ -55,6 +55,15 @@ for file in sources("tests/cases") & sources("examples"):
   golden(root / "tests/expected" / name & ".pxd", res.pxd)
   generated.add (file, res)
 
+# The files of one run share the modules they import: a file's output must
+# not depend on the files translated before it.
+for i in countdown(generated.high, 0):
+  let (file, first) = generated[i]
+  let res = translate(parseNim(readFile(file), file).tree, file.extractFilename,
+    dir = file.parentDir, defines = @["nimtocyTest"])
+  check res.py == first.py and res.pxd == first.pxd,
+    "same in any order " & file.relativePath(root)
+
 echo "error reporting"
 for file in sources("tests/errors"):
   var msg = ""

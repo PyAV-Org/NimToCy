@@ -14,9 +14,12 @@ nimble build
 ./nimtocy examples/codec_context.nim          # writes codec_context.py/.pxd
 ./nimtocy --stdout examples/codec_context.nim # print instead
 ./nimtocy -o:build --cython src/*.nim         # also run `cython` on the output
+./nimtocy -o:generated -p:. av include        # whole trees: generated/av/..., generated/include/...
 ./nimtocy --check -p:examples examples/filters.nim  # type-check with `nim check`
 nimble test
 ```
+
+Translate a project in one run, by naming its files or directories together: the modules they import are then read once, and one run reports every file's errors. An output file whose content would not change is not rewritten, so Cython and the C compiler rebuild only what did change. The results of compile-time evaluation (`when`, `{.compileTime.}`) are kept in the temp dir between runs; `NIMTOCY_NO_CACHE=1` turns that off.
 
 ## Example
 

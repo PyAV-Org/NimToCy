@@ -7,7 +7,8 @@
 ## proc results) drives the choices Nim makes with its type checker:
 ## `nil` vs `cython.NULL`, bitwise vs logical `and`, typed loop counters, ...
 
-import std/[strutils, tables, sets, sequtils, algorithm, os, osproc]
+import std/[strutils, tables, sets, sequtils, algorithm, os, osproc, hashes,
+  times]
 import compiler/[ast, idents, renderer]
 import ./parse, ./types
 
@@ -175,9 +176,15 @@ type
     ctProcs: OrderedTable[string, PNode]
       ## `{.compileTime.}` procs and templates of static parameters, which
       ## an importer's Nim evaluates
+    deps: seq[string]      ## the files of the modules it imports
+    loading: bool          ## still being collected (seen so in an import cycle)
+    entryBound: bool
+      ## Built from a half-collected module of an import cycle, so what it
+      ## holds depends on the file the translation started from.
 
   Translator* = object
     filename: string
+    loaded: seq[string]        ## the files of the modules it imports
     sourceLines: seq[string]   ## the file's lines, read when first needed
     dir: string                        ## directory of the input file
     searchPaths: seq[string]
@@ -502,7 +509,23 @@ proc typeInfoOf(t: Translator; typ: CyType): TypeInfo =
     return t.foreignTypes.getOrDefault(norm(dottedTail(s.pyName)))
 
 var ifaceCache: Table[string, Iface]
-  ## every module loaded for its declarations, by file
+  ## Every module loaded for its declarations, by file. It outlives a
+  ## translation, so that the files of one run share what they import.
+
+var entryBoundUses = 0
+  ## counts the uses of an interface that is `loading` or `entryBound`
+
+proc reachable(t: Translator): seq[(string, Iface)] =
+  ## The modules this one imports, directly or through others.
+  var todo = t.loaded
+  var seen: HashSet[string]
+  while todo.len > 0:
+    let file = todo.pop
+    if file in seen or file notin ifaceCache: continue
+    seen.incl file
+    result.add (file, ifaceCache[file])
+    todo.add ifaceCache[file].deps
+  result.sort(proc (a, b: (string, Iface)): int = cmp(a[0], b[0]))
 
 proc receiveDepth(t: Translator; s: Sym; recvType: CyType): int =
   ## How far up from `recvType`'s class the class of proc `s`'s first
@@ -609,7 +632,7 @@ proc ufcsTarget(t: var Translator; n: PNode; recvType: CyType;
       return
     # `x.f()` would be a Python attribute lookup, failing at run time, when
     # the `f` meant is a proc of a module that was not imported.
-    for file, iface in ifaceCache:
+    for (file, iface) in t.reachable:
       let p = iface.globals.getOrDefault(norm(fname))
       if p != nil and p.kind == syProc and t.receiveDepth(p, recvType) >= 0:
         t.fail(n, "proc " & fname & " of module " & file.splitFile.name &
@@ -920,15 +943,25 @@ proc findModule(t: Translator; path: seq[string]): string =
     let f = dir / rel
     if fileExists(f): return absolutePath(f)
 
-proc loadIface(t: Translator; file: string): Iface =
-  if file in ifaceCache: return ifaceCache[file]
-  result = Iface()
+proc loadIface(t: var Translator; file: string): Iface =
+  if file notin t.loaded: t.loaded.add file
+  if file in ifaceCache:
+    result = ifaceCache[file]
+    if result.loading or result.entryBound: inc entryBoundUses
+    return
+  result = Iface(loading: true)
   ifaceCache[file] = result   # before collecting: import cycles see it empty
+  let usesBefore = entryBoundUses
   let parsed = parseNim(readFile(file), file)
   var sub = Translator(filename: file, dir: parentDir(file),
     searchPaths: t.searchPaths, defines: t.defines)
   sub.pushScope()
   sub.collect(parsed.tree)
+  result.deps = sub.loaded
+  result.loading = false
+  if entryBoundUses != usesBefore:
+    result.entryBound = true
+    inc entryBoundUses   # and so is the module importing this one
   for k, ti in sub.types:
     if not ti.foreign and ti.kind == okClass and not ti.pyclass:
       # As in Nim, a field without `*` is the declaring module's own. (It
@@ -1695,15 +1728,48 @@ proc cythonCall(n: PNode; name: string): bool =
     n[0][0].kind == nkIdent and identText(n[0][0]) == "cython" and
     identText(n[0][1]) == name
 
+var ctResults: Table[string, string]
+  ## what each script run by `runNim` printed, for the files of one run
+
+proc selfContained(script: string): bool =
+  ## Whether what `script` prints can depend on nothing but its text, the
+  ## defines and the Nim running it: it reads no file, environment or clock.
+  ## (Erring on the side of "no" only costs a run of Nim.)
+  # (`{.compileTime.}` itself is in the message a script ends with.)
+  let text = script.toLowerAscii.replace("_", "").replace("{.compiletime.}", "")
+  for word in ["read", "slurp", "exec", "gorge", "env", "exists", "listfiles",
+      "listdirs", "walk", "compiledate", "compiletime", "sourcepath",
+      "currentdir", "param"]:
+    if word in text: return false
+  true
+
 proc runNim(t: var Translator; n: PNode; script, what: string): string =
   ## Runs `script` with `nim e` (NimScript) and returns what it printed, or
-  ## "" after reporting a failure to evaluate `what`.
+  ## "" after reporting a failure to evaluate `what`. A result is kept for
+  ## the rest of the run, and that of a `selfContained` script for later
+  ## runs too, in the temp dir (`NIMTOCY_NO_CACHE=1` turns that off).
   var nim = getEnv("NIMTOCY_NIM")
   if nim.len == 0: nim = findExe("nim")
   if nim.len == 0:
     t.fail(n, what & " needs `nim` on PATH (or set NIMTOCY_NIM)")
     return
   let dir = getTempDir() / "nimtocy-ct"
+  var key = nim & "\n"
+  try:
+    let info = getFileInfo(nim)
+    key.add $info.size & " " & $info.lastWriteTime.toUnix & "\n"
+  except OSError: discard
+  key.add t.defines.join(" ") & "\n" & script
+  if key in ctResults: return ctResults[key]
+  let onDisk = selfContained(script) and getEnv("NIMTOCY_NO_CACHE").len == 0
+  let saved = dir / ("r" & toHex(cast[uint64](hash(key))) & ".txt")
+  if onDisk and fileExists(saved):
+    # The file holds the key too: a hash can collide.
+    let text = try: readFile(saved) except IOError: ""
+    if text.startsWith(key & "\0") and text.len > key.len + 1:
+      result = text[key.len + 1 .. ^1]
+      ctResults[key] = result
+      return
   createDir(dir)
   let file = dir / ("ct" & $getCurrentProcessId() & ".nims")
   writeFile(file, script)
@@ -1720,7 +1786,14 @@ proc runNim(t: var Translator; n: PNode; script, what: string): string =
       if at >= 0: msgs.add line[at + 9 .. ^1]
     t.fail(n, "compile-time evaluation of " & what & " failed: " &
       (if msgs.len > 0: msgs.join("; ") else: output.strip))
-    result = ""
+    return ""
+  ctResults[key] = result
+  if onDisk:
+    # (Renamed into place: another nimtocy may be writing the same result.)
+    try:
+      writeFile(saved & "." & $getCurrentProcessId(), key & "\0" & result)
+      moveFile(saved & "." & $getCurrentProcessId(), saved)
+    except IOError, OSError: discard
 
 proc isStaticTemplate(n: PNode): bool =
   ## A template whose parameters are all `static[T]`: each call is a
@@ -5287,6 +5360,12 @@ proc translate*(module: PNode; filename = "input.nim"; dir = "";
   ## unsupported construct found, with source positions. `dir` and
   ## `searchPaths` locate cimported `.nim` modules, whose declarations are
   ## used for typing.
+  # Modules of an import cycle are collected again for each file translated:
+  # how they see each other depends on where the translation enters the
+  # cycle, and the output must not depend on the files translated before.
+  for file in toSeq(ifaceCache.keys):
+    if ifaceCache[file].loading or ifaceCache[file].entryBound:
+      ifaceCache.del file
   var t = Translator(filename: filename, dir: dir, searchPaths: searchPaths,
     defines: defines)
   t.pushScope()
