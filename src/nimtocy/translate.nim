@@ -373,6 +373,19 @@ proc strLit(s: string): string =
   if '"' in s and '\'' notin s: "'" & strBody(s, '\'') & "'"
   else: "\"" & strBody(s) & "\""
 
+const slotOnlyDocs = [
+  ## Special methods of a cdef class that only fill a type slot: Cython
+  ## attaches their docstrings to the slot's wrapper at import, which a
+  ## limited-API build does not do, leaving an unused C string (a warning).
+  "__abs__", "__call__", "__contains__", "__delattr__", "__delete__",
+  "__delitem__", "__eq__", "__float__", "__ge__", "__get__",
+  "__getattribute__", "__getitem__", "__gt__", "__hash__", "__iadd__",
+  "__iand__", "__ifloordiv__", "__ilshift__", "__imatmul__", "__imod__",
+  "__imul__", "__index__", "__init__", "__int__", "__invert__", "__ior__",
+  "__ipow__", "__irshift__", "__isub__", "__iter__", "__itruediv__",
+  "__ixor__", "__le__", "__len__", "__lt__", "__ne__", "__neg__", "__pos__",
+  "__pow__", "__repr__", "__set__", "__setattr__", "__setitem__", "__str__"]
+
 proc docstring(text: string; indent: string): seq[string] =
   let body = text.strip.replace("\\", "\\\\").replace("\"\"\"", "\\\"\\\"\\\"")
   let parts = body.splitLines
@@ -4866,7 +4879,14 @@ proc emitProc(t: var Translator; info: ProcInfo; ind: int) =
     t.emit(ind, "def " & info.sym.outName & "(")
     for p in params: t.emit(ind + 1, p & ",")
     t.emit(ind, ")" & retAnn & ":")
-  if doc.len > 0:
+  let owner = if info.isMethod: t.types.getOrDefault(info.owner) else: nil
+  if doc.len > 0 and info.name in slotOnlyDocs and owner != nil and
+      not owner.pyclass:
+    # Only a type slot calls it, whose docstring Cython attaches at import,
+    # except in limited-API builds, where C compilers warn that it's unused.
+    for line in doc.strip.splitLines:
+      t.emit(ind + 1, ("# " & line).strip)
+  elif doc.len > 0:
     # A documented property says what it returns: `:type:`, from its return
     # type, unless the comment already has one.
     var text = doc

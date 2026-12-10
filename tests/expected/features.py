@@ -413,6 +413,7 @@ class Local:
     flag: c_bool
 
     def __eq__(self, other) -> c_bool:
+        # Equal to its owner. (Only a type slot calls this: a comment.)
         if other.__eq__(self.owner):
             return True
         return self.flag
