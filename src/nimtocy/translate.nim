@@ -3129,14 +3129,14 @@ proc checkGc(t: var Translator) =
           reported.add u.node
           t.fail(u.node, "`" & renderTree(u.node) & "` is a Python object, " &
             "which " & at & " may find cleared to None: when the object is " &
-            "in a reference cycle, the GC clears such fields first. Use it " &
-            "in `=del`, which runs before that, or mark " & u.field.owner &
-            " {.noGcClear.}")
+            "in a reference cycle, the GC clears such fields first. Test it " &
+            "for nil first, or mark " & u.field.owner & " {.noGcClear.} " &
+            "(`=del` runs before the GC clears anything, but Cython drops it " &
+            "from limited-API builds for Python before 3.15)")
         elif u.escapes:
           reported.add u.node
           t.fail(u.node, at & " hands the object it frees to code NimToCy " &
-            "can't follow, which could keep it or use its fields; do this " &
-            "in `=del`")
+            "can't follow, which could keep it or use its fields")
         elif u.callee != nil and u.callee.info != nil:
           for target in t.targets(u.callee.info):
             stack.add (target, u.arg,
