@@ -284,6 +284,8 @@ The checker catches mistakes the translator alone can't, such as wrong argument 
 - **Cython's modules:** `libc/...` and `cpython/...` have no `.nim` file. The checker gets declarations for the common ones from [`src/nimtocy/stubs/`](src/nimtocy/stubs).
 - **Declaration order:** the translator takes declarations in any order, so the checker runs with Nim's experimental `codeReordering`.
 - **Included files:** a file that another one `include`s is checked as part of that one, not on its own.
+- **Python's vocabulary:** the checker knows Python's exception classes and `raise ValueError("...")`, f-strings (`&"{x!r}"`), `with`, `global`, `del`, `yieldFrom`, tuples as Python tuples, and builtins such as `isinstance`, `getattr`, `hasattr`, `str`, `dict`, `list`, `bytes`, `sorted` and `zip`. A `{.pyclass.}`, like any Python object, has any attribute.
+- **Not modelled yet:** modules that import each other (Nim sees only part of one of them), a class imported from `py/` used as a type, a class used as a value (`(name, SomeClass)`), and list comprehensions.
 
 - **Python modules:** `import py/math` has no Nim declarations. For the checker it becomes `let math = pyImport("math")`, a dynamic `PyObject`, in a temporary copy with the same line numbers. Error paths still point at your file.
 - **Search paths:** `-p:DIR` adds a search path, for example to find `libav.nim`.
@@ -368,6 +370,7 @@ src/nimtocy/types.nim      Cython type model; .pxd / .py renderings
 src/nimtocy/translate.nim  collection pass + code generation
 src/nimtocy/check.nim      `--check`: runs `nim check` with cy.nim
 src/nimtocy/cy.nim         declarations for the Nim checker (embedded)
+src/nimtocy/cytypes.nim    Python's object and exception types, for cy.nim
 src/nimtocy/stubs/         Cython's libc/ and cpython/ modules, for the checker (embedded)
 tools/cy2nim.py            one-time converter: pure-Python-mode Cython (.py + .pxd) -> .nim
 tools/cycompare.py         compares a port's generated .py with the Cython it replaced

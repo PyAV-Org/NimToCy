@@ -12,17 +12,11 @@
 
 import std/bitops
 export bitops   # bitand/bitor/bitxor/bitnot: Python's `& | ^ ~`
+import std/macros
+import ./cytypes
+export cytypes   # PyObject, PyDict, ... and Python's exception classes
 
 type
-  PyObject* = ref object of RootObj  ## any Python object (`object`)
-  PyDict* = ref object of PyObject
-  PyList* = ref object of PyObject
-  PyTuple* = ref object of PyObject
-  PySet* = ref object of PyObject
-  PyBytes* = ref object of PyObject
-  PyInt* = ref object of PyObject
-  PyFloat* = ref object of PyObject
-  PyBool* = ref object of PyObject
   PyStr* = string                     ## `str`; Nim's string ops map 1:1
 
   Const*[T] = T
@@ -114,6 +108,52 @@ converter toPy*(x: seq[PyObject]): PyList = discard
 proc toPy*[T](x: T): PyObject = discard
   ## Explicit boxing, e.g. to mix types in `@[...]`; translates to `x`.
 
+# --- Python exceptions ----------------------------------------------------
+
+# `raise ValueError("no such thing")` calls the class, as in Python, which
+# a Nim type can't be. The checker reads `raise x` as `raise pyRaised x`:
+# an instance of the class `x` names or calls, or the exception `x` itself.
+# (`raise newException(ValueError, "...")` is Nim's own way.)
+proc pyNew*[E: object](cls: typedesc[E];
+                       args: varargs[PyObject, toPy]): ref E = discard
+proc pyNew*[E: ref](cls: typedesc[E];
+                    args: varargs[PyObject, toPy]): E = discard
+proc pyThrown*[E: Exception](e: ref E): ref E = discard
+proc pyThrown*(e: PyObject): ref Exception = discard
+
+macro pyRaised*(e: untyped): untyped =
+  let made = newCall(bindSym"pyNew")
+  if e.kind in {nnkCall, nnkCommand}:
+    for part in e: made.add part
+  else:
+    made.add e
+  let cls = made[1]
+  let thrown = newCall(bindSym"pyThrown", e)
+  result = quote do:
+    when compiles(default(`cls`)): `made` else: `thrown`
+
+# A Python exception has any attribute (`e.args`, `e.errno`, ...), as a
+# Python object has.
+template `.`*(e: ref Exception; field: untyped): PyObject = PyObject()
+template `.=`*(e: ref Exception; field: untyped; value: typed) = discard
+template `.()`*(e: ref Exception; field: untyped;
+                args: varargs[untyped]): PyObject = PyObject()
+
+# --- Python literals and constructors ---------------------------------------
+
+converter toPyTuple*[T: tuple](x: T): PyTuple = discard   ## `(a, b)`
+converter toPyList*(x: array[0, PyObject]): PyList = discard   ## `[]`
+
+# Python's own names for the classes make an instance. (`PyDict(x)` is a
+# Nim conversion, of a Python object only: a proc named as the type would
+# make `PyDict()` and `PyListOf[PyInt]` ambiguous.)
+proc dict*(args: varargs[PyObject, toPy]): PyDict = discard
+proc list*(args: varargs[PyObject, toPy]): PyList = discard
+proc frozenset*(args: varargs[PyObject, toPy]): PyObject = discard
+proc bytes*(args: varargs[PyObject, toPy]): PyBytes = discard
+proc bytearray*(args: varargs[PyObject, toPy]): PyObject = discard
+proc memoryview*(args: varargs[PyObject, toPy]): PyObject = discard
+
 converter toFloat*(x: PyObject): float = discard
 converter toInt*(x: PyObject): int = discard
 converter toCint*(x: PyObject): cint = discard
@@ -165,6 +205,123 @@ proc className*[T: ref](x: T): string = discard
 
 proc classModule*[T: ref](x: T): string = discard
   ## `x.classModule` is `x.__class__.__module__`: the module of x's class.
+
+# --- f-strings ---------------------------------------------------------------
+
+proc pyFormat(parts: varargs[PyObject, toPy]): string = discard
+
+proc setInfo(n, at: NimNode) =
+  n.copyLineInfo(at)
+  for child in n: setInfo(child, at)
+
+proc fstring(lit: NimNode): NimNode =
+  ## The expressions of a Python f-string, for the checker: `{x}`,
+  ## `{x!r}`, `{x:>8}` and `{x:{width}}` (`{{` is a brace).
+  let s = lit.strVal
+  result = newCall(bindSym"pyFormat")
+  var i = 0
+  while i < s.len:
+    if s[i] != '{':
+      inc i
+    elif i + 1 < s.len and s[i + 1] == '{':
+      i += 2
+    else:
+      var depth = 0
+      var stop, close = -1   # where the expression ends; the closing brace
+      var quote = '\0'
+      var k = i + 1
+      while k < s.len:
+        let c = s[k]
+        if quote != '\0':
+          if c == quote: quote = '\0'
+        elif c in {'\'', '"'}: quote = c
+        elif c in {'(', '[', '{'}: inc depth
+        elif c in {')', ']'}: dec depth
+        elif c == '}':
+          if depth == 0:
+            close = k
+            break
+          dec depth
+        elif depth == 0 and stop < 0 and (c == ':' or (c == '!' and
+            k + 2 < s.len and s[k + 1] in {'r', 's', 'a'} and
+            s[k + 2] in {'}', ':'})):
+          stop = k
+        inc k
+      if close < 0:
+        error("unmatched '{' in the format string", lit)
+      let text = s[i + 1 ..< (if stop >= 0: stop else: close)]
+      var e: NimNode
+      try:
+        e = parseExpr(text)
+      except ValueError:
+        error("not an expression in the format string: " & text, lit)
+      setInfo(e, lit)
+      result.add e
+      i = close + 1
+
+macro `&`*(format: string{lit}): string = fstring(format)
+  ## `&"{name}: {value!r}"` is Python's `f"..."`.
+macro fmt*(format: string{lit}): string = fstring(format)
+macro f*(format: string{lit}): string = fstring(format)
+
+# --- Python builtins --------------------------------------------------------
+
+proc pyAnswer(): bool = discard   # (not a constant: both branches are checked)
+
+template isinstance*(x: typed; cls: untyped): bool = pyAnswer()
+  ## `cls` is a class or a tuple of classes
+template issubclass*(cls, base: untyped): bool = pyAnswer()
+proc getattr*(o: auto; name: string): PyObject = discard
+proc getattr*(o: auto; name: string; default: auto): PyObject = discard
+proc setattr*(o: auto; name: string; value: auto) = discard
+proc hasattr*(o: auto; name: string): bool = discard
+proc delattr*(o: auto; name: string) = discard
+proc callable*(o: auto): bool = discard
+proc str*(x: auto): string = discard
+proc hash*(x: auto): int = discard
+proc slice*(args: varargs[PyObject, toPy]): PyObject = discard
+proc all*(x: PyObject): bool = discard
+proc any*(x: PyObject): bool = discard
+proc id*(x: auto): int = discard
+proc iter*(x: auto): PyObject = discard
+proc next*(it: PyObject): PyObject = discard
+proc next*(it: PyObject; default: auto): PyObject = discard
+proc sorted*(x: auto): PyList = discard
+proc reversed*(x: auto): PyObject = discard
+proc enumerate*(x: auto): PyObject = discard
+proc zip*(a: auto; rest: varargs[PyObject, toPy]): PyObject = discard
+proc sum*(x: PyObject): PyObject = discard
+proc print*(args: varargs[PyObject, toPy]) = discard
+proc `**`*[T: SomeNumber](a: T; b: SomeNumber): T = discard
+proc `**`*(a: PyObject; b: auto): PyObject = discard
+
+type CythonModule* = object
+const cython* = CythonModule()
+  ## `cython.critical_section(x)` and the rest of Cython's own module
+template `.()`*(m: CythonModule; f: untyped; args: varargs[untyped]): PyObject =
+  PyObject()
+template `.`*(m: CythonModule; f: untyped): PyObject = PyObject()
+
+# --- Python statements ------------------------------------------------------
+
+proc pyEnter(ctx: auto): PyObject {.discardable.} = discard
+
+macro with*(args: varargs[untyped]): untyped =
+  ## `with ctx:` and `with ctx as name:`
+  result = newStmtList()
+  for i in 0 ..< args.len - 1:
+    let ctx = args[i]
+    if ctx.kind == nnkInfix and ctx[0].eqIdent("as"):
+      result.add newVarStmt(ctx[2], newCall(bindSym"pyEnter", ctx[1]))
+    else:
+      result.add newCall(bindSym"pyEnter", ctx)
+  result.add args[^1]
+
+template global*(names: varargs[untyped]) = discard
+  ## `global name`: the proc assigns to the module's variable
+template del*(targets: varargs[untyped]) = discard
+template yieldFrom*(source: untyped) = discard source
+  ## `yield from source`
 
 proc b*(s: string): PyBytes = discard
   ## `b"..."` is a bytes literal.

@@ -1,5 +1,6 @@
 ## For `nimtocy --check` only: what Cython's `cpython.ref` declares, as the Nim
-## checker needs it. Nothing here is translated.
+## checker needs it. Nothing here is translated. (`ref` is no name for a Nim
+## module: the checker reads ``cpython/`ref` `` as `cpython/pyref`.)
 
 proc Py_INCREF*(o: PyObject) = discard
 proc Py_DECREF*(o: PyObject) = discard

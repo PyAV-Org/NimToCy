@@ -8,9 +8,10 @@
 import std/[os, osproc, strutils, sequtils, hashes, sets, times]
 
 const cySource = staticRead("cy.nim")
+const cytypesSource = staticRead("cytypes.nim")
 
 const stubNames = ["cpython", "cpython/buffer", "cpython/bytes", "cpython/exc",
-  "cpython/pycapsule", "cpython/ref", "cpython/unicode", "libc/errno",
+  "cpython/pycapsule", "cpython/pyref", "cpython/unicode", "libc/errno",
   "libc/math", "libc/stddef", "libc/stdint", "libc/stdio", "libc/stdlib",
   "libc/string"]
   ## Cython's own modules have no `.nim` file: the checker gets these.
@@ -28,10 +29,10 @@ proc fnv1a(s: string): uint32 =
 
 proc supportDir(): string =
   ## Writes the embedded `cy.nim` and stub modules to a private temp dir.
-  var content = cySource
+  var content = cySource & cytypesSource
   for (_, source) in stubs: content.add source
   result = getTempDir() / ("nimtocy-check-" & toHex(fnv1a(content)))
-  for (name, source) in @[("nimtocy/cy", cySource)] & @stubs:
+  for (name, source) in @[("nimtocy/cy", cySource), ("nimtocy/cytypes", cytypesSource)] & @stubs:
     let file = result / name & ".nim"
     if not fileExists(file) or readFile(file) != source:
       createDir(file.parentDir)
@@ -68,9 +69,49 @@ proc rewritePyImports*(source: string): (string, bool) =
       if at < 0 or not validModule(rest[0..<at].strip): continue
       let module = rest[0..<at].strip.replace("/", ".").replace("`", "").escape
       var lets: seq[string]
-      for name in rest[at + " import ".len .. ^1].split(','):
-        lets.add "let " & name.strip & " = pyImport(" & module & ")." & name.strip
+      for item in rest[at + " import ".len .. ^1].split(','):
+        # `Name` or `Name as Other`
+        let words = item.splitWhitespace
+        if words.len notin [1, 3]: continue
+        lets.add "let " & words[^1] & " = pyImport(" & module & ")." & words[0]
       line = indent & lets.join("; ")
+      changed = true
+  # `raise ValueError("...")`: see `pyRaised` in cy.nim. (Not a bare
+  # `raise`, nor Nim's own `raise newException(...)`.)
+  for line in lines.mitems:
+    var at = -1
+    let body = line.strip
+    if body.startsWith("raise "): at = line.find("raise ")
+    else:
+      let inl = line.find(": raise ")
+      if inl >= 0 and line[0 ..< inl].count('"') mod 2 == 0: at = inl + 2
+    if at >= 0:
+      let rest = line[at + 6 .. ^1].strip
+      if rest.len > 0 and not rest.startsWith("#") and
+          not rest.startsWith("newException("):
+        line = line[0 ..< at + 6] & "pyRaised " & line[at + 6 .. ^1]
+        changed = true
+  # A `{.pyclass.}` is a Python class: with no base in Nim's terms, it is
+  # the first of its `bases`, or a Python object, whose attributes are open.
+  for line in lines.mitems:
+    let at = line.find("{.pyclass")
+    if at < 0 or not line.strip(leading = false).endsWith("= ref object"):
+      continue
+    var base = "PyObject"
+    let b = line.find("bases:", at)
+    if b >= 0:
+      let open = line.find('[', b)
+      var stop = open + 1
+      while stop < line.len and line[stop] notin {',', ']'}: inc stop
+      if open >= 0 and line[open + 1 ..< stop].strip.len > 0:
+        base = line[open + 1 ..< stop].strip
+    line = line.strip(leading = false) & " of " & base
+    changed = true
+  # `ref` is no name for a Nim module: Cython's `cpython.ref` is `pyref`.
+  for line in lines.mitems:
+    if "cpython/`ref`" in line and (line.strip.startsWith("from ") or
+        line.strip.startsWith("import ")):
+      line = line.replace("cpython/`ref`", "cpython/pyref")
       changed = true
   # A pushed `nogil` would reach enum fields too, which Nim allows no custom
   # pragma on. (The checker does not model the GIL.)
@@ -94,6 +135,8 @@ proc nimExe(): string =
   if result.len == 0: result = findExe("nim")
   if result.len == 0:
     raise newException(OSError, "`nim` not found on PATH (set NIMTOCY_NIM)")
+
+const reorder = "{.experimental: \"codeReordering\".}"
 
 type
   CheckResult* = object
@@ -158,7 +201,10 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
   defer: removeDir(root)
   for i, f in all:
     createDir(mirrored(root, f).parentDir)
-    writeFile(mirrored(root, f), sources[i])
+    # As the translator does, take declarations in any order. (Not for
+    # every module of the run: Nim's own library does not stand it.) The
+    # line this adds is taken off the positions in the messages, below.
+    writeFile(mirrored(root, f), reorder & "\n" & sources[i])
   var umbrella = ""
   for i, f in inputs:
     umbrella.add "import " & mirrored(root, f).changeFileExt("").escape &
@@ -170,18 +216,23 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
   # Nim sees `lib` as unused; that warning is noise here.
   var args = @["check", "--hints:off", "--colors:off",
     "--warning:UnusedImport:off", "--listFullPaths:on",
-    # As the translator does, take declarations in any order. (Nim warns,
-    # as a `User` warning, of each cycle that it meets in its own library.)
-    "--experimental:codeReordering", "--warning:User:off",
+    # (Nim warns, as a `User` warning, of what `codeReordering` can't do.)
+    "--warning:User:off",
+    # (Nim deprecates `IndexError` and others, which here are Python's.)
+    "--warning:Deprecated:off",
+    # (A Python exception class is an `Exception`.)
+    "--warning:InheritFromException:off",
     "--import:" & (support / "nimtocy" / "cy.nim")]
   # A module is looked for where the translator looks: beside the files,
   # then in the search paths. The copies come first.
   var dirs: seq[string]
   for d in inputs.mapIt(it.parentDir) & extraPaths.mapIt(absolutePath(it)):
     if d notin dirs: dirs.add d
-  for d in dirs: args.add "--path:" & mirrored(root, d / "x.nim").parentDir
-  for d in dirs: args.add "--path:" & d
+  # (Nim looks in the path given last first.)
   args.add "--path:" & support
+  for i in countdown(dirs.high, 0): args.add "--path:" & dirs[i]
+  for i in countdown(dirs.high, 0):
+    args.add "--path:" & mirrored(root, dirs[i] / "x.nim").parentDir
   for d in defines: args.add "-d:" & d
   args.add target
   var (output, code) = execCmdEx(quoteShell(nim) & " " &
@@ -190,7 +241,20 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
   # symlink; macOS: /var -> /private/var.)
   for f in all:
     let copy = mirrored(root, f)
-    output = output.replace(expandFilename(copy), f).replace(copy, f)
+    for path in [expandFilename(copy), copy]:
+      var at = output.find(path & "(")
+      while at >= 0:
+        let open = at + path.len
+        var stop = open + 1
+        while stop < output.len and output[stop] in Digits: inc stop
+        var fixed = f & "("
+        if stop > open + 1 and stop < output.len and output[stop] == ',':
+          fixed.add $(parseInt(output[open + 1 ..< stop]) - 1)
+        else:
+          stop = open + 1
+        output = output[0 ..< at] & fixed & output[stop .. ^1]
+        at = output.find(path & "(", at + fixed.len)
+      output = output.replace(path, f)
   var failed: HashSet[string]
   var lines: seq[string]
   for line in output.strip.splitLines:
