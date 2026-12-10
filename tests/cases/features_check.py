@@ -61,13 +61,10 @@ assert f.guarded(g) == 1 and g.depth == 0
 with g as inside:
     assert inside is g and g.depth == 1
 assert g.depth == 0
-log = []
-k = f.knobOf(3, log)
+k = f.knobOf(3)
 assert int(k) == 3
 k.level = 7
 assert int(k) == 7 and f.Knob[int] is int
-del k
-assert log == [7]
 assert f.halves(8, 7, [1, 2, 3]) == (4, -1, 3)
 assert f.ratios(1, 2) == 0.5
 assert f.ratios(1, 0) == float("inf") and f.ratios(-1, 0) == float("-inf")

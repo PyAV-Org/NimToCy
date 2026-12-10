@@ -148,7 +148,7 @@ A class's fields are declared to Cython widest first (64-bit scalars, then point
 | On a class: `len(self)`, `` `[]`(self, key) ``, `` `[]=`(self, key, value) ``, `` `=del`(self, key) ``, `contains(self, key)`, `iterator items(self)` | `__len__`, `__getitem__`, `__setitem__`, `__delitem__`, `__contains__`, `__iter__` |
 | ``proc `=init`(self: C, ...)``, ``proc `=cinit`(self: C, ...)`` | `def __init__(self, ...)` and `def __cinit__(self, ...)`, the C-level constructor of a `cdef class` (neither is a Nim hook, but they are named like one). `` super().`=init`(args) `` calls the base's `__init__`. |
 | ``proc `=destroy`(self: C)`` | `def __dealloc__(self)`, Cython's destructor for a `cdef class`; see **Destructors and the GC** |
-| ``proc `=del`(self: C)`` | `def __del__(self)`, Python's finalizer (which Cython drops from limited-API builds for Python before 3.15); with a key, `` `=del`(self, key) `` is `__delitem__` |
+| ``proc `=del`(self: C)`` | An error on a cdef class: `__del__`, Python's finalizer, which Cython drops from limited-API builds for Python before 3.15, without a word. Free resources in `=destroy` instead (see **Destructors and the GC**). On a `{.pyclass.}` it is `def __del__(self)`; with a key, `` `=del`(self, key) `` is `__delitem__`. |
 | `` `=weakref`: PyObject `` (a field) | `__weakref__`, which makes a `cdef class` weakly referenceable |
 | `result` | Declared with Nim's zero value (`0`, `NULL`, an empty list/dict/set/string, else `None`) and returned at the end. |
 | Trailing expression, also inside `if`/`case` | Returned |
@@ -234,7 +234,7 @@ proc `=destroy`(self: Holder) =
     self.cache.clear()     # fine
 ```
 
-Two ways out: test the field for `nil` first, or mark the class `{.noGcClear.}` (`@cython.no_gc_clear`), so that the GC leaves its fields alone. A cycle made only of `{.noGcClear.}` objects then can't be broken, and leaks. `{.noGcClear.}` only keeps each field pointing at its object: a dict or list it holds that is collected in the same pass is still emptied by the GC. So don't keep a C resource only in a Python container (a pointer stored as an int in a dict, say) for `=destroy` to free; give it an object of its own whose `=destroy` frees it. `=del` (`__del__`) runs before the GC clears anything, but Cython drops it from limited-API builds (`Py_LIMITED_API`) for Python before 3.15, so it can't be the only cleanup. The check doesn't see objects reached through C, such as one stored in a C struct and passed back to a callback.
+Two ways out: test the field for `nil` first, or mark the class `{.noGcClear.}` (`@cython.no_gc_clear`), so that the GC leaves its fields alone. A cycle made only of `{.noGcClear.}` objects then can't be broken, and leaks. `{.noGcClear.}` only keeps each field pointing at its object: a dict or list it holds that is collected in the same pass is still emptied by the GC. So don't keep a C resource only in a Python container (a pointer stored as an int in a dict, say) for `=destroy` to free; give it an object of its own whose `=destroy` frees it. A finalizer, `=del` (`__del__`), would run before the GC clears anything, but Cython drops it from limited-API builds (`Py_LIMITED_API`) for Python before 3.15, so it is an error on a cdef class. The check doesn't see objects reached through C, such as one stored in a C struct and passed back to a callback.
 
 ### Python-level constructs
 

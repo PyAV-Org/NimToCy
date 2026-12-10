@@ -1463,6 +1463,11 @@ proc collectProc(t: var Translator; n: PNode; pushed: Table[string, PNode];
         of "=getbuffer/3": "__getbuffer__"
         of "=releasebuffer/2": "__releasebuffer__"
         else: ""
+    if special == "__del__" and not owner.pyclass:
+      t.fail(n, "`=del` without a key would be `__del__`, which Cython " &
+        "drops from limited-API builds for Python before 3.15, silently; " &
+        "free a resource in `=destroy` (see the README's \"Destructors " &
+        "and the GC\"), or give it an object of its own that does")
     if special.len > 0:
       info.name = special
       info.flavor = pfDef
@@ -3130,9 +3135,7 @@ proc checkGc(t: var Translator) =
           t.fail(u.node, "`" & renderTree(u.node) & "` is a Python object, " &
             "which " & at & " may find cleared to None: when the object is " &
             "in a reference cycle, the GC clears such fields first. Test it " &
-            "for nil first, or mark " & u.field.owner & " {.noGcClear.} " &
-            "(`=del` runs before the GC clears anything, but Cython drops it " &
-            "from limited-API builds for Python before 3.15)")
+            "for nil first, or mark " & u.field.owner & " {.noGcClear.}")
         elif u.escapes:
           reported.add u.node
           t.fail(u.node, at & " hands the object it frees to code NimToCy " &

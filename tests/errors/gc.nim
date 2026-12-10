@@ -34,3 +34,12 @@ proc `=destroy`(self: Kid) =
 
 type Point {.noGcClear.} = object
   x: cint
+
+type Finalized = ref object of RootObj
+  n: cint
+
+proc `=del`(self: Finalized) =   # dropped from limited-API builds
+  discard
+
+type Plain {.pyclass.} = ref object
+proc `=del`(self: Plain) = discard   # a Python class's __del__ always runs

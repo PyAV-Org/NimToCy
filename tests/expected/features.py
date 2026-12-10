@@ -635,7 +635,6 @@ def guarded(g: Guard) -> cython.Py_ssize_t:
 @cython.cclass
 class Knob:
     level = cython.declare(cython.Py_ssize_t, visibility="readonly")
-    finalized: list
 
     def __int__(self) -> cython.Py_ssize_t:
         return self.level
@@ -646,19 +645,14 @@ class Knob:
         else:
             raise KeyError(name)
 
-    def __del__(self):
-        if self.finalized is not None:
-            self.finalized.append(self.level)
-
     @classmethod
     def __class_getitem__(cls, item: object):
         return item
 
 
-def knobOf(level: cython.Py_ssize_t, log: list):
+def knobOf(level: cython.Py_ssize_t):
     result: Knob = Knob()
     result.level = level
-    result.finalized = log
     return result
 
 

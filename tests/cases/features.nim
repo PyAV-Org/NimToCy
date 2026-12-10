@@ -508,11 +508,9 @@ proc guarded(g: Guard): int {.def.} =
   result = inside.depth
   g.`=exit`(nil, nil, nil)
 
-# More special methods: `=int`, `=setattr`, `=del` without a key (the
-# finalizer, `__del__`) and `=class_getitem`.
+# More special methods: `=int`, `=setattr` and `=class_getitem`.
 type Knob = ref object of RootObj
   level {.readonly.}: int
-  finalized: PyList
 
 proc `=int`(self: Knob): int = self.level
 
@@ -522,17 +520,12 @@ proc `=setattr`(self: Knob; name: PyStr; value: PyObject) =
   else:
     raise newException(KeyError, name)
 
-proc `=del`(self: Knob) =
-  if self.finalized != nil:
-    discard self.finalized.append(self.level)
-
 proc `=class_getitem`(cls: typedesc[Knob]; item: PyObject): PyObject {.classmethod.} =
   return item
 
-proc knobOf(level: int; log: PyList): Knob {.def.} =
+proc knobOf(level: int): Knob {.def.} =
   result = Knob()
   result.level = level
-  result.finalized = log
 
 # `{.raises: [...].}` is checked; `raises: []` is Cython's `noexcept`.
 proc checkedHalf(n: cint): cint {.raises: [ValueError].} =
