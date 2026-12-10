@@ -172,6 +172,9 @@ type
     ## What an imported module declares (for typing only).
     types: Table[string, TypeInfo]
     globals: Table[string, Sym]
+    ctProcs: OrderedTable[string, PNode]
+      ## `{.compileTime.}` procs and templates of static parameters, which
+      ## an importer's Nim evaluates
 
   Translator* = object
     filename: string
@@ -189,7 +192,8 @@ type
     qualified: Table[string, string]   ## from-imported name -> "lib.Name"
     fnPtrTypedefs: HashSet[string]
     ctProcs: OrderedTable[string, PNode]
-      ## `{.compileTime.}` procs: evaluated by Nim, never emitted
+      ## `{.compileTime.}` procs and templates of static parameters:
+      ## evaluated by Nim, never emitted
     ctCache: Table[string, string]   ## call source -> Python literal
     defines*: seq[string]   ## `-d:name[=value]`, for `when defined(name)`
     whenDecls: seq[PNode]
@@ -900,6 +904,7 @@ proc loadIface(t: Translator; file: string): Iface =
           f.hidden = true
     ti.foreign = true
     result.types[k] = ti
+  for k, v in sub.ctProcs: result.ctProcs[k] = v
   for k, v in sub.globals:
     # As in Nim, a proc without `*` is its module's own (and is not in
     # its .pxd).
@@ -914,6 +919,10 @@ proc useIface(t: var Translator; iface: Iface; alias: string;
     if k notin t.foreignTypes: t.foreignTypes[k] = ti
   if alias.len > 0:
     t.modules[alias] = iface
+  for k, n in iface.ctProcs:
+    if (alias.len > 0 or names.anyIt(norm(it) == k)) and k notin t.ctProcs:
+      t.ctProcs[k] = n
+      t.whenDecls.add n   # for the scripts that evaluate calls
   for name in names:
     let k = norm(name)
     if k in iface.types:
@@ -1025,6 +1034,9 @@ proc collectImport(t: var Translator; n: PNode) =
       for i, name in names:
         let k = norm(name)
         let g = if iface != nil: iface.globals.getOrDefault(k) else: nil
+        if iface != nil and k in iface.ctProcs:
+          known.add name   # evaluated when translating: nothing to cimport
+          continue
         if g == nil and iface != nil and
             toSeq(iface.types.values).anyIt(it.methods.anyIt(
               norm(it.node[0].identText) == k)):
@@ -1675,8 +1687,20 @@ proc runNim(t: var Translator; n: PNode; script, what: string): string =
       (if msgs.len > 0: msgs.join("; ") else: output.strip))
     result = ""
 
+proc isStaticTemplate(n: PNode): bool =
+  ## A template whose parameters are all `static[T]`: each call is a
+  ## constant, which Nim computes when translating.
+  if n.kind != nkTemplateDef or n[2].kind != nkEmpty: return false
+  for i in 1 ..< n[3].len:
+    let ty = n[3][i][^2]
+    if not (ty.kind == nkStaticTy or
+        ty.kind in {nkBracketExpr, nkCall, nkCommand} and ty.len == 2 and
+        ty[0].kind == nkIdent and norm(identText(ty[0])) == "static"):
+      return false
+  true
+
 proc isCompileTimeProc(n: PNode): bool =
-  n.kind in {nkProcDef, nkFuncDef} and
+  isStaticTemplate(n) or n.kind in {nkProcDef, nkFuncDef} and
     ("compiletime" in pragmaTable(n[4]) or
      "compiletime" in nameDef(n[0]).pragmas)
 
@@ -1827,7 +1851,13 @@ proc collect(t: var Translator; module: PNode) =
     case n.kind
     of nkProcDef, nkFuncDef, nkMethodDef, nkIteratorDef:
       t.collectProc(n, t.pushed[i])
-    of nkTemplateDef: t.fail(n, "templates are unsupported")
+    of nkTemplateDef:
+      if isStaticTemplate(n):
+        # Plain Nim, as a {.compileTime.} proc: calls become their value.
+        t.ctProcs[norm(nameDef(n[0]).name)] = n
+      else:
+        t.fail(n, "templates are unsupported, except one whose parameters " &
+          "are all `static[T]`, which Nim evaluates when translating")
     of nkMacroDef: t.fail(n, "macros are unsupported")
     of nkConverterDef: t.fail(n, "converters are unsupported")
     of nkConstSection, nkVarSection, nkLetSection:
@@ -1974,6 +2004,8 @@ proc checkCond(t: var Translator; n: PNode) =
           break
     t.fail(n, msg)
 
+proc moduleCtCall(t: Translator; n: PNode): PNode
+
 proc typeOfExpr(t: var Translator; n: PNode): CyType =
   case n.kind
   of nkCharLit: charType
@@ -2048,6 +2080,8 @@ proc typeOfExpr(t: var Translator; n: PNode): CyType =
     let callee = n[0]
     if n.len == 1 and t.dotConversion(callee) != nil:
       return t.dotConversion(callee)   # `x.cdouble()`
+    let unqualified = t.moduleCtCall(n)
+    if unqualified != nil: return t.typeOfExpr(unqualified)
     if callee.kind == nkDotExpr:
       if callee[0].kind in {nkIdent, nkAccQuoted} and
           identText(callee[0]) in t.modules:
@@ -2197,6 +2231,18 @@ proc isText(n: PNode; ty: CyType): bool =
 
 proc nilFor(expected: CyType): string =
   if isPtr(expected): "cython.NULL" else: "None"
+
+proc moduleCtCall(t: Translator; n: PNode): PNode =
+  ## `m.f(args)`, `f` an imported module's {.compileTime.} proc or static
+  ## template, as `f(args)` (its declaration is in the evaluating script),
+  ## or nil.
+  if n.kind notin {nkCall, nkCommand} or n[0].kind != nkDotExpr: return nil
+  let recv = n[0][0]
+  if recv.kind notin {nkIdent, nkAccQuoted}: return nil
+  let iface = t.modules.getOrDefault(identText(recv))
+  if iface == nil or norm(identText(n[0][1])) notin iface.ctProcs: return nil
+  result = copyTree(n)
+  result[0] = n[0][1]
 
 proc compileTimeCall(t: var Translator; n: PNode): string =
   ## Evaluates a call to a `{.compileTime.}` proc with Nim (as NimScript)
@@ -3532,6 +3578,8 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
   if callee.kind == nkDotExpr:
     let recv = callee[0]
     let fname = identText(callee[1])
+    let unqualified = t.moduleCtCall(n)
+    if unqualified != nil: return (t.compileTimeCall(unqualified), atomPrec)
     if recv.kind == nkIdent and identText(recv) == "builtins" and
         "builtins" notin t.moduleAliases:
       # `builtins.id(x)`: the Python builtin, where `id(x)` would mean

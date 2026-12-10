@@ -19,3 +19,6 @@ proc isEmpty*(self: Shape): bool =
 
 proc flush*(self: Shape) =
   self.sides = 0
+
+template fourcc*(a, b, c, d: static[char]): cint =
+  cast[cint]((a.uint32) or (b.uint32 shl 8) or (c.uint32 shl 16) or (d.uint32 shl 24))

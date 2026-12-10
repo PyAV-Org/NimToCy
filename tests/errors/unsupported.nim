@@ -90,3 +90,5 @@ proc byRefCalls(n: cint) =
   byRef(3)
   byRef(n)
   byRef(k)
+
+template twiceOf(x: untyped): untyped = x * 2

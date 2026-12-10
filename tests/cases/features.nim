@@ -690,3 +690,15 @@ when not defined(nimcheck):
 proc kwargLengths(kwargs: PyKwargs): int {.def.} =
   for k, v in kwargs:
     result += len(k) * 10 + len($v)
+
+# A template of static parameters: Nim computes each call when translating.
+template fourcc*(a, b, c, d: static[char]): cint =
+  cast[cint]((a.uint32) or (b.uint32 shl 8) or (c.uint32 shl 16) or (d.uint32 shl 24))
+
+const avc1 = fourcc('a', 'v', 'c', '1')
+
+proc tagKind(tag: cint): cint {.def.} =
+  case tag
+  of avc1: 1
+  of fourcc('h', 'v', 'c', '1'): 2
+  else: 0

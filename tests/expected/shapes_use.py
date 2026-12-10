@@ -8,6 +8,7 @@ argument, and Python gets a name for each.
 import cython
 from cython.cimports.shapes import Shape, Square, area, isEmpty, flush as shapes_flush
 from cython.cimports.tiles import Tile, flush as tiles_flush, twice
+from cython.cimports.libc.stdbool import bool as c_bool
 
 
 @cython.cfunc
@@ -23,3 +24,8 @@ def measure(s: Square, t: Tile) -> cython.int:
     shapes_flush(s)
     tiles_flush(t)
     return area(s) + area(s) + area(s) + flush(cython.cast(cython.int, 1))
+
+
+@cython.cfunc
+def isMpeg4(tag: cython.int) -> c_bool:
+    return tag == 1983148141

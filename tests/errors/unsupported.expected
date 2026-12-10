@@ -29,3 +29,4 @@ unsupported.nim(87, 15) Error: a `var` parameter needs a cdef proc: Python calle
 unsupported.nim(90, 9) Error: a `var` parameter takes a variable, which the proc may change; this is a value
 unsupported.nim(91, 9) Error: parameter n is immutable, as in Nim; to change a copy, declare one first: `var n = n`
 unsupported.nim(92, 9) Error: k, a `let`, is immutable, as in Nim; to change a copy, declare one first: `var k = k`
+unsupported.nim(94, 1) Error: templates are unsupported, except one whose parameters are all `static[T]`, which Nim evaluates when translating

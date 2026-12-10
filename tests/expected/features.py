@@ -914,3 +914,15 @@ def kwargLengths(**kwargs) -> cython.Py_ssize_t:
     for k, v in kwargs.items():
         result += len(k) * 10 + len(str(v))
     return result
+
+
+avc1 = 828601953
+
+
+def tagKind(tag: cython.int) -> cython.int:
+    if tag == avc1:
+        return 1
+    elif tag == 828601960:
+        return 2
+    else:
+        return 0

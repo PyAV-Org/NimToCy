@@ -91,3 +91,5 @@ assert f.invertedPairs({"a": 1}) == {1: "a"} and f.afterFirst((7, 8, 9)) == [8, 
 assert f.rackProducts(f.rackOf(slots)) == [0, 6, 14] and f.slotNs(slots) == [5, 6, 7]
 assert f.dictKeys({"a": 1}) == ["a"]
 assert f.kwargLengths(ab=1, c=234) == 21 + 13
+assert f.tagKind(int.from_bytes(b"avc1", "little")) == 1
+assert f.tagKind(int.from_bytes(b"hvc1", "little")) == 2 and f.tagKind(0) == 0

@@ -139,6 +139,7 @@ A class's fields are declared to Cython widest first (64-bit scalars, then point
 | `` p.`=set`(obj, value) ``, ``proc `=set`(self: D; obj, value: auto)`` | `p.__set__(obj, value)`, `def __set__(self, obj, value)` |
 | `` C.`=new`(C, args) ``, ``proc `=new`(cls: typedesc[C]; ...)`` | `C.__new__(C, args)`, `def __new__(cls, ...)` |
 | `proc f(...): T {.compileTime.}` | Not emitted. The proc is plain Nim, run by `nim` when translating; each call `f(args)` is replaced by its result (a number, bool or string literal). |
+| `template f*(a, b: static[T]): R = ...` | Not emitted, as a `{.compileTime.}` proc: each call is a constant, which `nim` computes when translating, e.g. `MKTAG('a', 'v', 'c', '1')` becomes `828601953`. Another module can import both, unqualified or as `m.f(...)`. Other templates are errors. |
 | `x.className`, `x.classModule` | `x.__class__.__name__`, `x.__class__.__module__` |
 | ``proc `=repr`(self: C): PyStr``, ``proc `$`(self: C): PyStr``, ``proc `=bool`(self: C): PyBool`` | `def __repr__(self)`, `def __str__(self)`, `def __bool__(self)` |
 | `` `=eq` ``, `` `=hash` ``, `` `=lt` ``, `` `=le` ``, `` `=gt` ``, `` `=ge` ``, `` `=neg` ``, `` `=add` ``, `` `=radd` ``, `` `=sub` ``, `` `=rsub` ``, `` `=mul` ``, `` `=rmul` ``, `` `=truediv` ``, `` `=rtruediv` ``, `` `=float` ``, `` `=int` ``, `` `=reduce` ``, `` `=setattr` ``, `` `=class_getitem` ``, `` `=dlpack` ``, `` `=dlpack_device` `` | Python's special methods `__eq__`, `__hash__`, `__lt__` … `__dlpack_device__`: ``proc `=lt`(self: C; other: auto): bool`` is `def __lt__(self, other)` (no `{.def.}` needed), and `` x.`=eq`(y) `` is `x.__eq__(y)`. |
@@ -343,7 +344,7 @@ Cython checks at compile time that `nogil` code doesn't touch Python objects. Th
 
 ## Not supported
 
-The following report an error with the source position: `when`, generics, templates and macros, `var` parameters of Python types or on def/cpdef procs, labelled blocks and breaks, case objects, and Python's for/else (set a flag before `break` and test it after the loop). `cpdef`/`def` procs can't take or return C pointers or arrays, because Python callers can't pass them. A cdef proc can take an `array[N, T]` parameter, but C passes it as a pointer, so Cython can't iterate it or take its `len`.
+The following report an error with the source position: generics, templates (except those of `static` parameters) and macros, `var` parameters of Python types or on def/cpdef procs, labelled blocks and breaks, case objects, and Python's for/else (set a flag before `break` and test it after the loop). `cpdef`/`def` procs can't take or return C pointers or arrays, because Python callers can't pass them. A cdef proc can take an `array[N, T]` parameter, but C passes it as a pointer, so Cython can't iterate it or take its `len`.
 
 `--check` covers the core vocabulary; Python-heavy code uses constructs the checker can't model yet.
 
