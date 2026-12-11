@@ -1,0 +1,7 @@
+narrowed.nim(14, 14) Error: undeclared field: 'sizee'
+narrowed.nim(15, 22) Error: type mismatch: got 'PyTuple' for 't' but expected 'Crate = ref Crate:ObjectType'
+narrowed.nim(16, 12) Error: undeclared identifier: 'self_missing'
+narrowed.nim(19, 22) Error: not a class, to be caught
+narrowed.nim(24, 23) Error: type mismatch: got 'PyList' for '
+narrowed.nim(26, 14) Error: type mismatch: got 'PyEmptyList' for '
+narrowed.nim(31, 10) Error: undeclared field: 'is_nann'

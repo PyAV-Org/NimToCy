@@ -68,9 +68,16 @@ type
   MemoryViewC*[T] = ptr UncheckedArray[T]  ## `T[::1]`
 
 const Literal* = PyLiteralMaker()
-template `[]`*(m: PyLiteralMaker; values: varargs[untyped]): PyStr = ""
-  ## `Literal["a", "b"]`: one of these strings. (The checker reads it, as a
-  ## type, as the type of this.)
+macro `[]`*(m: PyLiteralMaker; values: varargs[untyped]): untyped =
+  ## `Literal["a", "b"]`: one of these values. (The checker reads it, as a
+  ## type, as the type of this: a `str`, a `PyInt`, or any object.)
+  var strings, ints = values.len > 0
+  for v in values:
+    if v.kind notin {nnkStrLit .. nnkTripleStrLit}: strings = false
+    if v.kind notin {nnkIntLit .. nnkUInt64Lit}: ints = false
+  if strings: newLit("")
+  elif ints: newCall(bindSym"PyInt")
+  else: newCall(bindSym"PyObject")
 
 # --- NimToCy pragmas --------------------------------------------------------
 
@@ -160,10 +167,17 @@ macro pyRaised*(e: untyped): untyped =
     when compiles(default(`cls`)): `made` else: `thrown`
 
 type PyCaughtAs*[N: static[int]] = object of CatchableError
-template pyCaught*(cls: typed; n: static[int]): typedesc = PyCaughtAs[n]
-  ## `except X`, of a class `X` that is no exception type of Nim's (one a
-  ## module makes or imports from Python), as the checker writes it: `X` is
-  ## read, and any exception is caught. (`n` tells a `try`'s branches apart.)
+template pyCatchable*(cls: typedesc) = discard
+template pyCatchable*(cls: PyObject) =
+  pyOwn(cls, "not a class, to be caught")
+macro pyCaught*(n: static[int]; classes: varargs[untyped]): untyped =
+  let read = newStmtList()
+  for cls in classes: read.add newCall(bindSym"pyCatchable", cls)
+  result = quote do: typeof((`read`; PyCaughtAs[`n`]()))
+  ## `except X` and `except (X, Y)`, of a class that is no exception type of
+  ## Nim's (one a module makes or imports from Python), as the checker
+  ## writes it: the classes are read, and any exception is caught. (`n`
+  ## tells a `try`'s branches apart.)
 
 proc pyResult*(): PyDyn {.discardable.} = discard
   ## What a call of a Python object gives: a statement may leave it unused.
@@ -228,6 +242,9 @@ macro `@~`*(lit: untyped): untyped =
   ## of like Python values it is a `PyListOf` them; of unlike values it is
   ## a `PyList`. A set that is not Nim's own is a `PySet`.
   let comp = lit.len == 1 and lit[0].kind == nnkForStmt
+  for it in lit:
+    # (`[Red: 1, Green: 2]`: Nim's array by its indices)
+    if lit.kind == nnkBracket and it.kind == nnkExprColonExpr: return lit
   let made =
     if lit.kind == nnkBracket: bindSym"PyList"
     elif lit.kind == nnkTableConstr: bindSym"PyDict"
@@ -262,9 +279,13 @@ macro `@~`*(lit: untyped): untyped =
       else: `lit`
   else:
     let first = lit[0]
+    let asList = nnkBracket.newTree()
+    for it in lit: asList.add it
     result = quote do:
-      when compiles(`lit`): `lit`
-      elif compiles([`lit`]):   # (as a list's items: of one type)
+      # (Nim's own set is of a small type: flags, chars)
+      when compiles(`lit`) and typeof(`first`) is
+          (enum | char | bool | int8 | uint8 | int16 | uint16): `lit`
+      elif compiles(`asList`):   # (as a list's items: of one type)
         block:
           `read`
           PySetOf[typeof(`first`)]()
@@ -310,6 +331,16 @@ converter toDyn*(x: PyObject): PyDyn = discard
   # (Not of a class's instance: with a converter to an object, any name
   # would be an attribute of it.)
 converter toChars*(x: PyObject): ptr cchar = discard
+type PyByte* = ref object of PyDyn   ## `data[i]`, of `bytes`: a number
+converter byteToChar*(x: PyByte): char = discard
+template pyNarrowed*(x: typed; cls: untyped): untyped =
+  ## `x` inside `if isinstance(x, C):` or `if x of C:`, as the checker
+  ## writes it (`let x = pyNarrowed(x, C)`): a `C`, where `C` is a type and
+  ## `x` is not one already; otherwise `x` as it was.
+  when compiles(default(cls)) and typeof(x) isnot cls and
+      (typeof(x) is ref or typeof(x) is PyObject):
+    default(cls)
+  else: x
 
 # C's `char*` and Python's `str` and `bytes`, which Cython converts.
 converter charsToStr*(x: ptr cchar): PyStr = discard
@@ -330,12 +361,68 @@ proc `=@=`*[A, B](a: A; b: B): bool = discard
   ## Python's `a is b`, which the checker writes so: of any two values.
 proc `!@=`*[A, B](a: A; b: B): bool = discard   ## `a is not b`
 let NotImplemented*: PyObject = nil
+type PyEmptyList* = object
+template pyEmpty*(T: typedesc): untyped =
+  ## `[]` where a `T` is expected, as the checker writes it: an empty list
+  ## of what the list holds (a `PyList` is not a `PyListOf[Stream]`).
+  when T is PyList: default(T)
+  elif T is ref: PyList()
+  else: PyEmptyList()   # (no list is a number, a pointer or a `str`)
 let Ellipsis*: PyObject = nil   ## Python's `...`
 
-template `.`*(o: PyObject; field: untyped): PyDyn = PyDyn()
-template `.=`*(o: PyObject; field: untyped; value: typed) = discard
+macro pyOwn*(o: typed; what: static[string]): untyped =
+  ## An error if `o` is no Python object, but what converts to one.
+  if o.kind in {nnkHiddenCallConv, nnkHiddenStdConv, nnkHiddenSubConv}:
+    error(what & " for type " & o[^1].getTypeInst.repr, o[^1])
+  result = nnkDiscardStmt.newTree(newEmptyNode())
+
+converter instanceToPy*(x: ref RootObj): PyObject = discard
+  ## A class's instance is a Python object, where one is expected.
+
+macro pyAttr*(o: typed; field: untyped; gives: static[int];
+              args: varargs[untyped]): untyped =
+  ## An attribute of a Python object: any, and of a number and a `char*`
+  ## too, which Cython makes a Python object of (`n.to_bytes(4)`,
+  ## `p.decode()`). Not of a class's instance, which has what its class
+  ## declares: there the call is made again, plainly, for Nim to say what
+  ## is wrong with it.
+  result = case gives
+    of 0: nnkDiscardStmt.newTree(newEmptyNode())
+    of 1: newCall(bindSym"PyDyn")
+    else: newCall(bindSym"pyResult")
+  if o.kind == nnkHiddenCallConv and o[^1].getType.typeKind == ntyRef:
+    var inst = o[^1]   # (as it was written, not as the converter takes it)
+    while inst.kind in {nnkHiddenSubConv, nnkHiddenStdConv}: inst = inst[^1]
+    let missing = nnkPragma.newTree(nnkExprColonExpr.newTree(ident"error",
+      newLit("undeclared field: '" & field.repr & "' for type " &
+        inst.getTypeInst.repr)))
+    missing.copyLineInfo(field)
+    missing[0].copyLineInfo(field)
+    let call = newCall(field, o[^1])
+    for arg in args: call.add arg
+    call.copyLineInfo(field)
+    let given = result
+    result =
+      if gives == 0: missing
+      else:
+        quote do:
+          when declared(`field`): `call`
+          else:
+            `missing`
+            `given`
+    proc place(n: NimNode; depth: int) =
+      # (Nim's messages are to point at the source, not at this file)
+      n.copyLineInfo(o[^1])
+      if depth > 0 and n != call and n != missing:
+        for child in n: place(child, depth - 1)
+    place(result, 3)
+    call.copyLineInfo(o[^1])
+
+template `.`*(o: PyObject; field: untyped): PyDyn = pyAttr(o, field, 1)
+template `.=`*(o: PyObject; field: untyped; value: typed) =
+  pyAttr(o, field, 0)
 template `.()`*(o: PyObject; field: untyped; args: varargs[untyped]): PyDyn =
-  pyResult()
+  pyAttr(o, field, 2, args)
 template `()`*(o: PyObject; args: varargs[untyped]): PyDyn = pyResult()
   ## a call of a Python object
 template `.()`*(s: string; field: untyped; args: varargs[untyped]): PyDyn =
@@ -388,6 +475,25 @@ proc pySubMember*(cls: string; self, field, args, value: NimNode;
       for a in args: result.add a
     if mode == 2: result.add value
     result.copyLineInfo(field)
+    if mode != 2:
+      # (said of each place, and as Nim says it of a field)
+      let missing = nnkPragma.newTree(nnkExprColonExpr.newTree(ident"error",
+        newLit("undeclared field: '" & name & "' for type " &
+          (if inst.kind == nnkSym: inst.strVal else: cls))))
+      missing.copyLineInfo(field)
+      missing[0].copyLineInfo(field)
+      let call = result
+      result = quote do:
+        when declared(`callee`): `call`
+        else:
+          `missing`
+          PyDyn()
+      proc place(n: NimNode; depth: int) =
+        # (Nim's messages are to point at the source, not at this file)
+        n.copyLineInfo(field)
+        if depth > 0 and n != call:
+          for child in n: place(child, depth - 1)
+      place(result, 3)
 
 let
   PyObjectPyClass* = PyClassOf[PyObject]()   ## `object()`
@@ -400,6 +506,82 @@ let
   PyFloatPyClass* = PyClassOf[PyFloat]()
   PyBoolPyClass* = PyClassOf[PyBool]()
   PyStrPyClass* = PyClassOf[PyStr]()
+
+# --- Python's own classes ---------------------------------------------------
+# A class of Python's library that is declared here has its methods and no
+# others, as a class of the module's own: `d.is_nann()` is a mistake. (The
+# checker reads `from py/decimal import Decimal` as this type.)
+
+type PyStdDecimal* = ref object of RootObj   ## `decimal.Decimal`
+converter dynDecimal*(x: PyDyn): PyStdDecimal = discard
+proc `+`*(a: PyStdDecimal; b: auto): PyStdDecimal = discard
+proc `-`*(a: PyStdDecimal; b: auto): PyStdDecimal = discard
+proc `*`*(a: PyStdDecimal; b: auto): PyStdDecimal = discard
+proc `/`*(a: PyStdDecimal; b: auto): PyStdDecimal = discard
+proc `div`*(a: PyStdDecimal; b: auto): PyStdDecimal = discard
+proc `mod`*(a: PyStdDecimal; b: auto): PyStdDecimal = discard
+proc `**`*(a: PyStdDecimal; b: auto): PyStdDecimal = discard
+
+proc adjusted*(self: PyStdDecimal): PyInt = discard
+proc as_integer_ratio*(self: PyStdDecimal): PyTuple = discard
+proc as_tuple*(self: PyStdDecimal): PyDyn = discard
+proc canonical*(self: PyStdDecimal): PyStdDecimal = discard
+proc conjugate*(self: PyStdDecimal): PyStdDecimal = discard
+proc copy_abs*(self: PyStdDecimal): PyStdDecimal = discard
+proc copy_negate*(self: PyStdDecimal): PyStdDecimal = discard
+proc is_canonical*(self: PyStdDecimal): bool = discard
+proc is_finite*(self: PyStdDecimal): bool = discard
+proc is_infinite*(self: PyStdDecimal): bool = discard
+proc is_nan*(self: PyStdDecimal): bool = discard
+proc is_qnan*(self: PyStdDecimal): bool = discard
+proc is_signed*(self: PyStdDecimal): bool = discard
+proc is_snan*(self: PyStdDecimal): bool = discard
+proc is_zero*(self: PyStdDecimal): bool = discard
+proc radix*(self: PyStdDecimal): PyStdDecimal = discard
+proc exp*(self: PyStdDecimal; context: PyObject = nil): PyStdDecimal = discard
+proc is_normal*(self: PyStdDecimal; context: PyObject = nil): bool = discard
+proc is_subnormal*(self: PyStdDecimal; context: PyObject = nil): bool = discard
+proc ln*(self: PyStdDecimal; context: PyObject = nil): PyStdDecimal = discard
+proc log10*(self: PyStdDecimal; context: PyObject = nil): PyStdDecimal = discard
+proc logb*(self: PyStdDecimal; context: PyObject = nil): PyStdDecimal = discard
+proc logical_invert*(self: PyStdDecimal; context: PyObject = nil): PyStdDecimal = discard
+proc next_minus*(self: PyStdDecimal; context: PyObject = nil): PyStdDecimal = discard
+proc next_plus*(self: PyStdDecimal; context: PyObject = nil): PyStdDecimal = discard
+proc normalize*(self: PyStdDecimal; context: PyObject = nil): PyStdDecimal = discard
+proc number_class*(self: PyStdDecimal; context: PyObject = nil): PyStr = discard
+proc sqrt*(self: PyStdDecimal; context: PyObject = nil): PyStdDecimal = discard
+proc to_eng_string*(self: PyStdDecimal; context: PyObject = nil): PyStr = discard
+proc compare*(self: PyStdDecimal; other: auto; context: PyObject = nil): PyStdDecimal = discard
+proc compare_signal*(self: PyStdDecimal; other: auto; context: PyObject = nil): PyStdDecimal = discard
+proc compare_total*(self: PyStdDecimal; other: auto; context: PyObject = nil): PyStdDecimal = discard
+proc compare_total_mag*(self: PyStdDecimal; other: auto; context: PyObject = nil): PyStdDecimal = discard
+proc copy_sign*(self: PyStdDecimal; other: auto; context: PyObject = nil): PyStdDecimal = discard
+proc logical_and*(self: PyStdDecimal; other: auto; context: PyObject = nil): PyStdDecimal = discard
+proc logical_or*(self: PyStdDecimal; other: auto; context: PyObject = nil): PyStdDecimal = discard
+proc logical_xor*(self: PyStdDecimal; other: auto; context: PyObject = nil): PyStdDecimal = discard
+proc max*(self: PyStdDecimal; other: auto; context: PyObject = nil): PyStdDecimal = discard
+proc max_mag*(self: PyStdDecimal; other: auto; context: PyObject = nil): PyStdDecimal = discard
+proc min*(self: PyStdDecimal; other: auto; context: PyObject = nil): PyStdDecimal = discard
+proc min_mag*(self: PyStdDecimal; other: auto; context: PyObject = nil): PyStdDecimal = discard
+proc next_toward*(self: PyStdDecimal; other: auto; context: PyObject = nil): PyStdDecimal = discard
+proc remainder_near*(self: PyStdDecimal; other: auto; context: PyObject = nil): PyStdDecimal = discard
+proc rotate*(self: PyStdDecimal; other: auto; context: PyObject = nil): PyStdDecimal = discard
+proc same_quantum*(self: PyStdDecimal; other: auto; context: PyObject = nil): bool = discard
+proc scaleb*(self: PyStdDecimal; other: auto; context: PyObject = nil): PyStdDecimal = discard
+proc shift*(self: PyStdDecimal; other: auto; context: PyObject = nil): PyStdDecimal = discard
+proc fma*(self: PyStdDecimal; other, third: auto; context: PyObject = nil): PyStdDecimal = discard
+proc quantize*(self: PyStdDecimal; exp: auto; rounding: PyObject = nil;
+               context: PyObject = nil): PyStdDecimal = discard
+proc to_integral*(self: PyStdDecimal; rounding: PyObject = nil;
+                  context: PyObject = nil): PyStdDecimal = discard
+proc to_integral_exact*(self: PyStdDecimal; rounding: PyObject = nil;
+                        context: PyObject = nil): PyStdDecimal = discard
+proc to_integral_value*(self: PyStdDecimal; rounding: PyObject = nil;
+                        context: PyObject = nil): PyStdDecimal = discard
+proc real*(self: PyStdDecimal): PyStdDecimal = discard
+proc imag*(self: PyStdDecimal): PyStdDecimal = discard
+proc from_float*(cls: PyClassOf[PyStdDecimal]; f: auto): PyStdDecimal = discard
+proc from_number*(cls: PyClassOf[PyStdDecimal]; number: auto): PyStdDecimal = discard
 
 # --- C's conversions ---------------------------------------------------------
 #
@@ -420,7 +602,7 @@ proc `+=`*[T](p: var ptr T; n: SomeInteger) = discard
 proc `-=`*[T](p: var ptr T; n: SomeInteger) = discard
 converter decayedAny*[N, T](x: array[N, T]): pointer = discard
 proc `[]=`*[T](p: ptr T; i: SomeInteger; v: T) = discard   ## `p[i] = v`
-proc `[]`*[T](p: ptr T; s: HSlice): PyBytes = discard
+proc `[]`*[T: char | uint8 | int8](p: ptr T; s: HSlice): PyBytes = discard
   ## `p[:n]`: the bytes of a C buffer
 
 proc `or`*[A, B](a: A; b: B): B = discard
@@ -428,13 +610,13 @@ proc `or`*[A, B](a: A; b: B): B = discard
   ## or two integers it is Nim's.)
 proc `and`*[A, B](a: A; b: B): B = discard
 
-proc `+`*(a: PyObject; b: auto): PyDyn = discard
-proc `-`*(a: PyObject; b: auto): PyDyn = discard
-proc `*`*(a: PyObject; b: auto): PyDyn = discard
-proc `/`*(a: PyObject; b: auto): PyDyn = discard
-proc `div`*(a: PyObject; b: auto): PyDyn = discard
-proc `mod`*(a: PyObject; b: auto): PyDyn = discard
-proc `-`*(a: PyObject): PyDyn = discard
+proc `+`*(a: PyObject; b: auto): PyObject = discard
+proc `-`*(a: PyObject; b: auto): PyObject = discard
+proc `*`*(a: PyObject; b: auto): PyObject = discard
+proc `/`*(a: PyObject; b: auto): PyObject = discard
+proc `div`*(a: PyObject; b: auto): PyObject = discard
+proc `mod`*(a: PyObject; b: auto): PyObject = discard
+proc `-`*(a: PyObject): PyObject = discard
 proc `+=`*(a: var PyObject; b: auto) = discard
 proc `-=`*(a: var PyObject; b: auto) = discard
 proc `*=`*(a: var PyObject; b: auto) = discard
@@ -455,6 +637,37 @@ proc `[]`*(a: PyObject; i, j: auto): PyDyn = discard   ## `a[i, j]`
 proc `[]=`*(a: PyObject; i, j, v: auto) = discard
 proc `[]`*(a: PyObject; i, j, k: auto): PyDyn = discard
 proc `[]=`*(a: PyObject; i, j, k, v: auto) = discard
+# (Said of each, so that `d[1]` is not read as a `str`'s, which a Python
+# object converts to.)
+template pyIndexed(T: typedesc) =
+  proc `[]`*(a: T; i: int): PyDyn = discard
+  proc `[]`*(a: T; i: BackwardsIndex): PyDyn = discard
+  proc `&`*(a: T; b: string): string
+    {.error: "a Python object and a str are not joined by `&`".}
+pyIndexed(PyTuple)
+pyIndexed(PyDict)
+proc `[]`*(a: PyBytes; i: int): PyByte = discard
+proc `[]`*(a: PyBytes; i: BackwardsIndex): PyByte = discard
+pyIndexed(PySet)
+proc `[]`*(a: PyTuple | PyBytes; s: HSlice): PyDyn = discard
+proc `&`*(a: PyList; b: string): string
+  {.error: "a Python object and a str are not joined by `&`".}
+
+# A `float`'s arithmetic gives a `float`, and an `int`'s an `int` (or, by
+# `/`, a `float`).
+template pyNumber(T, Other: typedesc) =
+  proc `+`*(a: T; b: Other): T = discard
+  proc `-`*(a: T; b: Other): T = discard
+  proc `*`*(a: T; b: Other): T = discard
+  proc `div`*(a: T; b: Other): T = discard
+  proc `mod`*(a: T; b: Other): T = discard
+  proc `/`*(a: T; b: Other): PyFloat = discard
+pyNumber(PyFloat, PyFloat)
+pyNumber(PyFloat, SomeNumber)
+pyNumber(PyInt, PyInt)
+pyNumber(PyInt, SomeInteger)
+proc `-`*(a: PyFloat): PyFloat = discard
+proc `-`*(a: PyInt): PyInt = discard
 proc `[]`*(a: PyList; s: HSlice): PyList = discard
 proc `[]`*(a: PyList; i: int | BackwardsIndex): PyDyn = discard
 iterator items*(a: PyObject): PyDyn = discard
@@ -481,27 +694,37 @@ proc add*(a: PyList; x: auto) = discard
 proc keys*(a: PyDict): PyList = discard
 proc values*(a: PyDict): PyList = discard
 proc toTable*[K, V](pairs: openArray[(K, V)]): PyDict = discard
+  ## `{k: v, ...}.toTable` is a dict literal.
 proc toTable*(d: PyDict): PyDict = discard
-iterator items*(a: ref RootObj): PyDyn = discard
-  ## a class's instance may be iterated (`__iter__`), and asked `x in it`
-proc contains*(a: ref RootObj; b: auto): bool = discard
 
 macro pySpread*(call: varargs[untyped]): untyped =
   ## `f(a, *args, **kwargs)`, which the checker writes as
-  ## `pySpread(f, a, *args, **kwargs)`: the arguments are read, and what
-  ## the call gives is any object.
+  ## `pySpread(f, a, *args, **kwargs)`: `f` is read, and so are the
+  ## arguments, but not against what `f` takes, which is known when it runs.
   result = newStmtList()
-  for i, arg in call:
-    var e = arg
-    if i == 0:
-      if e.kind != nnkDotExpr: continue   # (the callee's name)
-      e = e[0]
-    elif e.kind == nnkExprEqExpr: e = e[1]
+  let callee = call[0]
+  var name = callee
+  if callee.kind == nnkDotExpr:
+    result.add nnkDiscardStmt.newTree(callee[0])
+    name = callee[1]
+  if name.kind in {nnkIdent, nnkAccQuoted}:
+    let label = if name.kind == nnkIdent: name.strVal else: name.repr
+    let missing = nnkPragma.newTree(nnkExprColonExpr.newTree(ident"error",
+      newLit((if callee.kind == nnkDotExpr: "undeclared field: '"
+              else: "undeclared identifier: '") & label & "'")))
+    missing.copyLineInfo(name)
+    missing[0].copyLineInfo(name)
+    result.add quote do:
+      when not (declared(`name`) or compiles(`callee`)): `missing`
+  else:
+    result.add nnkDiscardStmt.newTree(callee)
+  for i in 1 ..< call.len:
+    var e = call[i]
+    if e.kind == nnkExprEqExpr: e = e[1]
     elif e.kind == nnkPrefix and (e[0].eqIdent("*") or e[0].eqIdent("**")):
       e = e[1]
     result.add nnkDiscardStmt.newTree(e)
   result.add newCall(bindSym"pyResult")
-  ## `{k: v, ...}.toTable` is a dict literal.
 
 proc className*[T: ref](x: T): string = discard
   ## `x.className` is `x.__class__.__name__`: the name of x's run-time class.
@@ -600,7 +823,7 @@ proc zip*(a: auto; rest: varargs[PyObject, toPy]): PyObject = discard
 proc sum*(x: PyObject): PyDyn = discard
 proc print*(args: varargs[PyObject, toPy]) = discard
 proc `**`*[T: SomeNumber](a: T; b: SomeNumber): T = discard
-proc `**`*(a: PyObject; b: auto): PyDyn = discard
+proc `**`*(a: PyObject; b: auto): PyObject = discard
 
 type CythonModule* = object
 const cython* = CythonModule()
@@ -686,3 +909,19 @@ proc `[]`*(a: PyDyn; i, j: auto): PyDyn = discard
 proc `[]=`*(a: PyDyn; i, j, v: auto) = discard
 proc `**`*(a: PyDyn; b: auto): PyDyn = discard
 {.pop.}
+
+# (A `bytes`' item is a number: its arithmetic, said of it for the same
+# reason.)
+proc `+`*(a: PyByte; b: auto): PyDyn = discard
+proc `-`*(a: PyByte; b: auto): PyDyn = discard
+proc `*`*(a: PyByte; b: auto): PyDyn = discard
+proc `div`*(a: PyByte; b: auto): PyDyn = discard
+proc `mod`*(a: PyByte; b: auto): PyDyn = discard
+proc `shl`*(a: PyByte; b: auto): PyDyn = discard
+proc `shr`*(a: PyByte; b: auto): PyDyn = discard
+proc `and`*(a: PyByte; b: auto): PyDyn = discard
+proc `or`*(a: PyByte; b: auto): PyDyn = discard
+proc `xor`*(a: PyByte; b: auto): PyDyn = discard
+proc `==`*(a: PyByte; b: auto): bool = discard
+proc `<`*(a: PyByte; b: auto): bool = discard
+proc `<=`*(a: PyByte; b: auto): bool = discard

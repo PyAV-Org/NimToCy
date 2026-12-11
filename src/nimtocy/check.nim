@@ -44,6 +44,10 @@ proc supportDir(): string =
 proc validModule(m: string): bool =
   m.len > 0 and m.allCharsInSet(IdentChars + {'/', '`'})
 
+const knownPyClasses = {"decimal.Decimal": "PyStdDecimal"}.toTable
+  ## Python's classes whose methods cy.nim declares, by where they are
+  ## imported from.
+
 proc rewritePyImports*(source: string): (string, bool) =
   ## Python modules have no Nim declarations: for the checker,
   ## `import py/math` becomes `let math = pyImport("math")` (a dynamic
@@ -79,8 +83,12 @@ proc rewritePyImports*(source: string): (string, bool) =
         if words[^1] in ["Iterator", "Iterable", "Literal"]: continue
           # (typing's, which cy.nim has)
         # A class, to use as a type and (as `NamePyClass`) as a value.
-        lets.add "type " & words[^1] & " = PyObject; let " & words[^1] &
-          "PyClass = PyClassOf[PyObject]()"
+        # (One of Python's own that cy.nim declares has its methods and no
+        # others; any other class is a Python object.)
+        let known = knownPyClasses.getOrDefault(
+          rest[0..<at].strip.replace("/", ".") & "." & words[0], "PyObject")
+        lets.add "type " & words[^1] & " = " & known & "; let " & words[^1] &
+          "PyClass = PyClassOf[" & known & "]()"
       line = indent & lets.join("; ")
       changed = true
   # `raise ValueError("...")`: see `pyRaised` in cy.nim. (Not a bare
@@ -269,7 +277,12 @@ type
     shift: Table[int, int]        ## by line: columns that an edit moved it
     pyNames: seq[string]          ## what it imports from Python modules
     drop: HashSet[int]            ## lines that the checker does not read
-    fields: HashSet[string]       ## its classes' fields of any Python object
+    iterated, asked: HashSet[string]
+      ## its classes with `__iter__` or `__getitem__`, and those too with
+      ## `__contains__`: `for x in it`, `x in it`
+    callables: Table[string, seq[string]]
+      ## each class's fields of any Python object, which may hold what is
+      ## called
     renamed: Table[string, string]  ## its names that the checker renames
     bases: Table[string, string]    ## the class that each class is `of`
     members: Table[string, HashSet[string]]  ## each class's fields
@@ -300,11 +313,97 @@ proc hasPragma(name: PNode; pragma: string): bool =
     if head.kind == nkIdent and cmpIgnoreStyle(head.ident.s, pragma) == 0:
       return true
 
+proc renameEdits(tree: PNode; lines: seq[string]; name, suffix: string):
+    seq[Edit] =
+  ## Where the module-level `name` is written in `tree`, in any of Nim's
+  ## spellings of it and inside an f-string, to add `suffix` there. Not
+  ## where the word is a keyword argument, a field or a method, nor in a
+  ## proc that has a parameter or a variable of that name.
+  let wanted = nimIdentNormalize(name)
+  var edits: seq[Edit]
+  proc word(l, c: int): string =
+    if l in 1 .. lines.len and c >= 0:
+      var e = c
+      while e < lines[l - 1].len and lines[l - 1][e] in IdentChars: inc e
+      result = lines[l - 1][c ..< e]
+  proc at(l, c: int) =
+    let w = word(l, c)
+    if w.len > 0 and nimIdentNormalize(w) == wanted and
+        (c == 0 or lines[l - 1][c - 1] notin IdentChars):
+      edits.add (l, c + w.len, 0, suffix)
+  proc isName(n: PNode): bool =
+    var n = n
+    while n.kind in {nkPragmaExpr, nkPostfix} and n.len > 0:
+      n = if n.kind == nkPostfix: n[1] else: n[0]
+    n.kind == nkIdent and nimIdentNormalize(n.ident.s) == wanted
+  proc declares(n: PNode; top: bool): bool =
+    ## Whether a proc's parameters or body declare the name.
+    case n.kind
+    of nkIdentDefs, nkConstDef, nkVarTuple:
+      for i in 0 ..< n.len - 2:
+        if isName(n[i]): return true
+    of nkForStmt:
+      for i in 0 ..< n.len - 2:
+        if isName(n[i]): return true
+        if n[i].kind == nkVarTuple and declares(n[i], false): return true
+    of nkProcDef, nkFuncDef, nkMethodDef, nkIteratorDef, nkLambda:
+      if not top: return false
+    else: discard
+    for i in 0 ..< n.safeLen:
+      if n[i].kind notin {nkIdent, nkEmpty} and declares(n[i], false):
+        return true
+  proc fstring(lit: PNode) =
+    let (l, start) = (lineOf(lit), colOf(lit) - 1)
+    if l notin 1 .. lines.len or start < 0: return
+    let text = lines[l - 1]
+    var c = text.find('"', start)
+    if c < 0 or text.continuesWith("\"\"\"", c): return
+    inc c
+    var depth = 0
+    while c < text.len and text[c] != '"':
+      if text[c] == '\\': inc c
+      elif text[c] == '{': inc depth
+      elif text[c] == '}': dec depth
+      elif depth > 0 and text[c] in IdentStartChars and
+          text[c - 1] notin IdentChars + {'.'}:
+        at(l, c)
+        while c + 1 < text.len and text[c + 1] in IdentChars: inc c
+      inc c
+  proc walk(n: PNode) =
+    case n.kind
+    of nkIdent:
+      if nimIdentNormalize(n.ident.s) == wanted: at(lineOf(n), colOf(n) - 1)
+    of nkExprEqExpr, nkExprColonExpr:
+      for i in 1 ..< n.len: walk(n[i])   # (not a keyword argument's name)
+    of nkDotExpr:
+      walk(n[0])                         # (not a field or a method)
+    of nkRecList:
+      for def in n:
+        if def.kind == nkIdentDefs:
+          walk(def[^2])
+          walk(def[^1])
+        else: walk(def)
+    of nkProcDef, nkFuncDef, nkMethodDef, nkIteratorDef, nkLambda:
+      if not declares(n, true):
+        for i in 0 ..< n.len: walk(n[i])
+    of nkPrefix:
+      if n.len == 2 and n[0].kind == nkIdent and n[0].ident.s == "&" and
+          n[1].kind in {nkStrLit .. nkTripleStrLit}:
+        fstring(n[1])
+      else:
+        for i in 0 ..< n.len: walk(n[i])
+    of nkCallStrLit:
+      if n[0].kind == nkIdent and n[0].ident.s in ["fmt", "f"]: fstring(n[1])
+    else:
+      for i in 0 ..< n.safeLen: walk(n[i])
+  walk(tree)
+  edits
+
 proc prepare(file, source: string): Module =
   result = Module(file: file, lines: source.splitLines,
     tree: parseNim(source, file).tree)
   for line in result.lines:
-    if "= PyClassOf[PyObject]()" in line:
+    if "PyClass = PyClassOf[" in line:
       for piece in line.strip.split("; "):
         let words = piece.splitWhitespace
         if words.len > 1 and words[0] == "type": result.pyNames.add words[1]
@@ -338,8 +437,8 @@ proc prepare(file, source: string): Module =
         while name.kind in {nkPragmaExpr, nkPostfix} and name.len > 0:
           name = if name.kind == nkPostfix: name[1] else: name[0]
         if name.kind == nkIdent:
-          result.edits.add (lineOf(name), colOf(name) - 1 + name.ident.s.len,
-            0, "Of" & toHex(fnv1a(file)))
+          result.edits.add renameEdits(result.tree, result.lines,
+            name.ident.s, "Of" & toHex(fnv1a(file)))
     for def in section:
       # A class is a `ref object`, with `{.pyclass.}` or not.
       if def.kind != nkTypeDef or def[^1].kind != nkRefTy or
@@ -366,7 +465,8 @@ proc prepare(file, source: string): Module =
             var name = field[i]
             while name.kind in {nkPostfix, nkPragmaExpr}:
               name = if name.kind == nkPostfix: name[1] else: name[0]
-            if name.kind == nkIdent: result.fields.incl name.ident.s
+            if name.kind == nkIdent:
+              result.callables.mgetOrPut(cls, @[]).add name.ident.s
         if field.kind == nkIdentDefs and field[^2].kind == nkIdent and
             field[^2].ident.s == "auto":
           # (an attribute of any type)
@@ -559,10 +659,11 @@ proc unpackEdits(m: var Module) =
   walk(m.tree)
   m.edits.add edits
 
-proc valueEdits(m: Module; classes, fields: HashSet[string]): seq[Edit] =
+proc valueEdits(m: Module; classes: HashSet[string]): seq[Edit] =
   ## Where `m` names one of `classes` as a value.
   var edits: seq[Edit]
   var caughtCount = 0
+  var typeTests = 0   # inside a `when`'s condition: `T is cint` is Nim's
   proc textAt(n: PNode; text: string): bool =
     let (l, c) = (lineOf(n), colOf(n) - 1)
     l in 1 .. m.lines.len and c >= 0 and m.lines[l - 1].continuesWith(text, c)
@@ -577,16 +678,35 @@ proc valueEdits(m: Module; classes, fields: HashSet[string]): seq[Edit] =
     if n.kind == nkCurly and n.len == 0: return   # `{}`: Nim's empty set
     let apart = c == 0 or m.lines[l - 1][c - 1] in {' ', '(', '[', '{', ','}
     edits.add (l, c, 0, (if apart: "@~" else: " @~"))
-  proc emptyList(n: PNode): bool =
+  proc emptyList(n: PNode; target: string): bool =
     # `x = []`, `let x: T = []`, `return []`: an empty list of whatever is
     # expected there (a `PyList` is not a `PyListOf[T]`).
-    result = n.kind == nkBracket and n.len == 0 and textAt(n, "[]")
-    if result: edits.add (lineOf(n), colOf(n) - 1, 2, "nil")
+    result = n.kind == nkBracket and n.len == 0 and textAt(n, "[]") and
+      target.len > 0
+    if result:
+      edits.add (lineOf(n), colOf(n) - 1, 2, "pyEmpty(" & target & ")")
+  proc written(n: PNode; before: PNode): string =
+    ## The text of `n`, which ends at the `=` before `before`, on its line.
+    var pos = (high(int), high(int))
+    firstPos(n, pos)
+    let (l, c) = (lineOf(before), colOf(before) - 1)
+    if pos[0] != l or l notin 1 .. m.lines.len or c > m.lines[l - 1].len:
+      return ""
+    let eq = m.lines[l - 1].rfind('=', 0, c - 1)
+    if eq <= pos[1] - 1 or m.lines[l - 1][eq + 1 ..< c].strip.len > 0:
+      return ""
+    m.lines[l - 1][pos[1] - 1 ..< eq].strip
   proc walk(n: PNode; inType: bool) =
     case n.kind
     of nkAsgn, nkReturnStmt:
       for i in 0 ..< n.len - 1: walk(n[i], inType)
-      if not emptyList(n[^1]): walk(n[^1], inType)
+      let target =
+        if n.kind == nkReturnStmt: "typeof(result)"
+        elif n[^1].kind == nkBracket and n[^1].len == 0 and
+            written(n[0], n[^1]).len > 0:
+          "typeof(" & written(n[0], n[^1]) & ")"
+        else: ""
+      if not emptyList(n[^1], target): walk(n[^1], inType)
     of nkBracket, nkCurly, nkTableConstr:
       if not inType: literal(n)
       for c in n: walk(c, inType)
@@ -619,7 +739,10 @@ proc valueEdits(m: Module; classes, fields: HashSet[string]): seq[Edit] =
           for i in 1 ..< def.len: walk(def[i], true)
     of nkIdentDefs, nkConstDef:
       walk(n[^2], true)
-      if n[^2].kind == nkEmpty or not emptyList(n[^1]): walk(n[^1], false)
+      let target = if n[^2].kind != nkEmpty and n[^1].kind == nkBracket and
+                    n[^1].len == 0: written(n[^2], n[^1])
+               else: ""
+      if not emptyList(n[^1], target): walk(n[^1], false)
     of nkVarTuple:
       walk(n[^1], false)
     of nkProcDef, nkFuncDef, nkMethodDef, nkIteratorDef, nkConverterDef,
@@ -663,7 +786,10 @@ proc valueEdits(m: Module; classes, fields: HashSet[string]): seq[Edit] =
         # `x == None` of any `x`: a `str` too
         edits.add (lineOf(n[0]), colOf(n[0]) - 1, 2,
           (if op == "==": "=@=" else: "!@="))
-      elif op in ["is", "isnot"] and not inType and textAt(n[0], op & " "):
+      elif op in ["is", "isnot"] and not inType and typeTests == 0 and
+          textAt(n[0], op) and (let after = colOf(n[0]) - 1 + op.len;
+            after >= m.lines[lineOf(n[0]) - 1].len or
+            m.lines[lineOf(n[0]) - 1][after] notin IdentChars):
         # Python's identity, of any two values
         edits.add (lineOf(n[0]), colOf(n[0]) - 1, op.len,
           (if op == "is": "=@=" else: "!@="))
@@ -673,25 +799,28 @@ proc valueEdits(m: Module; classes, fields: HashSet[string]): seq[Edit] =
     of nkExceptBranch:
       proc caught(e: PNode) =
         # A class that is no exception type of Nim's (one that the module
-        # makes or imports from Python) is caught as any exception.
-        if e.kind in {nkPar, nkTupleConstr}:
-          for part in e: caught(part)
-        # (`pyCaught` in cy.nim: the name is still read)
+        # makes or imports from Python) is caught as any exception: see
+        # `pyCaught` in cy.nim, which still reads the name.
+        var pos = (high(int), high(int))
+        firstPos(e, pos)
+        if pos[0] notin 1 .. m.lines.len: return
+        let start = pos[1] - 1
+        if e.kind in {nkPar, nkTupleConstr} and
+            start < m.lines[pos[0] - 1].len and m.lines[pos[0] - 1][start] == '(':
+          # `except (A, B)`
+          inc caughtCount
+          edits.add (pos[0], start, 1, "pyCaught(" & $caughtCount & ", ")
         elif e.kind == nkIdent and e.ident.s notin knownExceptions and
             textAt(e, e.ident.s):
           inc caughtCount
-          edits.add (lineOf(e), colOf(e) - 1, 0, "pyCaught(")
-          edits.add (lineOf(e), colOf(e) - 1 + e.ident.s.len, 0,
-            ", " & $caughtCount & ")")
-        elif e.kind == nkDotExpr and e[1].kind == nkIdent and
-            lineOf(e) in 1 .. m.lines.len:
-          var pos = (high(int), high(int))
-          firstPos(e, pos)
+          edits.add (pos[0], start, 0, "pyCaught(" & $caughtCount & ", ")
+          edits.add (pos[0], start + e.ident.s.len, 0, ")")
+        elif e.kind == nkDotExpr and e[1].kind == nkIdent:
           let last = colOf(e[1]) - 1 + e[1].ident.s.len
-          if pos[0] == lineOf(e[1]) and last > pos[1] - 1:
+          if pos[0] == lineOf(e[1]) and last > start:
             inc caughtCount
-            edits.add (pos[0], pos[1] - 1, 0, "pyCaught(")
-            edits.add (pos[0], last, 0, ", " & $caughtCount & ")")
+            edits.add (pos[0], start, 0, "pyCaught(" & $caughtCount & ", ")
+            edits.add (pos[0], last, 0, ")")
         else: walk(e, true)
       for i in 0 ..< n.len - 1:
         if n[i].kind == nkInfix and n[i].len == 3: caught(n[i][1])
@@ -734,23 +863,65 @@ proc valueEdits(m: Module; classes, fields: HashSet[string]): seq[Edit] =
             var pos = (high(int), high(int))
             firstPos(n[0], pos)
             if pos[0] in 1 .. m.lines.len:
+              # `pySpread(f, a, *args, **kwargs)`
               edits.add (pos[0], pos[1] - 1, 0, "pySpread(")
               edits.add (lineOf(last), colOf(last) - 1 + last.ident.s.len, 1,
                 ", ")
-              for i in 0 ..< n.len: walk(n[i], inType)
-              return
-          if n[0].kind == nkDotExpr and n[0][1].kind == nkIdent and
-              n[0][1].ident.s in fields and textAt(n[0][1], n[0][1].ident.s):
-            # `self.read(n)` calls what the field `read` holds: to Nim,
-            # `(self.read)(n)`.
-            var pos = (high(int), high(int))
-            firstPos(n[0], pos)
-            if pos[0] in 1 .. m.lines.len:
-              edits.add (pos[0], pos[1] - 1, 0, "(")
-              edits.add (lineOf(n[0][1]),
-                colOf(n[0][1]) - 1 + n[0][1].ident.s.len, 0, ")")
           walk(n[0], inType)
         for i in 1 ..< n.len: walk(n[i], inType)
+    of nkIfStmt:
+      # `if isinstance(x, C):` and `if x of C:`: in the branch, `x` is a
+      # `C` (see `pyNarrowed` in cy.nim).
+      for branch in n:
+        if branch.kind == nkElifBranch:
+          var test = branch[0]
+          while test.kind == nkPar and test.len == 1: test = test[0]
+          var x, cls: PNode
+          if test.kind in {nkCall, nkCommand} and test.len == 3 and
+              test[0].kind == nkIdent and test[0].ident.s == "isinstance":
+            (x, cls) = (test[1], test[2])
+          elif test.kind == nkInfix and test.len == 3 and
+              test[0].kind == nkIdent and test[0].ident.s == "of":
+            (x, cls) = (test[1], test[2])
+          var pos = (high(int), high(int))
+          let body = branch[^1]
+          var first = body
+          while first.kind == nkStmtList and first.len > 0:
+            var k = 0
+            while k < first.len - 1 and first[k].kind == nkCommentStmt: inc k
+            first = first[k]
+          firstPos(first, pos)
+          proc assigns(b: PNode; name: string): bool =
+            if b.kind in {nkAsgn, nkFastAsgn, nkIdentDefs, nkVarTuple} and
+                b.len > 0 and b[0].kind == nkIdent and b[0].ident.s == name:
+              return true
+            if b.kind == nkInfix and b.len == 3 and b[0].kind == nkIdent and
+                b[0].ident.s.endsWith("=") and
+                b[0].ident.s notin ["==", "<=", ">=", "!="] and
+                b[1].kind == nkIdent and b[1].ident.s == name:
+              return true   # (`x += 1`)
+            if b.kind in {nkHiddenAddr, nkAddr, nkCommand, nkCall}:
+              for c in b:
+                if c.kind == nkAddr: return true
+            for c in b:
+              if assigns(c, name): return true
+          if x != nil and x.kind == nkIdent and cls.kind == nkIdent and
+              cls.ident.s[0] in {'A' .. 'Z'} and
+              pos[0] in lineOf(branch[0]) + 1 .. m.lines.len and
+              m.lines[pos[0] - 1][0 ..< min(pos[1] - 1,
+                m.lines[pos[0] - 1].len)].strip.len == 0 and
+              not assigns(body, x.ident.s):
+            edits.add (pos[0], pos[1] - 1, 0, "let " & x.ident.s &
+              " {.used.} = pyNarrowed(" & x.ident.s & ", " &
+              m.renamed.getOrDefault(cls.ident.s, cls.ident.s) & "); ")
+        for c in branch: walk(c, inType)
+    of nkWhenStmt:
+      for branch in n:
+        if branch.kind == nkElifBranch:
+          inc typeTests
+          walk(branch[0], inType)
+          dec typeTests
+        walk(branch[^1], inType)
     of nkPtrTy:
       if textAt(n, "ptr Const[void]"):
         edits.add (lineOf(n), colOf(n) - 1, 15, "pointer")
@@ -770,12 +941,17 @@ proc valueEdits(m: Module; classes, fields: HashSet[string]): seq[Edit] =
 
 proc apply(lines: var seq[string]; edits: seq[Edit]) =
   ## (from the last to the first: an insertion moves what follows it)
-  var sorted = edits.deduplicate
-  # (at one place, `PyClass` goes after what renames the class)
+  var sorted = edits
+  # At one place, what is applied first ends up last: what closes or marks a
+  # name (`)`, `*`), then `PyClass`, then what renames the name.
+  proc rank(e: Edit): int =
+    if e.text.len > 0 and e.text[0] in {')', '*', ','}: 0
+    elif e.text == classSuffix: 1
+    elif e.text.endsWith("; "): 3   # (a statement before the line's own)
+    else: 2
   sorted.sort(proc (a, b: Edit): int =
     result = cmp((b.line, b.col), (a.line, a.col))
-    if result == 0:
-      result = cmp(a.text != classSuffix, b.text != classSuffix))
+    if result == 0: result = cmp(rank(a), rank(b)))
   for (l, c, cut, text) in sorted:
     if c > lines[l - 1].len: continue
     lines[l - 1] = lines[l - 1][0 ..< c] & text &
@@ -784,8 +960,6 @@ proc apply(lines: var seq[string]; edits: seq[Edit]) =
 proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
   ## Rewrites each module for the classes it uses as values: its own, those
   ## it imports from the others (with their `CPyClass`), and Python's.
-  var fields: HashSet[string]
-  for m in mods: fields.incl m.fields
   var byFile: Table[string, int]
   for i, m in mods: byFile[m.file] = i
   for i in 0 ..< mods.len:
@@ -805,7 +979,7 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
         if n.kind == nkPostfix: return   # exported: the modules share it
         let l = lineOf(n)
         if l in 1 .. lines.len and
-            ("PyClassOf[PyObject]()" in lines[l - 1] or
+            ("PyClass = PyClassOf[" in lines[l - 1] or
              "= pyImport(" in lines[l - 1]):
           return   # what is imported from Python: one name for them all
         let name = declName(n)
@@ -828,17 +1002,8 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
       for i in owners:
         let suffix = "In" & $i
         mods[i].renamed[name] = name & suffix
-        var edits: seq[Edit]
-        let lines = mods[i].lines
-        proc walk(n: PNode) =
-          if n.kind == nkIdent and n.ident.s == name:
-            let (l, c) = (lineOf(n), colOf(n) - 1)
-            if l in 1 .. lines.len and c >= 0 and
-                lines[l - 1].continuesWith(name, c):
-              edits.add (l, c + name.len, 0, suffix)
-          for k in 0 ..< n.safeLen: walk(n[k])
-        walk(mods[i].tree)
-        mods[i].edits.add edits
+        mods[i].edits.add renameEdits(mods[i].tree, mods[i].lines, name,
+          suffix)
   var allEdits: seq[seq[Edit]]
   var methods = newSeq[HashSet[string]](mods.len)
   var everyClass = toHashSet(builtinClasses)
@@ -846,17 +1011,37 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
     for (name, _) in m.classes: everyClass.incl name
   var methodsOf: Table[string, HashSet[string]]
   let mirror = mods   # (what the procs below read)
+  # What each module imports by name (`from m import C`, `C as D`), and the
+  # lines of its `import m`.
+  var named = newSeq[Table[string, string]](mods.len)
+  var plain = newSeq[seq[int]](mods.len)
+  for i in 0 ..< mods.len:
+    for n in mods[i].tree:
+      if n.kind == nkImportStmt: plain[i].add lineOf(n)
+      if n.kind != nkFromStmt: continue
+      for (at, target) in imports.getOrDefault(mods[i].file):
+        if at != lineOf(n) or target notin byFile: continue
+        for k in 1 ..< n.len:
+          var given, local = n[k]
+          if n[k].kind == nkInfix and n[k].len == 3:
+            given = n[k][1]
+            local = n[k][2]
+          if given.kind == nkIdent and local.kind == nkIdent and
+              given.ident.s in mods[byFile[target]].members:
+            named[i][local.ident.s] = $byFile[target] & ":" & given.ident.s
   proc classKey(i: int; name: string): string =
     ## The class that module `i` means by `name`: its own, one of a module
     ## it imports, or the only one of that name. (Two modules may each have
     ## a class of one name.)
     var owner = -1
     if name in mirror[i].members: owner = i
+    elif name in named[i]: return named[i][name]
     else:
-      for (_, target) in imports.getOrDefault(mirror[i].file):
-        if owner < 0 and target in byFile and
-            name in mirror[byFile[target]].members:
-          owner = byFile[target]
+      for line in plain[i]:
+        for (at, target) in imports.getOrDefault(mirror[i].file):
+          if owner < 0 and at == line and target in byFile and
+              name in mirror[byFile[target]].members:
+            owner = byFile[target]
       if owner < 0:
         for j in 0 ..< mirror.len:
           if name in mirror[j].members:
@@ -872,6 +1057,25 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
           n[paramsPos].kind != nkFormalParams:
         continue
       let params = n[paramsPos]
+      if n[bodyPos].kind == nkEmpty:
+        # A C function's array parameter is a pointer to its first item
+        # (`int f(const int v[4])`): any array or pointer of the item goes.
+        for i in 1 ..< params.len:
+          let p = params[i]
+          if p.kind != nkIdentDefs: continue
+          let ty = p[^2]
+          if ty.kind == nkBracketExpr and ty.len == 3 and
+              ty[0].kind == nkIdent and ty[0].ident.s == "array":
+            var first, item = (high(int), high(int))
+            firstPos(ty, first)
+            firstPos(ty[2], item)
+            if first[0] == item[0] and first[0] in 1 .. m.lines.len and
+                m.lines[first[0] - 1].continuesWith("array[", first[1] - 1):
+              let (el, ec) = closing(m.lines, first[0], first[1] - 1 + 5)
+              if el == first[0] and ec > item[1] - 1:
+                edits.add (first[0], first[1] - 1, item[1] - first[1],
+                  "ptr (")
+                edits.add (el, ec, 1, ")")
       for i in 1 ..< params.len:
         # `x: auto = nil` is any Python object
         let p = params[i]
@@ -885,8 +1089,15 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
         # the `/` and `*` of a signature take no argument
         if p.kind == nkIdentDefs and p[^1].kind == nkEmpty and
             p[^2].kind == nkIdent and p[^2].ident.s in ["PosOnly", "KwOnly"]:
-          edits.add (lineOf(p[^2]), colOf(p[^2]) - 1 + p[^2].ident.s.len, 0,
-            " = " & p[^2].ident.s & "()")
+          var here, next = (high(int), high(int))
+          firstPos(p, here)
+          if i + 1 < params.len: firstPos(params[i + 1], next)
+          if next[0] == here[0] and next[1] > here[1]:
+            # (left out, so that what follows it is where a call has it)
+            edits.add (here[0], here[1] - 1, next[1] - here[1], "")
+          else:
+            edits.add (lineOf(p[^2]), colOf(p[^2]) - 1 + p[^2].ident.s.len,
+              0, " = " & p[^2].ident.s & "()")
       # A class's methods are its attributes to Python: there for every
       # module that has an instance, exported or not.
       if params.len < 2 or params[1].kind != nkIdentDefs: continue
@@ -927,7 +1138,7 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
             if m.lines[l - 1].continuesWith(n[i].ident.s, c):
               edits.add (l, c + n[i].ident.s.len, 0,
                 ", " & n[i].ident.s & classSuffix)
-    allEdits.add edits & valueEdits(m, classes, fields)
+    allEdits.add edits & valueEdits(m, classes)
   # What only a class's subclasses have is there for an instance that the
   # class is declared for: Python looks when it runs. (Not for a class
   # whose root is Python's: that is dynamic already.)
@@ -957,6 +1168,13 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
       for name in membersOf[cls]:
         if name notin own and name.len > 0 and name[0] != '=':
           addedTo.mgetOrPut(line[k], initHashSet[string]()).incl name
+  for i in 0 ..< mods.len:
+    for (cls, _) in mods[i].classes:
+      let has = methodsOf.getOrDefault($i & ":" & cls)
+      # (`iterator items` is `__iter__`, `[]` is `__getitem__`)
+      if "[]" in has and "items" notin has: mods[i].iterated.incl cls
+      if ("[]" in has or "items" in has) and "contains" notin has:
+        mods[i].asked.incl cls
   for i in 0 ..< mods.len:
     for (cls, _) in mods[i].classes:
       let key = $i & ":" & cls
@@ -1032,14 +1250,14 @@ proc layOut(members: seq[Module]; imports: Imports;
   ## their classes, a forward declaration of each proc (those of two
   ## members may call each other), then the rest of each. `origins` gets
   ## where each of its lines is from.
-  var head, late, types, values, forward, rest: seq[(string, Origin)]
+  var head, late, types, values, forward, iters, rest: seq[(string, Origin)]
   var extras: HashSet[string]
   var pyImports: HashSet[string]
   var declared: HashSet[string]   # the types and procs of the members
   let files = members.mapIt(it.file)
   for m in members:
     for n in m.tree:
-      if "= PyClassOf[PyObject]()" in m.lines[lineOf(n) - 1]:
+      if "PyClass = PyClassOf[" in m.lines[lineOf(n) - 1]:
         continue   # (an import from Python, rewritten)
       if n.kind == nkTypeSection:
         for def in n:
@@ -1066,7 +1284,15 @@ proc layOut(members: seq[Module]; imports: Imports;
     proc put(part: var seq[(string, Origin)]; first, last: int) =
       for l in first .. last:
         if l notin m.drop:
-          part.add (lines[l - 1], (file, l, m.shift.getOrDefault(l)))
+          # (what narrows a name stands before the line's own text)
+          var shift = m.shift.getOrDefault(l)
+          let narrowed = lines[l - 1].find(" {.used.} = pyNarrowed(")
+          if narrowed >= 0 and lines[l - 1].strip.startsWith("let "):
+            let ends = lines[l - 1].find("); ", narrowed)
+            if ends >= 0:
+              shift += ends + 3 - (lines[l - 1].len - lines[l - 1].strip(
+                trailing = false).len)
+          part.add (lines[l - 1], (file, l, shift))
     if starts.len > 0: put(rest, 1, starts[0] - 1)
     else: put(rest, 1, lines.len)
     for (target, line) in m.extra:
@@ -1082,6 +1308,16 @@ proc layOut(members: seq[Module]; imports: Imports;
       values.add ("converter nimtocyDyn" & name.replace("_", "U") &
         "*(x: PyDyn): " &
         written(name) & " = discard", (file, line, 0))
+      if given in m.iterated:
+        values.add ("iterator items*(a: " & written(name) & "): PyDyn = discard",
+          (file, line, 0))
+      if given in m.asked:
+        values.add ("proc contains*(a: " & written(name) &
+          "; b: auto): bool = discard", (file, line, 0))
+      for field in m.callables.getOrDefault(given):
+        # `self.read(n)` calls what the field `read` holds.
+        values.add ("template " & written(field) & "*(self: " & written(name) &
+          "; args: varargs[untyped]): PyDyn = pyResult()", (file, line, 0))
       if given in m.added:
         # (see `pySubMember` in cy.nim)
         let call = "untyped = pySubMember(" & name.escape & ", self, field, "
@@ -1098,7 +1334,7 @@ proc layOut(members: seq[Module]; imports: Imports;
       let first = starts[i]
       let last = if i + 1 < starts.len: starts[i + 1] - 1 else: lines.len
       let line = lines[first - 1]
-      if "= pyImport(" in line or "= PyClassOf[PyObject]()" in line:
+      if "= pyImport(" in line or "PyClass = PyClassOf[" in line:
         # (`import py/sys`, rewritten, which may be several statements on
         # its line: once for the whole module)
         if first in pyLines: continue
@@ -1143,6 +1379,10 @@ proc layOut(members: seq[Module]; imports: Imports;
               types.add ("  " & lines[l - 1], (file, l, 2))
         else:
           put(rest, first, last)
+      of nkIteratorDef:
+        # (An iterator has no forward declaration: it goes before the procs
+        # that loop over it, whichever file they are in.)
+        put(iters, first, last)
       else:
         let decl = forwardDecl(n)
         if decl.len > 0: forward.add (decl, (file, lineOf(n), 0))
@@ -1150,7 +1390,7 @@ proc layOut(members: seq[Module]; imports: Imports;
   var text = @[reorder]
   origins = @[("", 0, 0)]
   for part in [head, late, @[("type", ("", 0, 0))], types, values, forward,
-               rest]:
+               iters, rest]:
     if types.len == 0 and part.len == 1 and part[0][0] == "type": continue
     for (line, origin) in part:
       text.add line
