@@ -689,11 +689,62 @@ proc genericDotEdits(m: var Module) =
       walk(n[bodyPos])
   m.edits.add edits
 
+const neverNil = ["PyStr", "PyList", "PyDict", "PyTuple", "PyListOf",
+  "PyDictOf", "PyTupleOf", "PyInt", "PyFloat", "int", "float", "float64",
+  "PyBytes", "PySet", "PySetOf", "PyBool", "bool", "PyKwargs"]   ## (see `pyNilOf` in cy.nim)
+
+proc scopeEdits(m: var Module) =
+  ## A name that `(a, b) = value` declares is the whole proc's, as Python's
+  ## is, where Nim's ends with the block. So a later `name = value` of such
+  ## a name is written `pyAssignOne name, value`, which declares it again
+  ## where the first is out of reach: see cy.nim.
+  let lines = m.lines
+  var edits: seq[Edit]
+  proc targets(n: PNode; names: var HashSet[string]) =
+    if n.kind == nkAsgn and n[0].kind in {nkPar, nkTupleConstr} and
+        n[0].len > 1:
+      for t in n[0]:
+        if t.kind == nkIdent: names.incl t.ident.s
+    for i in 0 ..< n.safeLen: targets(n[i], names)
+  proc assigns(n: PNode; names: HashSet[string]) =
+    if n.kind == nkAsgn and n[0].kind == nkIdent and n[0].ident.s in names:
+      let (l, c) = (lineOf(n[0]), colOf(n[0]) - 1)
+      if l in 1 .. lines.len:
+        let line = lines[l - 1]
+        var eq = c + n[0].ident.s.len
+        while eq < line.len and line[eq] == ' ': inc eq
+        if line.continuesWith(n[0].ident.s, c) and eq < line.len and
+            line[eq] == '=' and (eq + 1 >= line.len or line[eq + 1] != '='):
+          edits.add (l, c, 0, "pyAssignOne ")
+          edits.add (l, eq, 1, ",")
+    for i in 0 ..< n.safeLen: assigns(n[i], names)
+  proc routines(n: PNode) =
+    if n.kind in {nkProcDef, nkFuncDef, nkMethodDef, nkIteratorDef} and
+        n[bodyPos].kind != nkEmpty:
+      var names: HashSet[string]
+      targets(n[bodyPos], names)
+      if names.len > 0: assigns(n[bodyPos], names)
+    else:
+      for i in 0 ..< n.safeLen: routines(n[i])
+  routines(m.tree)
+  m.edits.add edits
+
 proc unpackEdits(m: var Module) =
   ## Python unpacks any object: `a, (b, c) = x`, `for a, (b, c) in xs`. Nim
   ## unpacks a tuple, so the checker has the object give one (see cy.nim).
   var edits: seq[Edit]
   let lines = m.lines
+  var literals: HashSet[string]   # the names of `let T = Literal[...]`
+  for section in m.tree:
+    if section.kind in {nkLetSection, nkConstSection}:
+      for def in section:
+        if def.kind in {nkIdentDefs, nkConstDef} and
+            def[^1].kind == nkBracketExpr and def[^1][0].kind == nkIdent and
+            def[^1][0].ident.s == "Literal":
+          for i in 0 ..< def.len - 2:
+            var name = def[i]
+            if name.kind == nkPostfix: name = name[1]
+            if name.kind == nkIdent: literals.incl name.ident.s
   proc at(n: PNode; text: string) =
     var pos = (high(int), high(int))
     firstPos(n, pos)
@@ -727,6 +778,58 @@ proc unpackEdits(m: var Module) =
                               else: shape(n, n.len - 2)) & "] ")
     elif n.kind in {nkLetSection, nkVarSection}:
       for def in n:
+        # `let v: MemoryView[T] = obj` asks `obj` for its buffer: see
+        # `pyView` in cy.nim.
+        if def.kind == nkIdentDefs and def[^1].kind != nkEmpty and
+            def[^2].kind == nkBracketExpr and def[^2].len == 2 and
+            def[^2][0].kind == nkIdent and
+            def[^2][0].ident.s in ["MemoryView", "MemoryViewC"]:
+          let (l, c) = (lineOf(def[^2][0]), colOf(def[^2][0]) - 1)
+          let open = c + def[^2][0].ident.s.len
+          if l in 1 .. lines.len and open < lines[l - 1].len and
+              lines[l - 1][open] == '[':
+            let stop = closing(lines, l, open)
+            if stop[0] == l:
+              at(def[^1], "pyView[" & lines[l - 1][open + 1 ..< stop[1]] &
+                "] ")
+        # `var s: PyStr = nil` is no str, and so a list, a dict, a tuple and a
+        # number:
+        # see `pyNilOf` in cy.nim.
+        if def.kind == nkIdentDefs and def[^1].kind == nkNilLit:
+          # (where the type is not one to wrap, the error is put before the
+          # `nil`)
+          let ty = def[^2]
+          let said =
+            if ty.kind in {nkPar, nkTupleConstr} and ty.len > 1: "Tuple"
+            elif ty.kind == nkIdent and ty.ident.s == "bytearray": "bytearray"
+            elif ty.kind == nkIdent and ty.ident.s in literals: "LiteralName"
+            elif ty.kind == nkBracketExpr and ty[0].kind == nkIdent and
+                ty[0].ident.s == "Literal": "Literal"
+            else: ""
+          let (vl, vc) = (lineOf(def[^1]), colOf(def[^1]) - 1)
+          if said.len > 0 and vl in 1 .. lines.len and
+              lines[vl - 1].continuesWith("nil", vc):
+            var value = "nil"
+            if said == "Tuple":
+              # (a tuple takes no `nil`: its default is read after the error)
+              let (tl, tc) = (lineOf(ty), colOf(ty) - 1)
+              let stop = closing(lines, tl, tc)
+              value = if stop[0] == tl: "default(" &
+                lines[tl - 1][tc .. stop[1]] & ")" else: ""
+            if value.len > 0:
+              edits.add (vl, vc, 3, "(pyNilIs" & said & "(); " & value & ")")
+          var head = def[^2]
+          if head.kind == nkBracketExpr and head.len > 1: head = head[0]
+          if head.kind == nkIdent and head.ident.s in neverNil:
+            let (l, c) = (lineOf(head), colOf(head) - 1)
+            if l in 1 .. lines.len and
+                lines[l - 1].continuesWith(head.ident.s, c):
+              var stop = (l, c + head.ident.s.len - 1)
+              if def[^2].kind == nkBracketExpr:
+                stop = closing(lines, l, c + head.ident.s.len)
+              if stop[0] == l:
+                edits.add (l, c, 0, "pyNilOf(")
+                edits.add (l, stop[1] + 1, 0, ")")
         if def.kind == nkVarTuple and def.len >= 3 and
             def[^1].kind notin {nkEmpty, nkTupleConstr, nkPar}:
           at(def[^1], "pyUnpack[" & shape(def, def.len - 2) & "] ")
@@ -813,6 +916,20 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
       for c in n: walk(c, inType)
     of nkStmtListExpr:
       if not inType and n.len == 1 and n[0].kind == nkForStmt: literal(n)
+      if not inType and n.len == 1 and
+          n[0].kind in {nkIfExpr, nkIfStmt} and n[0].len > 1 and
+          textAt(n, "("):
+        # `(if c: FLAG else: 0)`: C's enum or an integer, which are one to
+        # C. See `pyIfInt` in cy.nim.
+        proc value(branch: PNode): PNode =
+          result = branch[^1]
+          while result.kind == nkStmtList and result.len == 1:
+            result = result[0]
+        var later = false
+        for k in 1 ..< n[0].len:
+          if value(n[0][k]).kind in {nkIntLit .. nkUInt64Lit}: later = true
+        if later and value(n[0][0]).kind notin {nkIntLit .. nkUInt64Lit}:
+          edits.add (lineOf(n), colOf(n) - 1, 0, "pyIfInt")
       for c in n: walk(c, inType)
     of nkIdent:
       if inType and n.ident.s == "bytearray" and textAt(n, "bytearray"):
@@ -871,7 +988,15 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
         if stop[0] > 0:
           edits.add (l, c, 0, "typeof(")
           edits.add (stop[0], stop[1] + 1, 0, ")")
-      if head == "OrNone" and n.len == 2 and textAt(n[0], "OrNone["):
+      if head == "OrNone" and n.len == 2 and textAt(n[0], "OrNone[") and
+          n[1].kind == nkIdent and n[1].ident.s == "PyObject" and
+          closing(m.lines, lineOf(n[0]), colOf(n[0]) - 1 + 6)[0] > 0:
+        # any object may be none already: see `pyOrNoneObject` in cy.nim
+        let (l, c) = (lineOf(n[0]), colOf(n[0]) - 1)
+        let stop = closing(m.lines, l, c + 6)
+        edits.add (l, c, 7, "pyOrNoneObject(")
+        edits.add (stop[0], stop[1], 1, ")")
+      elif head == "OrNone" and n.len == 2 and textAt(n[0], "OrNone["):
         # `OrNone[T]` is `T`, which may be `nil`: written so, a subclass's
         # goes where its base's is expected. (To Nim, `G[Sub]` is no `G[Base]`.)
         let (l, c) = (lineOf(n[0]), colOf(n[0]) - 1)
@@ -1690,6 +1815,7 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
     fstringEdits(mods[^1])
     unpackEdits(mods[^1])
     genericDotEdits(mods[^1])
+    scopeEdits(mods[^1])
   classesAsValues(mods, imports, root)
   for c, members in cycles(all, imports):
     let path = root / ("nimtocy_cycle" & $c & ".nim")
@@ -1726,6 +1852,7 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
     "--warning:Deprecated:off",
     # (A Python exception class is an `Exception`.)
     "--warning:InheritFromException:off",
+    "--warning:ImplicitDefaultValue:off",
     "--import:" & (support / "nimtocy" / "cy.nim")]
   # A module is looked for where the translator looks: beside the files,
   # then in the search paths. The copies come first.

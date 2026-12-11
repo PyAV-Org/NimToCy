@@ -214,6 +214,7 @@ type
     pyValues: HashSet[string]
       ## normalized names of Python values a type may name: module-level
       ## variables (`let T = Literal[...]`) and names imported from `py/`
+    literalNames: HashSet[string]    ## those of `let T = Literal[...]`
     pyImports, cimportsPy, cimportsPxd: seq[string]
     importedProcs: Table[string, (string, string, string)]
       ## from-imported proc -> (its line's start in cimportsPy, name, module)
@@ -819,6 +820,9 @@ proc resolveType(t: var Translator; n: PNode): CyType =
     of "Memoryview": newMemView(t.resolveType(n[1]))
     of "Memoryviewc": newMemView(t.resolveType(n[1]), contiguous = true)
     of "Ornone":
+      if n[1].kind == nkIdent and n[1].ident.s == "PyObject":
+        t.fail(n, "`OrNone[PyObject]` is `PyObject`, which may be none " &
+          "already")
       let inner = t.resolveType(n[1])
       if inner == nil: newPy("object | None") else: orNoneOf(inner)
     of "seq": listType
@@ -1989,6 +1993,10 @@ proc collect(t: var Translator; module: PNode) =
         if d.kind in {nkIdentDefs, nkConstDef} and
             not (cythonCall(d[^1], "struct") or cythonCall(d[^1], "typedef")):
           for nameNode in d.sons[0..^3]: t.pyValues.incl norm(identText(nameNode))
+          if d[^1].kind == nkBracketExpr and d[^1][0].kind == nkIdent and
+              d[^1][0].ident.s == "Literal":
+            for nameNode in d.sons[0..^3]:
+              t.literalNames.incl norm(identText(nameNode))
   for ti in t.typeOrder: t.fillType(ti)
   for i, n in module:
     case n.kind
@@ -4006,6 +4014,28 @@ proc varSection(t: var Translator; n: PNode; ind: int) =
       var typ = if declared: t.resolveType(d[^2]) else: nil
       if typ != nil and typ.kind == tkVoid: typ = nil
       let value = d[^1]
+      if value.kind == nkNilLit and typ != nil and not typ.orNone:
+        # (never nil: a str, bytes, a list, a dict, a set, a tuple, a number,
+        # a bool and one of a `Literal`'s values)
+        var head = d[^2]
+        while head.kind == nkBracketExpr and head.len > 0: head = head[0]
+        let written = if head.kind == nkIdent: head.ident.s else: ""
+        let py = typ.pyName.split('[')[0]
+        let hint = "; write `OrNone[" & (if written.len > 0: written
+          else: "(A, B)") & "]` for one that may be"
+        if written in ["bytearray", "PyKwargs"]:
+          t.fail(d, "`" & written & "` is never nil" & hint)
+        elif written in ["int", "float", "float64", "bool"]:
+          t.fail(d, "`" & written & "` is never nil")
+        elif written == "Literal" or norm(typ.pyName) in t.literalNames:
+          t.fail(d, "a `Literal` is never nil" & (if written == "Literal": ""
+            else: hint))
+        elif head.kind in {nkPar, nkTupleConstr} and typ.kind == tkPy:
+          t.fail(d, "a tuple type is never nil" & hint)
+        elif typ.kind == tkPy and py in ["str", "bytes", "bytearray", "list",
+            "dict", "set", "tuple", "int", "float", "bool"]:
+          t.fail(d, "`" & (if written.len > 0: written
+            else: "Py" & capitalizeAscii(py)) & "` is never nil" & hint)
       let inferred = if typ == nil and value.kind != nkEmpty: t.typeOfExpr(value)
                      else: nil
       # A Nim type inferred from a non-literal value is declared (it is what

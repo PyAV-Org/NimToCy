@@ -526,6 +526,31 @@ template `.()`*(s: string; field: untyped; args: varargs[untyped]): PyDyn =
 template `.()`*(s: char; field: untyped; args: varargs[untyped]): PyDyn =
   ## (and those of one of its characters, a `str` to Python: `s[0].upper()`)
   pyResult()
+proc `not`*[T: enum](x: T): cint = discard   ## `flags and not FLAG`: C's `~`
+proc pyView*[T](x: auto): ptr UncheckedArray[T] = discard
+  ## `let v: MemoryView[T] = obj`, which the checker writes as
+  ## `= pyView[T] obj`: the buffer of a Python object, or of a class's.
+# (`view = obj` of a view declared before: a converter cannot be of any
+# item, so here are C's numbers.)
+template pyViewOf(T: untyped; name: untyped) =
+  converter name*(x: PyObject): ptr UncheckedArray[T] = discard
+pyViewOf(uint8, pyViewU8)
+pyViewOf(int8, pyViewI8)
+pyViewOf(char, pyViewChar)
+pyViewOf(int16, pyViewI16)
+pyViewOf(uint16, pyViewU16)
+pyViewOf(int32, pyViewI32)
+pyViewOf(uint32, pyViewU32)
+pyViewOf(int64, pyViewI64)
+pyViewOf(uint64, pyViewU64)
+pyViewOf(float32, pyViewF32)
+pyViewOf(float64, pyViewF64)
+proc `[]`*[T; U, V](a: UncheckedArray[T];
+                    s: HSlice[U, V]): ptr UncheckedArray[T] = discard
+  ## a part of a memory view: `v[a ..< b]` (Nim reads `v` through its
+  ## pointer before it looks here)
+proc `[]=`*[T; U, V](a: UncheckedArray[T]; s: HSlice[U, V];
+                     value: auto) = discard
 converter enumTruth*[T: enum](x: T): bool = discard
 converter enumPyBool*[T: enum](x: T): PyBool = discard   ## `bool(flags)`
   ## C's enum as a condition: `if flags and AV_FLAG:`
@@ -542,6 +567,47 @@ proc pyAutoError(at: NimNode; what, shift: string): NimNode =
   call.setLineInfo(info.filename, info.line, info.column - shift.len)
   newCall(ident"typeof",
     nnkStmtListExpr.newTree(call, newCall(bindSym"PyObject")))
+template pyNeverNil(name, said: untyped; hint = true) =
+  proc name*() {.error: "`" & said & "` is never nil" & (when hint: "; write `OrNone[" & said & "]` for one that may be" else: "").}
+pyNeverNil(pyNilIsPyStr, "PyStr")
+pyNeverNil(pyNilIsPyList, "PyList")
+pyNeverNil(pyNilIsPyDict, "PyDict")
+pyNeverNil(pyNilIsPyTuple, "PyTuple")
+pyNeverNil(pyNilIsPyListOf, "PyListOf")
+pyNeverNil(pyNilIsPyDictOf, "PyDictOf")
+pyNeverNil(pyNilIsPyTupleOf, "PyTupleOf")
+pyNeverNil(pyNilIsPyInt, "PyInt")
+pyNeverNil(pyNilIsPyFloat, "PyFloat")
+pyNeverNil(pyNilIsint, "int", false)
+pyNeverNil(pyNilIsfloat, "float", false)
+pyNeverNil(pyNilIsfloat64, "float64", false)
+pyNeverNil(pyNilIsPyBytes, "PyBytes")
+pyNeverNil(pyNilIsbytearray, "bytearray")
+pyNeverNil(pyNilIsPySet, "PySet")
+pyNeverNil(pyNilIsPySetOf, "PySetOf")
+pyNeverNil(pyNilIsPyBool, "PyBool")
+pyNeverNil(pyNilIsbool, "bool", false)
+pyNeverNil(pyNilIsPyKwargs, "PyKwargs")
+proc pyNilIsTuple*() {.error: "a tuple type is never nil; write `OrNone[(A, B)]` for one that may be".}
+proc pyNilIsLiteral*() {.error: "a `Literal` is never nil".}
+proc pyNilIsLiteralName*() {.error: "a `Literal` is never nil; write `OrNone[T]` of its name for one that may be".}
+proc pyOrNoneObjectIs*() {.error: "`OrNone[PyObject]` is `PyObject`, which may be none already".}
+macro pyOrNoneObject*(at: untyped): untyped =
+  ## `OrNone[PyObject]`, which the checker writes as `pyOrNoneObject(PyObject)`.
+  pyAutoError(at, "pyOrNoneObjectIs", "pyOrNoneObject(")
+macro pyNilOf*(at: untyped): untyped =
+  ## `var s: PyStr = nil`, which the checker writes as
+  ## `var s: pyNilOf(PyStr) = nil`: an error there, and a str after it. So
+  ## for a list, a dict, a tuple and a number; an `OrNone[T]` may be nil.
+  var head = at
+  if head.kind == nnkBracketExpr: head = head[0]
+  let info = head.lineInfoObj
+  let callee = ident("pyNilIs" & head.strVal)
+  callee.setLineInfo(info.filename, info.line, info.column - len("pyNilOf("))
+  let call = newCall(callee)
+  call.setLineInfo(info.filename, info.line, info.column - len("pyNilOf("))
+  newCall(ident"typeof",
+    nnkStmtListExpr.newTree(call, newCall(ident"default", at)))
 macro pyAutoNil*(at: untyped): untyped =
   ## `x: auto = nil`, which the checker writes as `x: pyAutoNil(auto) = nil`.
   ## Nim's `auto` is the type of the argument, and `nil` has none.
@@ -563,6 +629,28 @@ macro pyDotOf*(o: typed; field: untyped; args: varargs[untyped]): untyped =
   result = newCall(dot)
   for arg in args: result.add arg
   result.copyLineInfo(field)
+
+template pyFitInt*(T: typedesc; value: untyped): untyped =
+  when T is enum: default(T) else: value
+macro pyIfInt*(e: untyped): untyped =
+  ## `(if c: FLAG else: 0)`, which the checker writes as
+  ## `pyIfInt(if c: FLAG else: 0)`: where the first branch is C's enum, an
+  ## integer of a later one is taken for it, as C takes it.
+  result = e
+  var cond = e
+  while cond.kind in {nnkPar, nnkStmtList, nnkStmtListExpr} and cond.len == 1:
+    cond = cond[0]
+  if cond.kind notin {nnkIfExpr, nnkIfStmt} or cond.len < 2: return
+  proc value(branch: NimNode): NimNode =
+    result = branch[^1]
+    while result.kind == nnkStmtList and result.len == 1: result = result[0]
+  let first = value(cond[0])
+  for k in 1 ..< cond.len:
+    let v = value(cond[k])
+    if v.kind in {nnkIntLit .. nnkUInt64Lit}:
+      let fitted = newCall(bindSym"pyFitInt", newCall(ident"typeof", first), v)
+      fitted.copyLineInfo(v)
+      cond[k][^1] = fitted
 
 macro pyStarred*(items: varargs[untyped]): untyped =
   ## `(a, b, *rest)`, which the checker writes as `pyStarred(a, b, *rest)`:
@@ -598,6 +686,21 @@ macro pyAssignEach*(targets, value: untyped): untyped =
     result.add quote do:
       when `whole` is tuple: `t` = `whole`[`i`]
       else: `t` = pyResult()
+
+macro pyAssignOne*(target, value: untyped): untyped =
+  ## `name = value`, which the checker writes as `pyAssignOne name, value`
+  ## for a name that `(a, b) = value` declares elsewhere in the proc: where
+  ## that one is out of reach (Nim's ends with its block, Python's with the
+  ## proc), the name is declared here, of its value's type.
+  let fresh = nnkVarSection.newTree(
+    nnkIdentDefs.newTree(target, newEmptyNode(), value))
+  fresh.copyLineInfo(value)
+  fresh[0].copyLineInfo(value)
+  let plain = nnkAsgn.newTree(target, value)
+  plain.copyLineInfo(target)
+  result = quote do:
+    when compiles((`target` = default(typeof(`target`)))): `plain`
+    else: `fresh`
 
 # --- Python classes ---------------------------------------------------------
 

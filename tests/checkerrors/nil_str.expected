@@ -1,0 +1,21 @@
+nil_str.nim(34, 18) Error: `OrNone[PyObject]` is `PyObject`, which may be none already
+nil_str.nim(4, 10) Error: `PyStr` is never nil; write `OrNone[PyStr]` for one that may be
+nil_str.nim(7, 13) Error: `PyStr` is never nil; write `OrNone[PyStr]` for one that may be
+nil_str.nim(8, 14) Error: `PyList` is never nil; write `OrNone[PyList]` for one that may be
+nil_str.nim(9, 14) Error: `PyDict` is never nil; write `OrNone[PyDict]` for one that may be
+nil_str.nim(10, 13) Error: `PyTuple` is never nil; write `OrNone[PyTuple]` for one that may be
+nil_str.nim(11, 14) Error: `PyListOf` is never nil; write `OrNone[PyListOf]` for one that may be
+nil_str.nim(12, 14) Error: `PyInt` is never nil; write `OrNone[PyInt]` for one that may be
+nil_str.nim(13, 14) Error: `PyFloat` is never nil; write `OrNone[PyFloat]` for one that may be
+nil_str.nim(14, 10) Error: `int` is never nil
+nil_str.nim(15, 10) Error: `float` is never nil
+nil_str.nim(16, 10) Error: `float64` is never nil
+nil_str.nim(17, 12) Error: `PyBytes` is never nil; write `OrNone[PyBytes]` for one that may be
+nil_str.nim(18, 24) Error: `bytearray` is never nil; write `OrNone[bytearray]` for one that may be
+nil_str.nim(19, 13) Error: `PySet` is never nil; write `OrNone[PySet]` for one that may be
+nil_str.nim(20, 14) Error: `PySetOf` is never nil; write `OrNone[PySetOf]` for one that may be
+nil_str.nim(21, 13) Error: `PyBool` is never nil; write `OrNone[PyBool]` for one that may be
+nil_str.nim(22, 11) Error: `bool` is never nil
+nil_str.nim(23, 16) Error: `PyKwargs` is never nil; write `OrNone[PyKwargs]` for one that may be
+nil_str.nim(24, 30) Error: a tuple type is never nil; write `OrNone[(A, B)]` for one that may be
+nil_str.nim(25, 21) Error: a `Literal` is never nil; write `OrNone[T]` of its name for one that may be

@@ -3,6 +3,8 @@
 import cython
 import time
 import logging
+from cython.cimports.libc.stdbool import bool as c_bool
+from cython.cimports.libc.stdint import uint8_t
 
 
 @cython.cclass
@@ -118,3 +120,41 @@ def emit(level: cython.int, message: str, extra):
 
 def emitted():
     emit(1, "m", 3)
+
+
+def masked(
+    flags: cython.int,
+    keep: c_bool,
+    a: c_bool = False,
+    b: c_bool = False,
+) -> cython.int:
+    """C's enum is an integer: `not` of one, and beside one in an `if`."""
+    cleared: cython.int = flags & ~GAP_QSCALE
+    extra: cython.int = GAP_QSCALE if keep else 0
+    return cleared | extra
+
+
+def copied(source: object, first: cython.size_t, count: cython.size_t) -> cython.int:
+    """A memory view is asked of an object, and a part of it of the view."""
+    view: uint8_t[:] = source
+    other: uint8_t[:] = source
+    other[first:first + count] = view[first:first + count]
+    return cython.cast(cython.int, view[0])
+
+
+@cython.cfunc
+def sized(n: cython.uint, kind: str) -> object:
+    return kind
+
+
+@cython.cfunc
+def scoped(name: str, table: dict[str, tuple[cython.uint, str]]) -> object:
+    width: cython.uint
+    if name in table:
+        (width, kind) = table[name]
+        return sized(width, kind)
+    if name == "wide":
+        width = 2
+        kind = "uint16" if width == 2 else "uint8"
+        return sized(width, kind)
+    return None

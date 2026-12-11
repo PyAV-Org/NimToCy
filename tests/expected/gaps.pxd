@@ -9,3 +9,9 @@ cdef class Item:
 
 cdef class Wide(Item):
     cdef int w
+
+cdef enum:
+    GAP_PLAIN
+    GAP_QSCALE
+
+cdef object scoped(str name, dict[str, tuple[unsigned int, str]] table)

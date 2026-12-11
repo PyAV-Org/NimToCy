@@ -99,3 +99,36 @@ iterator relayed(self: Item): Iterator[Item] {.def.} =
     yield self
   for n in [1, 2]:
     yield self
+
+type AnonymousEnum1 {.anonymous.} = enum
+  GAP_PLAIN
+  GAP_QSCALE
+
+proc masked(flags: cint; keep: bool; a, b: bool = false): cint {.def.} =
+  ## C's enum is an integer: `not` of one, and beside one in an `if`.
+  let cleared = flags and not GAP_QSCALE
+  let extra: cint = (if keep: GAP_QSCALE else: 0)
+  return cleared or extra
+
+proc copied(source: PyObject; first, count: csize_t): cint {.def.} =
+  ## A memory view is asked of an object, and a part of it of the view.
+  let view: MemoryView[uint8] = source
+  var other: MemoryView[uint8]
+  other = source
+  other[first ..< first + count] = view[first ..< first + count]
+  return cint(view[0])
+
+proc sized(n: cuint, kind: PyStr): PyObject =
+  return kind
+
+proc scoped*(name: PyStr, table: PyDictOf[PyStr, (cuint, PyStr)]): PyObject =
+  # a name `(a, b) = value` declares is the whole proc's, as Python's is
+  var width: cuint
+  if name in table:
+    (width, kind) = table[name]
+    return sized(width, kind)
+  if name == "wide":
+    width = 2
+    kind = (if width == 2: "uint16" else: "uint8")
+    return sized(width, kind)
+  return nil
