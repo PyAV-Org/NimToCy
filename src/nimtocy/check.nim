@@ -2335,6 +2335,7 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
     let f = errorFile(line)
     if f.len > 0: failed.incl f
   for m in mods:
+    if m.file notin inputs: continue   # (a module that is only imported)
     for (l, c, message) in m.problems:
       lines.add m.file & "(" & $l & ", " & $c & ") Error: " & message
       if code == 0: code = 1

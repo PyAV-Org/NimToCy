@@ -19,4 +19,3 @@ nil_str.nim(22, 11) Error: `bool` is never nil
 nil_str.nim(23, 16) Error: `PyKwargs` is never nil; write `OrNone[PyKwargs]` for one that may be
 nil_str.nim(24, 30) Error: a tuple type is never nil; write `OrNone[(A, B)]` for one that may be
 nil_str.nim(25, 21) Error: a `Literal` is never nil; write `OrNone[T]` of its name for one that may be
-loop_b.nim(12, 16) Error: undeclared identifier: 'Spare' (a class of another file, which this one does not import)
