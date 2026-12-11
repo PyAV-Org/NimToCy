@@ -7,3 +7,11 @@ proc distance*(a, b: ptr cchar): ptrdiff_t {.raises: [].} =
 
 proc widen*(x: int32_t): int64_t {.raises: [].} =
   return int64_t(x) * 2
+
+# a bool is 0 or 1 where C wants an integer
+proc flagged(readonly: cint, flags: culong): cint =
+  return readonly
+
+proc passed*(writeable: bool): cint =
+  let width: uint8 = writeable
+  return flagged(not writeable, writeable) + cint(width)

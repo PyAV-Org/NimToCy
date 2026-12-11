@@ -200,3 +200,10 @@ proc dressed(self: Item, other: PyObject): PyObject {.def.} =
     if len(seen) > 0: made else: nil
   else:
     cast[Item](other).styled("other")
+
+proc recast(item: PyObject, other: PyObject): cint {.def.} =
+  # a `var` made by a cast is of the type that is written
+  var held = cast[Item](item)
+  if held.n == 0:
+    held = cast[Item](other)
+  return held.n

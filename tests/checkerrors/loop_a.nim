@@ -8,3 +8,6 @@ type
 
 proc total*(n: Node): cint =
   return n.value + weight(n.link, 1)
+
+type Spare* = ref object of RootObj
+  n*: cint

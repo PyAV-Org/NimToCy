@@ -3826,6 +3826,14 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
       # An imported module's proc: its parameter types say where `nil` is
       # `cython.NULL`.
       var params: seq[CyType]
+      if identText(recv) in t.modules and args.len == 1 and
+          args[0].kind != nkExprEqExpr:
+        # `lib.AVCodecID(x)`: a conversion to C's enum or typedef, which is
+        # a cast (to Cython the type is nothing to call).
+        let ti = t.modules[identText(recv)].types.getOrDefault(norm(fname))
+        if ti != nil and ti.kind in {okEnum, okAlias}:
+          return ("cython.cast(" & t.typeExpr(callee) & ", " & t.ex(args[0]) &
+            ")", atomPrec)
       if identText(recv) in t.modules:
         let g = t.modules[identText(recv)].globals.getOrDefault(norm(fname))
         if g != nil and g.kind == syProc: params = g.params
@@ -4044,9 +4052,10 @@ proc varSection(t: var Translator; n: PNode; ind: int) =
         nkTableConstr, nkTupleConstr, nkPar, nkCallStrLit} or
         (value.kind == nkPrefix and value[1].kind in nkLiterals)
       # (`let` only: a `var` may be rebound to other types, Python style)
+      # (a `var` whose value is a `cast[T](x)` is a `T`: the type is written)
       if typ == nil and inferred != nil and inferred.kind != tkVoid and
           not isLiteral and t.fn.active and t.spellable(inferred) and
-          n.kind == nkLetSection:
+          (n.kind == nkLetSection or value.kind == nkCast):
         typ = inferred
       for nameNode in d.sons[0..^3]:
         let nd = nameDef(nameNode)

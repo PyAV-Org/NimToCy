@@ -313,7 +313,7 @@ The checker catches mistakes the translator alone can't, such as wrong argument 
 - **C's enums as conditions:** an enum is taken where a `bool` is expected (`if flags and FLAG:`, `bool(flags and FLAG)`); `not FLAG` is an integer (C's `~`), and in a parenthesised `(if c: FLAG else: 0)` the integer is taken for the enum.
 - **Memory views:** a Python object, or an instance of a class, is taken for a `MemoryView[T]` where one is declared with it (`let v: MemoryView[uint8] = obj`), and a Python object where one of C's numbers is assigned later; `v[a ..< b]` is a view, with bounds of any integer type.
 - **Pointer arithmetic:** `p + n`, `p - n` and `p - q` are typed as C types them and are not checked further: a pointer does not say how much it points at.
-- **Stricter than Cython:** Nim does not convert between integer types as C does (`cint` for `cuint`, `csize_t` for `Py_ssize_t`), and does not take a value declared as a `PyObject` for a class without a conversion. The checker reports these.
+- **Stricter than Cython:** Nim does not convert between integer types as C does (`cint` for `cuint`, `csize_t` for `Py_ssize_t`), and does not take a value declared as a `PyObject` for a class without a conversion. The checker reports these. A `bool` does go where a C integer is expected, as 0 or 1 (`f(not writeable, flags)`).
 - **Not modelled yet:** `nil` for an `OrNone` of a C type, an empty `[]` passed where a `PyListOf[T]` is expected (assigned or returned, it is read as an empty list of what is expected there, and is an error where no list is).
 
 - **Python modules:** `import py/math` has no Nim declarations. For the checker it becomes `let math = pyImport("math")`, a dynamic `PyObject`, in a temporary copy with the same line numbers. Error paths still point at your file.
@@ -325,6 +325,7 @@ The checker catches mistakes the translator alone can't, such as wrong argument 
 Things to know:
 - **Constness isn't enforced.** In check mode, `Const[T]` is just `T`; the translator still emits `const`.
 - **Nim's rules apply.** A class you inherit from must be `ref object of RootObj`, and an empty dict is written `PyDict()` because `{:}` has no type. A parameter needs a type or a default (`proc f(x)` is an error): write `x: PyObject` for any Python object.
+- **Files that import each other** are read as one module. A class of another of them that a file names without importing it is still reported as undeclared.
 - **A Nim 2.4 bug can stop checking early.** When an erroneous expression is a proc's implicit return value, Nim reports it and then stops ("illformed AST"). Later errors appear on the next run. `result = ...` doesn't have this problem.
 
 ## C declarations

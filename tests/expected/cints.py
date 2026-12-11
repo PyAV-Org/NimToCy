@@ -2,7 +2,8 @@
 """C's basic integer types need no import: each is cimported when used."""
 
 import cython
-from cython.cimports.libc.stdint import int32_t, int64_t, uintptr_t
+from cython.cimports.libc.stdbool import bool as c_bool
+from cython.cimports.libc.stdint import uint8_t, int32_t, int64_t, uintptr_t
 
 
 @cython.cfunc
@@ -20,3 +21,14 @@ def distance(
 @cython.exceptval(check=False)
 def widen(x: int32_t) -> int64_t:
     return cython.cast(int64_t, x) * 2
+
+
+@cython.cfunc
+def flagged(readonly: cython.int, flags: cython.ulong) -> cython.int:
+    return readonly
+
+
+@cython.cfunc
+def passed(writeable: c_bool) -> cython.int:
+    width: uint8_t = writeable
+    return flagged(not writeable, writeable) + cython.cast(cython.int, width)

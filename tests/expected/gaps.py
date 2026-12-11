@@ -236,3 +236,10 @@ def _label(obj: object):
 
 
 Item.label = property(_label)
+
+
+def recast(item: object, other: object) -> cython.int:
+    held: Item = cython.cast(Item, item)
+    if held.n == 0:
+        held = cython.cast(Item, other)
+    return held.n

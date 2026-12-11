@@ -282,6 +282,9 @@ type
     pyNames: seq[string]          ## what it imports from Python modules
     drop: HashSet[int]            ## lines that the checker does not read
     cycleRoutines: HashSet[string]  ## the procs of its import cycle
+    cycleClasses: HashSet[string]   ## the classes of its import cycle
+    problems: seq[(int, int, string)]
+      ## what the checker itself reports: a line, a column, the message
     finals: HashSet[string]       ## its classes that are `{.final.}`
     iterated, asked: HashSet[string]
       ## its classes with `__iter__` or `__getitem__`, and those too with
@@ -1614,6 +1617,10 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
                 i notin pyModules.getOrDefault(declName(def[0])):
               pyModules.mgetOrPut(declName(def[0]), @[]).add i
     for file in cycle: mods[byFile[file]].cycleRoutines = routines
+    var cycleClasses: HashSet[string]
+    for file in cycle:
+      for (name, _) in mods[byFile[file]].classes: cycleClasses.incl name
+    for file in cycle: mods[byFile[file]].cycleClasses = cycleClasses
     for name, owners in pyModules:
       if name notin routines: continue
       for i in owners:
@@ -1698,6 +1705,7 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
             if owner >= 0: return ""
             owner = j
     if owner >= 0: result = $owner & ":" & name
+  var problems: Table[string, seq[(int, int, string)]]
   for m in mods:
     var classes = toHashSet(m.pyNames) + toHashSet(builtinClasses)
     # (`from py/pkg/member import make`, of a proc that a member of the
@@ -1811,7 +1819,33 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
             if m.lines[l - 1].continuesWith(n[i].ident.s, c):
               edits.add (l, c + n[i].ident.s.len, 0,
                 ", " & n[i].ident.s & classSuffix)
+    # A class of another file of the cycle that this one does not import:
+    # the files are read as one module, where Nim would know the name.
+    block:
+      var seen: HashSet[string]
+      let theirs = m.cycleClasses
+      let known = classes
+      var found: seq[(int, int, string)]
+      proc unimported(n: PNode) =
+        if n.kind in {nkImportStmt, nkFromStmt, nkImportExceptStmt,
+                      nkExportStmt}:
+          return
+        if n.kind == nkIdent and n.ident.s in theirs and
+            n.ident.s notin known and n.ident.s[0] in {'A' .. 'Z'} and
+            n.ident.s notin seen:
+          seen.incl n.ident.s
+          found.add (lineOf(n), colOf(n),
+            "undeclared identifier: '" & n.ident.s &
+            "' (a class of another file, which this one does not import)")
+        for i in 0 ..< n.safeLen:
+          # (not a field's name, nor a named argument's)
+          if i == 1 and n.kind == nkDotExpr: continue
+          if i == 0 and n.kind in {nkExprEqExpr, nkExprColonExpr}: continue
+          unimported(n[i])
+      unimported(m.tree)
+      if found.len > 0: problems[m.file] = found
     allEdits.add edits & valueEdits(m, classes, finals)
+  for file, found in problems: mods[byFile[file]].problems = found
   # What only a class's subclasses have is there for an instance that the
   # class is declared for: Python looks when it runs. (Not for a class
   # whose root is Python's: that is dynamic already.)
@@ -2300,6 +2334,11 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
     lines.add line
     let f = errorFile(line)
     if f.len > 0: failed.incl f
+  for m in mods:
+    for (l, c, message) in m.problems:
+      lines.add m.file & "(" & $l & ", " & $c & ") Error: " & message
+      if code == 0: code = 1
+      failed.incl m.file
   result.output = lines.join("\n")
   result.code = code
   for f in all:

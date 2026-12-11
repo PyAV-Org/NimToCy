@@ -1,2 +1,3 @@
 loop_b.nim(8, 12) Error: undeclared field: 'cots'
 loop_a.nim(10, 26) Error: type mismatch
+loop_b.nim(12, 16) Error: undeclared identifier: 'Spare' (a class of another file, which this one does not import)

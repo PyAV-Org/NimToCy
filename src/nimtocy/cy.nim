@@ -129,6 +129,16 @@ converter toPy*(x: SomeNumber): PyObject = discard
 converter toPyInt*(x: SomeInteger): PyInt = discard       ## `n: PyInt = 0`
 converter toPyFloat*(x: SomeNumber): PyFloat = discard
 converter toPyBool*(x: bool): PyBool = discard
+# A `bool` is 0 or 1 where C wants an integer: `f(not writeable, flags)`.
+converter boolCint*(x: bool): cint = discard
+converter boolCuint*(x: bool): cuint = discard
+converter boolInt*(x: bool): int = discard
+converter boolUint8*(x: bool): uint8 = discard
+converter boolInt8*(x: bool): int8 = discard
+converter boolInt16*(x: bool): int16 = discard
+converter boolUint16*(x: bool): uint16 = discard
+converter boolUint64*(x: bool): uint64 = discard
+converter boolUint*(x: bool): uint = discard
 converter argsTuple*(x: varargs[PyObject]): PyTuple = discard
 converter argsObject*(x: varargs[PyObject]): PyObject = discard
   ## `*args`, handed on as a value: Python's tuple of them
