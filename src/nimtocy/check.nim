@@ -479,7 +479,7 @@ proc prepare(file, source: string): Module =
             let name = declName(field[i])
             if name.len > 0: result.members[cls].incl name
         if field.kind == nkIdentDefs and field[^2].kind == nkIdent and
-            field[^2].ident.s in ["auto", "PyObject"]:
+            field[^2].ident.s == "PyObject":
           # (it may hold what is called: `self.read(n)`)
           for i in 0 ..< field.len - 2:
             var name = field[i]
@@ -488,10 +488,14 @@ proc prepare(file, source: string): Module =
             if name.kind == nkIdent:
               result.callables.mgetOrPut(cls, @[]).add name.ident.s
         if field.kind == nkIdentDefs and field[^2].kind == nkIdent and
-            field[^2].ident.s == "auto":
-          # (an attribute of any type)
+            field[^2].ident.s == "auto" and
+            lineOf(field[^2]) in 1 .. result.lines.len and
+            result.lines[lineOf(field[^2]) - 1].continuesWith("auto",
+              colOf(field[^2]) - 1):
+          # (`auto` is no type of a field, to Nim: see `pyAutoField` in
+          # cy.nim)
           result.edits.add (lineOf(field[^2]), colOf(field[^2]) - 1, 4,
-            "PyObject")
+            "pyAutoField(auto)")
         # A Python class's attributes (`NAME = value`, as an enum's members)
         # are no fields to Nim: they are attributes of `CPyClass`.
         if field.kind in {nkRecCase, nkRecWhen, nkCommentStmt, nkNilLit} or
@@ -640,22 +644,7 @@ proc unpackEdits(m: var Module) =
       edits.add (pos[0], pos[1] - 1, 0, text)
   proc walk(n: PNode) =
     if n.kind == nkIteratorDef and n[paramsPos].kind == nkFormalParams:
-      # A generator's `-> auto` gives any objects, and its bare `return`
-      # ends it.
-      let ret = n[paramsPos][0]
-      if ret.kind == nkIdent and ret.ident.s == "auto" and
-          lineOf(ret) in 1 .. lines.len and
-          lines[lineOf(ret) - 1].continuesWith("auto", colOf(ret) - 1):
-        edits.add (lineOf(ret), colOf(ret) - 1, 4, "PyDyn")
-        # (and so what it yields is any object: an instance, a number)
-        proc yields(b: PNode) =
-          if b.kind in {nkProcDef, nkFuncDef, nkIteratorDef, nkLambda}: return
-          if b.kind == nkYieldStmt and b[0].kind != nkEmpty and
-              lineOf(b) in 1 .. lines.len and
-              lines[lineOf(b) - 1].continuesWith("yield ", colOf(b) - 1):
-            edits.add (lineOf(b), colOf(b) - 1 + 6, 0, "pyYielded ")
-          for i in 0 ..< b.safeLen: yields(b[i])
-        yields(n[bodyPos])
+      # A generator's bare `return` ends it.
       proc returns(b: PNode) =
         if b.kind in {nkProcDef, nkFuncDef, nkIteratorDef, nkLambda}: return
         if b.kind == nkReturnStmt and b[0].kind == nkEmpty and
@@ -1204,11 +1193,14 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
                   "ptr (")
                 edits.add (el, ec, 1, ")")
       for i in 1 ..< params.len:
-        # `x: auto = nil` is any Python object
         let p = params[i]
+        # `x: auto = nil` is no parameter of Nim's (whose `auto` is the type
+        # of the argument, and `nil` has none): see `pyAutoNil` in cy.nim.
         if p.kind == nkIdentDefs and p[^1].kind == nkNilLit and
-            p[^2].kind == nkIdent and p[^2].ident.s == "auto":
-          edits.add (lineOf(p[^2]), colOf(p[^2]) - 1, 4, "PyObject")
+            p[^2].kind == nkIdent and p[^2].ident.s == "auto" and
+            lineOf(p[^2]) in 1 .. m.lines.len and
+            m.lines[lineOf(p[^2]) - 1].continuesWith("auto", colOf(p[^2]) - 1):
+          edits.add (lineOf(p[^2]), colOf(p[^2]) - 1, 4, "pyAutoNil(auto)")
         # `**kwargs` may be none
         if p.kind == nkIdentDefs and p[^1].kind == nkEmpty and
             p[^2].kind == nkIdent and p[^2].ident.s == "PyKwargs":
@@ -1734,6 +1726,13 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
   for line in output.strip.splitLines:
     if "nimtocy_check_all.nim" in line and " Error: " notin line: continue
     if generated in line: continue
+    var line = line
+    # (An error of the checker's own says where it is, not where its
+    # words are kept; and what is declared twice says it once.)
+    let usage = line.find("; usage of '")
+    if usage >= 0 and "is an {.error.} defined at" in line:
+      line.setLen(usage)
+      if line in lines: continue
     lines.add line
     let f = errorFile(line)
     if f.len > 0: failed.incl f

@@ -1,5 +1,5 @@
 # Forms the checker reads as Python does: a subclass where its base may be
-# `None` or is listed, what a generator yields and gives when called, a class
+# `None` or is listed, what a generator of objects yields and gives when called, a class
 # imported where it is used, a tuple assigned to names, a `*rest` in a tuple.
 import py/time
 
@@ -31,8 +31,8 @@ proc sums(w: Wide; ws: PyListOf[Wide]): cint {.def.} =
   ## A `Wide` is an `Item`: alone, or in a list of them.
   return weigh(w) + total(ws)
 
-iterator each(self: Item; upto: cint): auto {.def.} =
-  ## What `auto` yields is any object: an instance, a number.
+iterator each(self: Item; upto: cint): Iterator[PyObject] {.def.} =
+  ## What yields any object yields an instance, a number.
   yield self
   for i in 0 ..< upto:
     yield i

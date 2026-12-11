@@ -15,7 +15,9 @@ proc total(items: PyListOf[Item]): cint =
   for item in items: result += item.n
 
 iterator each(self: Item; upto: cint): auto {.def.} =
-  yield missing
+  # (`auto` is Nim's: the type of what is first yielded)
+  yield self
+  yield upto
 
 proc pair(): (cint, PyStr) =
   return (cint(1), "a")

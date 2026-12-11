@@ -1,0 +1,4 @@
+autos.nim(4, 9) Error: a field is not `auto`; write `PyObject` for any Python object
+autos.nim(6, 29) Error: a parameter of `auto` takes no default of nil; write `PyObject` for any Python object
+autos.nim(11, 3) Error: type mismatch: got 'cint' for 'self.n' but expected 'Bin = ref Bin:ObjectType'
+autos.nim(7, 14) Error: undeclared identifier: 'nosuch'

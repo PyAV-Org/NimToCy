@@ -13,7 +13,7 @@ class Item:
         return None
 
     def each(self, upto: cython.int):
-        """What `auto` yields is any object: an instance, a number."""
+        """What yields any object yields an instance, a number."""
         i: cython.int
         yield self
         for i in range(upto):

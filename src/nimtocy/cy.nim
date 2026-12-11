@@ -530,6 +530,26 @@ converter enumTruth*[T: enum](x: T): bool = discard
 converter enumPyBool*[T: enum](x: T): PyBool = discard   ## `bool(flags)`
   ## C's enum as a condition: `if flags and AV_FLAG:`
 
+proc pyAutoNilIs*() {.error: "a parameter of `auto` takes no default of nil; write `PyObject` for any Python object".}
+proc pyAutoFieldIs*() {.error: "a field is not `auto`; write `PyObject` for any Python object".}
+proc pyAutoError(at: NimNode; what, shift: string): NimNode =
+  ## An error where `auto` was written, and any object to what is read
+  ## after it.
+  let info = at.lineInfoObj
+  let callee = ident(what)
+  callee.setLineInfo(info.filename, info.line, info.column - shift.len)
+  let call = newCall(callee)
+  call.setLineInfo(info.filename, info.line, info.column - shift.len)
+  newCall(ident"typeof",
+    nnkStmtListExpr.newTree(call, newCall(bindSym"PyObject")))
+macro pyAutoNil*(at: untyped): untyped =
+  ## `x: auto = nil`, which the checker writes as `x: pyAutoNil(auto) = nil`.
+  ## Nim's `auto` is the type of the argument, and `nil` has none.
+  pyAutoError(at, "pyAutoNilIs", "pyAutoNil(")
+macro pyAutoField*(at: untyped): untyped =
+  ## A field `x: auto`, which the checker writes as `x: pyAutoField(auto)`.
+  pyAutoError(at, "pyAutoFieldIs", "pyAutoField(")
+
 macro pyStarred*(items: varargs[untyped]): untyped =
   ## `(a, b, *rest)`, which the checker writes as `pyStarred(a, b, *rest)`:
   ## a tuple of as many items as `rest` has when it runs.
@@ -587,9 +607,6 @@ template `()`*(c: PyClassOf[PyObject]; args: varargs[untyped]): PyDyn =
 template `.`*(c: PyClassOf[PyObject]; field: untyped): PyDyn = PyDyn()
 template `.()`*(c: PyClassOf[PyObject]; field: untyped;
                 args: varargs[untyped]): PyDyn = pyResult()
-proc pyYielded*[T](x: T): PyDyn = discard
-  ## What a generator declared `auto` yields, as the checker writes it
-  ## (`yield pyYielded x`): any object.
 converter classObject*[T](c: PyClassOf[T]): PyObject = discard
 
 proc pySubMember*(cls: string; self, field, args, value: NimNode;
