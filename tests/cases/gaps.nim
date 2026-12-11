@@ -2,6 +2,7 @@
 # `None` or is listed, what a generator of objects yields and gives when called, a class
 # imported where it is used, a tuple assigned to names, a `*rest` in a tuple.
 import py/time
+import py/logging
 
 type Flags = enum
   GAP_A
@@ -74,3 +75,27 @@ proc flagged(flags: Flags): PyBool {.def.} =
   if flags and GAP_B:
     return true
   return PyBool(flags and GAP_A)
+
+proc log(level: cint; name: PyStr) =
+  discard
+
+proc emit(level: cint; message: PyStr; extra: auto) {.def.} =
+  ## In a proc of `auto`, a Python object's method is its own: not the
+  ## module's proc of that name.
+  let logger = logging.getLogger("gaps")
+  logger.log(level, message.strip(), extra)
+  log(level, message)
+
+proc emitted() {.def.} =
+  emit(1, "m", 3)
+
+iterator relayed(self: Item): Iterator[Item] {.def.} =
+  ## A loop that only hands on what a generator yields is `yield from`.
+  for item in self.`_ twice`():
+    yield item
+  for item in self.`_ twice`():
+    # (not one that does more, or that reads a list)
+    yield item
+    yield self
+  for n in [1, 2]:
+    yield self

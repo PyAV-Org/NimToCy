@@ -632,6 +632,63 @@ const knownExceptions = block:
       names.add words[0][0 .. ^2]
   names
 
+proc genericDotEdits(m: var Module) =
+  ## In a proc that is generic (a parameter of `auto`), Nim reads
+  ## `x.name(args)` as a call of a `name` it knows before it knows what `x`
+  ## is: so `logger.log(msg)` of a Python object is the module's own `log`.
+  ## There the call is written `pyDotOf(x, name, args)`, which is read when
+  ## `x` is known: see cy.nim.
+  var modules: HashSet[string]
+  for n in m.tree:
+    if n.kind in {nkImportStmt, nkFromStmt, nkImportExceptStmt}:
+      let last = if n.kind == nkImportStmt: n.len - 1 else: 0
+      for i in 0 .. last:
+        var name = n[i]
+        if name.kind == nkInfix and name.len == 3 and
+            name[0].kind == nkIdent and name[0].ident.s == "as":
+          name = name[2]
+        while name.kind in {nkInfix, nkPrefix, nkDotExpr} and name.len > 0:
+          name = name[^1]
+        if name.kind == nkIdent: modules.incl name.ident.s
+  let lines = m.lines
+  var edits: seq[Edit]
+  proc walk(n: PNode) =
+    if n.kind == nkCall and n[0].kind == nkDotExpr and n[0].len == 2 and
+        n[0][1].kind in {nkIdent, nkAccQuoted} and
+        not (n[0][0].kind == nkIdent and n[0][0].ident.s in modules):
+      var spread = false
+      for i in 1 ..< n.len:
+        if n[i].kind == nkPrefix and n[i][0].kind == nkIdent and
+            n[i][0].ident.s in ["*", "**"]:
+          spread = true
+      var start = (high(int), high(int))
+      firstPos(n[0][0], start)
+      let field = n[0][1]
+      let (l, c) = (lineOf(field), colOf(field) - 1)
+      if not spread and l == start[0] and l in 1 .. lines.len and c > 0 and
+          c <= lines[l - 1].len and lines[l - 1][c - 1] == '.':
+        let line = lines[l - 1]
+        var stop = c
+        if stop < line.len and line[stop] == '`':
+          inc stop
+          while stop < line.len and line[stop] != '`': inc stop
+          inc stop
+        else:
+          while stop < line.len and line[stop] in IdentChars: inc stop
+        if stop < line.len and line[stop] == '(':
+          edits.add (l, start[1] - 1, 0, "pyDotOf(")
+          edits.add (l, c - 1, 1, ", ")
+          edits.add (l, stop, 1, if n.len > 1: ", " else: "")
+    for i in 0 ..< n.safeLen: walk(n[i])
+  for n in m.tree:
+    if n.kind in {nkProcDef, nkFuncDef, nkMethodDef, nkIteratorDef} and
+        n[bodyPos].kind != nkEmpty and
+        (n[genericParamsPos].kind != nkEmpty or
+         (n[paramsPos].kind == nkFormalParams and
+          mentions(n[paramsPos], ["auto"]))):
+      walk(n[bodyPos])
+  m.edits.add edits
+
 proc unpackEdits(m: var Module) =
   ## Python unpacks any object: `a, (b, c) = x`, `for a, (b, c) in xs`. Nim
   ## unpacks a tuple, so the checker has the object give one (see cy.nim).
@@ -1021,7 +1078,7 @@ proc apply(lines: var seq[string]; edits: seq[Edit]) =
   # name (`)`, `*`), then `PyClass`, then what renames the name.
   proc rank(e: Edit): int =
     if e.text.len > 0 and e.text[0] in {')', '*', ','}: 0
-    elif e.text == classSuffix: 1
+    elif e.text == classSuffix or e.text == "pyDotOf(": 1
     elif e.text.endsWith("; "): 3   # (a statement before the line's own)
     else: 2
   sorted.sort(proc (a, b: Edit): int =
@@ -1632,6 +1689,7 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
     mods.add prepare(f, sources[i])
     fstringEdits(mods[^1])
     unpackEdits(mods[^1])
+    genericDotEdits(mods[^1])
   classesAsValues(mods, imports, root)
   for c, members in cycles(all, imports):
     let path = root / ("nimtocy_cycle" & $c & ".nim")

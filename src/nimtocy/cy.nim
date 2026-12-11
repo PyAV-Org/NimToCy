@@ -550,6 +550,20 @@ macro pyAutoField*(at: untyped): untyped =
   ## A field `x: auto`, which the checker writes as `x: pyAutoField(auto)`.
   pyAutoError(at, "pyAutoFieldIs", "pyAutoField(")
 
+macro pyDotOf*(o: typed; field: untyped; args: varargs[untyped]): untyped =
+  ## `o.field(args)` in a generic proc, which the checker writes as
+  ## `pyDotOf(o, field, args)`: read when `o` is known, so a Python object's
+  ## method is not taken for a proc of the same name.
+  var name = field
+  if name.kind in {nnkOpenSymChoice, nnkClosedSymChoice}: name = name[0]
+  if name.kind == nnkSym: name = ident(name.strVal)
+  name.copyLineInfo(field)
+  let dot = newDotExpr(o, name)
+  dot.copyLineInfo(field)
+  result = newCall(dot)
+  for arg in args: result.add arg
+  result.copyLineInfo(field)
+
 macro pyStarred*(items: varargs[untyped]): untyped =
   ## `(a, b, *rest)`, which the checker writes as `pyStarred(a, b, *rest)`:
   ## a tuple of as many items as `rest` has when it runs.

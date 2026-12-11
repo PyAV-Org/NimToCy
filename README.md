@@ -259,7 +259,7 @@ Code ported from Cython needs Python's own constructs. They're written in Nim sy
 | `args: varargs[T]`, `kw: PyKwargs`, `_: KwOnly`, `_: PosOnly` | `*args`, `**kw`, `*`, `/` |
 | `OrNone[T]`, `PyUnion[A, B]`, `PyListOf[T]`, `PyDictOf[K, V]`, `(A, B)` | `T \| None`, `A \| B`, `list[T]`, `dict[K, V]`, `tuple[A, B]` |
 | `MemoryView[T]`, `MemoryViewC[T]` | `T[:]`, `T[::1]` |
-| `iterator` | a generator; `yieldFrom x` is `yield from x` |
+| `iterator` | a generator; `yieldFrom x` is `yield from x`, and so is `for x in gen(): yield x` of a generator (an `iterator`, or a class with `iterator items`) |
 | `[for x in xs: (if c: f(x))]`, `{for ...: {k: v}}`, `(for ...)` | comprehensions and generator expressions |
 | `&"{x!r:>8}"`, `b"..."` | f-strings, bytes literals |
 | `with x as y:`, `global x`, `del x`, `raise E from e` | the Python statements |
@@ -301,7 +301,7 @@ The checker catches mistakes the translator alone can't, such as wrong argument 
 - **Python's own classes:** `from py/decimal import Decimal` gives a `Decimal` with the methods Python's has (`d.is_nan()`, `d.quantize(e)`), and no others. An object is made a `Decimal` by `Decimal(x)`, not by assigning it. Any other class imported from Python is a Python object, with any attribute.
 - **Subclass attributes:** a field or method that a class does not have and one of its subclasses does can be used on an instance that the class is declared for (`stream.decode(packet)`, where only `VideoStream` has `decode`): it is a dynamic access, as Python's is. Any other name is still an error, and a subclass's own instance is checked against the subclass.
 - **C's sizes and arrays:** `sizeof` gives a size that goes where any integer is expected, as a constant does, and so does what is counted in it (`malloc(n * sizeof(T))`). An array parameter of a C declaration takes an array of any length or a pointer to the item.
-- **`auto` is Nim's:** a parameter of `auto` takes the type of each argument it is called with, so the proc is read only where it is called, and against each call; a result of `auto` is the type of what is first returned or yielded. For any Python object write `PyObject`. `x: auto = nil` and a field of `auto` are errors.
+- **`auto` is Nim's:** a parameter of `auto` takes the type of each argument it is called with, so the proc is read only where it is called, and against each call; a result of `auto` is the type of what is first returned or yielded. For any Python object write `PyObject`. In such a proc a method call (`logger.log(msg)`) is read once its object is known, so a Python object's method is not taken for a proc of that name. `x: auto = nil` and a field of `auto` are errors.
 - **Subclasses:** an instance of a subclass is taken where `OrNone[Base]` is expected, and a `PyListOf[Sub]` or `PySetOf[Sub]` where one of `Base` is.
 - **Generators:** a generator declared `Iterator[PyObject]` yields any object. Called outside a loop (`list(self.each(x))`), a generator gives its object, which is not checked further.
 - **A class imported where it is used:** `from py/pkg/mod import C` inside a proc makes `C` any Python object, so what it makes is taken for the class the proc declares.

@@ -4278,6 +4278,31 @@ proc forStmt(t: var Translator; n: PNode; ind: int) =
         let m = if ti != nil: t.memberOf(ti, "items") else: nil
         if m != nil and m.isIter: itemType = m.typ
       itemType = t.loopItemType(itemType)
+    # `for x in gen(): yield x` hands on what a generator yields: that is
+    # `yield from gen()`, which Python does without coming back here for
+    # each item. (Of a list it is no faster, so a list keeps its loop.)
+    if vars.len == 1 and vars[0].kind == nkIdent and mode in ["", "items"]:
+      var generator = false
+      if src.kind in nkCallKinds:
+        let s = t.calleeSym(src)
+        generator = s != nil and s.isIter
+      elif isClass(srcType):
+        let ti = t.typeInfoOf(srcType)
+        let m = if ti != nil: t.memberOf(ti, "items") else: nil
+        generator = m != nil and m.isIter
+      var body = n[^1]
+      var only: PNode = nil
+      if body.kind == nkStmtList:
+        for st in body:
+          if st.kind == nkCommentStmt: continue
+          only = if only == nil: st else: body   # (more than one: none)
+      else: only = body
+      if generator and only != nil and only.kind == nkYieldStmt and
+          only[0].kind == nkIdent and
+          norm(identText(only[0])) == norm(identText(vars[0])):
+        t.emit(ind, "yield from " & seqCode)
+        t.popScope()
+        return
     var names: seq[string]
     for v in vars:
       if v.kind == nkVarTuple:

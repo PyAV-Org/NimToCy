@@ -2,6 +2,7 @@
 
 import cython
 import time
+import logging
 
 
 @cython.cclass
@@ -28,6 +29,15 @@ class Item:
         firsts: list = list(self.each(2))
         firsts.extend(self._twice())
         return firsts
+
+    def relayed(self):
+        """A loop that only hands on what a generator yields is `yield from`."""
+        yield from self._twice()
+        for item in self._twice():
+            yield item
+            yield self
+        for n in [1, 2]:
+            yield self
 
 
 @cython.cclass
@@ -90,3 +100,21 @@ def flagged(flags: Flags):
     if flags & GAP_B:
         return True
     return bool(flags & GAP_A)
+
+
+@cython.cfunc
+def log(level: cython.int, name: str) -> cython.void:
+    pass
+
+
+def emit(level: cython.int, message: str, extra):
+    """In a proc of `auto`, a Python object's method is its own: not the
+    module's proc of that name.
+    """
+    logger = logging.getLogger("gaps")
+    logger.log(level, message.strip(), extra)
+    log(level, message)
+
+
+def emitted():
+    emit(1, "m", 3)
