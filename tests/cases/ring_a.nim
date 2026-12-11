@@ -10,3 +10,9 @@ proc total*(n: Node): cint =
   if n.link == nil:
     return n.value
   return n.value + weight(n.link)
+
+# Each module of the cycle keeps a name of its own: the checker, which reads
+# the two as one module, tells them apart.
+let ringTag: cint = 1
+
+proc tagA(): cint {.def.} = ringTag

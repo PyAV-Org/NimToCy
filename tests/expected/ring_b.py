@@ -14,3 +14,10 @@ def weight(l: Link) -> cython.int:
     if l.target is None:
         return l.cost
     return l.cost + total(l.target)
+
+
+ringTag = cython.declare(cython.int, 2)
+
+
+def tagB() -> cython.int:
+    return ringTag

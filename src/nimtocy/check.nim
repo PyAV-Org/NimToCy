@@ -267,12 +267,23 @@ type
     pyNames: seq[string]          ## what it imports from Python modules
     drop: HashSet[int]            ## lines that the checker does not read
     fields: HashSet[string]       ## its classes' fields of any Python object
+    renamed: Table[string, string]  ## its names that the checker renames
 
 proc declName(n: PNode): string =
+  ## The name that `n` declares; of `` `_ Name` `` it is `_Name`.
   var name = n
-  while name.kind in {nkPragmaExpr, nkPostfix, nkAccQuoted} and name.len > 0:
+  while name.kind in {nkPragmaExpr, nkPostfix} and name.len > 0:
     name = if name.kind == nkPostfix: name[1] else: name[0]
   if name.kind == nkIdent: result = name.ident.s
+  elif name.kind == nkAccQuoted:
+    for part in name:
+      if part.kind == nkIdent: result.add part.ident.s
+
+proc written(name: string): string =
+  ## `name` as Nim reads it: `` `_ Name` `` for `_Name`, which is no
+  ## identifier of Nim's.
+  if name.len > 1 and name[0] == '_': "`_ " & name[1 .. ^1] & "`"
+  else: "`" & name & "`"
 
 proc hasPragma(name: PNode; pragma: string): bool =
   if name.kind != nkPragmaExpr: return false
@@ -291,7 +302,26 @@ proc prepare(file, source: string): Module =
         let words = piece.splitWhitespace
         if words.len > 1 and words[0] == "type": result.pyNames.add words[1]
   for section in result.tree:
+    if section.kind == nkImportStmt and section.len == 1 and
+        section[0].kind == nkInfix and section[0].len == 3 and
+        section[0][0].kind == nkIdent and section[0][0].ident.s == "as":
+      # `import m as name`: the module's names are `name.x`, and do not
+      # clash with the names that a `from ... import` gives.
+      let (l, c) = (lineOf(section), colOf(section) - 1)
+      if l in 1 .. result.lines.len and '#' notin result.lines[l - 1] and
+          result.lines[l - 1].continuesWith("import ", c):
+        result.edits.add (l, c, 6, "from")
+        result.edits.add (l, result.lines[l - 1].len, 0, " import nil")
     if section.kind != nkTypeSection: continue
+    for def in section:
+      # An anonymous enum's name is nothing to C: each file may use it.
+      if def.kind == nkTypeDef and hasPragma(def[0], "anonymous"):
+        var name = def[0]
+        while name.kind in {nkPragmaExpr, nkPostfix} and name.len > 0:
+          name = if name.kind == nkPostfix: name[1] else: name[0]
+        if name.kind == nkIdent:
+          result.edits.add (lineOf(name), colOf(name) - 1 + name.ident.s.len,
+            0, "Of" & toHex(fnv1a(file)))
     for def in section:
       # A class is a `ref object`, with `{.pyclass.}` or not.
       if def.kind != nkTypeDef or def[^1].kind != nkRefTy or
@@ -478,7 +508,13 @@ proc valueEdits(m: Module; classes, fields: HashSet[string]): seq[Edit] =
         if l in 1 .. m.lines.len and
             m.lines[l - 1].continuesWith(n.ident.s, c):
           edits.add (l, c + n.ident.s.len, 0, classSuffix)
-    of nkAccQuoted, nkTemplateDef, nkMacroDef, nkPragma, nkImportStmt,
+    of nkAccQuoted:
+      # `` `_ Name` `` of a class, as a value
+      let (l, c) = (lineOf(n), colOf(n) - 1)
+      if not inType and declName(n) in classes and textAt(n, "`"):
+        let close = m.lines[l - 1].find('`', c + 1)
+        if close > 0: edits.add (l, close, 0, classSuffix)
+    of nkTemplateDef, nkMacroDef, nkPragma, nkImportStmt,
         nkFromStmt, nkExportStmt, nkIncludeStmt, nkImportExceptStmt:
       discard
     of nkTypeSection:
@@ -587,7 +623,11 @@ proc valueEdits(m: Module; classes, fields: HashSet[string]): seq[Edit] =
 proc apply(lines: var seq[string]; edits: seq[Edit]) =
   ## (from the last to the first: an insertion moves what follows it)
   var sorted = edits.deduplicate
-  sorted.sort(proc (a, b: Edit): int = cmp((b.line, b.col), (a.line, a.col)))
+  # (at one place, `PyClass` goes after what renames the class)
+  sorted.sort(proc (a, b: Edit): int =
+    result = cmp((b.line, b.col), (a.line, a.col))
+    if result == 0:
+      result = cmp(a.text != classSuffix, b.text != classSuffix))
   for (l, c, cut, text) in sorted:
     if c > lines[l - 1].len: continue
     lines[l - 1] = lines[l - 1][0 ..< c] & text &
@@ -600,6 +640,57 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
   for m in mods: fields.incl m.fields
   var byFile: Table[string, int]
   for i, m in mods: byFile[m.file] = i
+  for i in 0 ..< mods.len:
+    # (a module that imports from itself has the names already)
+    for (line, target) in imports.getOrDefault(mods[i].file):
+      if target == mods[i].file: mods[i].drop.incl line
+  # The modules of an import cycle are read as one module, where a name
+  # that two of them keep to themselves would be declared twice: each gets
+  # its own.
+  for cycle in cycles(mods.mapIt(it.file), imports):
+    if cycle.len < 2: continue
+    var declaredBy: Table[string, seq[int]]
+    for file in cycle:
+      let i = byFile[file]
+      let lines = mods[i].lines
+      proc declare(n: PNode) =
+        if n.kind == nkPostfix: return   # exported: the modules share it
+        let l = lineOf(n)
+        if l in 1 .. lines.len and
+            ("PyClassOf[PyObject]()" in lines[l - 1] or
+             "= pyImport(" in lines[l - 1]):
+          return   # what is imported from Python: one name for them all
+        let name = declName(n)
+        if name.len > 0 and i notin declaredBy.getOrDefault(name):
+          declaredBy.mgetOrPut(name, @[]).add i
+      for n in mods[i].tree:
+        case n.kind
+        of nkTypeSection:
+          for def in n:
+            if def.kind == nkTypeDef:
+              declare(if def[0].kind == nkPragmaExpr: def[0][0] else: def[0])
+        of nkLetSection, nkVarSection, nkConstSection:
+          for def in n:
+            if def.kind in {nkIdentDefs, nkConstDef}:
+              for k in 0 ..< def.len - 2:
+                declare(if def[k].kind == nkPragmaExpr: def[k][0] else: def[k])
+        else: discard
+    for name, owners in declaredBy:
+      if owners.len < 2: continue
+      for i in owners:
+        let suffix = "In" & $i
+        mods[i].renamed[name] = name & suffix
+        var edits: seq[Edit]
+        let lines = mods[i].lines
+        proc walk(n: PNode) =
+          if n.kind == nkIdent and n.ident.s == name:
+            let (l, c) = (lineOf(n), colOf(n) - 1)
+            if l in 1 .. lines.len and c >= 0 and
+                lines[l - 1].continuesWith(name, c):
+              edits.add (l, c + name.len, 0, suffix)
+          for k in 0 ..< n.safeLen: walk(n[k])
+        walk(mods[i].tree)
+        mods[i].edits.add edits
   var allEdits: seq[seq[Edit]]
   var methods = newSeq[HashSet[string]](mods.len)
   var everyClass = toHashSet(builtinClasses)
@@ -717,7 +808,7 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
       mods[i].extra.add (mods[j].file, "import " &
         mirrored(root, mods[j].file).changeFileExt("").escape &
         (if names.len > 0: " except " &
-          names.toSeq.sorted.mapIt("`" & it & "`").join(", ") else: ""))
+          names.toSeq.sorted.mapIt(written(it)).join(", ") else: ""))
   for i in 0 ..< mods.len:
     apply(mods[i].lines, allEdits[i])
     # (Edits keep each line where it is. The forward declarations are of
@@ -773,12 +864,15 @@ proc layOut(members: seq[Module]; imports: Imports;
       if target notin files and line notin extras:
         extras.incl line
         late.add (line, ("", 0, 0))
-    for (name, line) in m.classes:
-      values.add ("let " & name & classSuffix & "* = PyClassOf[" & name &
-        "]()", (file, line, 0))
+    for (given, line) in m.classes:
+      let name = m.renamed.getOrDefault(given, given)
+      values.add ("let " & written(name & classSuffix) & "* = PyClassOf[" &
+        written(name) & "]()", (file, line, 0))
       # (what a dynamic access gives is taken for the class: see cy.nim)
-      values.add ("converter nimtocyDyn" & name & "*(x: PyDyn): " & name &
-        " = discard", (file, line, 0))
+      # (`_Name` and `Name` are one name to Nim, after a prefix)
+      values.add ("converter nimtocyDyn" & name.replace("_", "U") &
+        "*(x: PyDyn): " &
+        written(name) & " = discard", (file, line, 0))
     for i, n in m.tree:
       let first = starts[i]
       let last = if i + 1 < starts.len: starts[i + 1] - 1 else: lines.len

@@ -15,3 +15,10 @@ def total(n: Node) -> cython.int:
     if n.link is None:
         return n.value
     return n.value + weight(n.link)
+
+
+ringTag = cython.declare(cython.int, 1)
+
+
+def tagA() -> cython.int:
+    return ringTag

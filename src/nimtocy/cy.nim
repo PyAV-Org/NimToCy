@@ -314,6 +314,7 @@ proc `=@=`*[A, B](a: A; b: B): bool = discard
   ## Python's `a is b`, which the checker writes so: of any two values.
 proc `!@=`*[A, B](a: A; b: B): bool = discard   ## `a is not b`
 let NotImplemented*: PyObject = nil
+let Ellipsis*: PyObject = nil   ## Python's `...`
 
 template `.`*(o: PyObject; field: untyped): PyDyn = PyDyn()
 template `.=`*(o: PyObject; field: untyped; value: typed) = discard
