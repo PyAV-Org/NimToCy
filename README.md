@@ -313,7 +313,7 @@ The checker catches mistakes the translator alone can't, such as wrong argument 
 
 Things to know:
 - **Constness isn't enforced.** In check mode, `Const[T]` is just `T`; the translator still emits `const`.
-- **Nim's rules apply.** A class you inherit from must be `ref object of RootObj`, and an empty dict is written `PyDict()` because `{:}` has no type.
+- **Nim's rules apply.** A class you inherit from must be `ref object of RootObj`, and an empty dict is written `PyDict()` because `{:}` has no type. A parameter needs a type or a default (`proc f(x)` is an error): write `x: PyObject` for any Python object.
 - **A Nim 2.4 bug can stop checking early.** When an erroneous expression is a proc's implicit return value, Nim reports it and then stops ("illformed AST"). Later errors appear on the next run. `result = ...` doesn't have this problem.
 
 ## C declarations

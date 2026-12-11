@@ -1,0 +1,2 @@
+untyped_param.nim(4, 25) Error: parameter 'other' requires a type; write `PyObject` for any Python object
+untyped_param.nim(7, 25) Error: parameter 'by' requires a type; write `PyObject` for any Python object

@@ -1533,6 +1533,10 @@ proc collectProc(t: var Translator; n: PNode; pushed: Table[string, PNode];
       t.fail(defs, "typedesc is only for the first parameter")
     else:
       if tn.kind != nkEmpty: pt = t.resolveType(tn)
+    if tn.kind == nkEmpty and defs[^1].kind == nkEmpty:
+      # (as Nim says it: `proc f(x)` is no declaration of `x`)
+      t.fail(defs, "parameter '" & identText(defs[0]) & "' requires a " &
+        "type; write `PyObject` for any Python object")
     if pt == nil and kind == pkNormal and defs[^1].kind != nkEmpty and
         tn.kind == nkEmpty:
       pt = t.typeOfExpr(defs[^1])
