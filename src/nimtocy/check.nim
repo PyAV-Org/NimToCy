@@ -314,6 +314,9 @@ proc hasPragma(name: PNode; pragma: string): bool =
     if head.kind == nkIdent and cmpIgnoreStyle(head.ident.s, pragma) == 0:
       return true
 
+const soleMark = "discard nimtocySole; "
+  ## what the checker writes before a body that is one expression
+
 proc renameEdits(tree: PNode; lines: seq[string]; name, suffix: string):
     seq[Edit] =
   ## Where the module-level `name` is written in `tree`, in any of Nim's
@@ -1094,6 +1097,21 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
           n[paramsPos].kind != nkFormalParams:
         continue
       let params = n[paramsPos]
+      block sole:
+        # A body that is one expression, when Nim finds a mistake in it,
+        # ends Nim's reading of the module ("illformed AST"): with a
+        # statement before it, Nim reads on.
+        var body = n[bodyPos]
+        if body.kind == nkStmtList:
+          if body.len != 1: break sole
+          body = body[0]
+        if body.kind notin {nkCall, nkCommand, nkDotExpr, nkPar,
+            nkBracketExpr, nkCallStrLit, nkObjConstr, nkInfix, nkPrefix}:
+          break sole
+        var pos = (high(int), high(int))
+        firstPos(body, pos)
+        if pos[0] in 1 .. m.lines.len and pos[1] >= 1:
+          edits.add (pos[0], pos[1] - 1, 0, soleMark)
       if n[bodyPos].kind == nkEmpty:
         # A C function's array parameter is a pointer to its first item
         # (`int f(const int v[4])`): any array or pointer of the item goes.
@@ -1341,6 +1359,8 @@ proc layOut(members: seq[Module]; imports: Imports;
           # (what narrows a name stands before the line's own text)
           var shift = m.shift.getOrDefault(l)
           let narrowed = lines[l - 1].find(" {.used.} = pyNarrowed(")
+          if lines[l - 1].strip.startsWith(soleMark):
+            shift += soleMark.len
           if narrowed >= 0 and lines[l - 1].strip.startsWith("var "):
             let ends = lines[l - 1].find("); ", narrowed)
             if ends >= 0:

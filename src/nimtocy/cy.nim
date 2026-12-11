@@ -390,6 +390,7 @@ pySizeOps(`div`)
 pySizeOps(`mod`)
 template pySizeof*(x: untyped): PySize = (discard sizeof(x); PySize(0))
 
+const nimtocySole* = 0   ## (see `soleMark` in the checker)
 type PyEmptyList* = object
 template pyEmpty*(T: typedesc): untyped =
   ## `[]` where a `T` is expected, as the checker writes it: an empty list
