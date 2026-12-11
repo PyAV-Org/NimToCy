@@ -253,3 +253,25 @@ proc shaded(shade: Shade, wanted: PyInt, limit: PyObject, at: ptr uint8): bool =
   if at == nil:
     return false
   return shade == wanted or shade < limit or wanted >= shade
+
+# inside `if x of Kid:` a variable of a class above `Kid` is a `Kid`: its
+# fields are read and its procs found as of one
+type Kid* = ref object of Item
+  extra: cint
+  shown*: bool
+
+proc bump(self: Kid) =
+  self.extra += 1
+
+proc grown(x: Item, y: Item): cint =
+  if x of Kid:
+    if x.shown:
+      x.bump()
+    return x.extra
+  elif y of Kid and y.shown:
+    y.bump()
+  var z = y
+  if z of Kid:
+    # (not where the branch assigns to it)
+    z = x
+  return 0

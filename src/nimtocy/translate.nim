@@ -1296,7 +1296,9 @@ proc fillType(t: var Translator; ti: TypeInfo) =
       else:
         ti.base = norm(identText(obj[1][0]))
         if ti.base notin t.types:
-          ti.base = ""
+          # (The name stays: read for a module of an import cycle, whose
+          # base is of one not collected yet, the class is still its
+          # base's to whoever imports both.)
           t.fail(obj[1], "unknown base class: " & identText(obj[1][0]))
     if obj[2].kind == nkRecList:
       for defs in obj[2]:
@@ -4628,6 +4630,71 @@ proc gcFacts(t: var Translator; cond: PNode; holds: bool;
       if holds: facts.add cond
   else: discard
 
+type Narrowed = seq[(string, Sym)]
+
+proc narrow(t: var Translator; cond, body: PNode): Narrowed =
+  ## `if x of Kid:` (or `x of Kid and ...`): in the branch `x`, a variable
+  ## of a class above `Kid`, is a `Kid`: its fields are read and its procs
+  ## found as of one, and it is written `cython.cast(Kid, x)`, which costs
+  ## nothing. (Not where the branch assigns to `x`.) What `x` was is given
+  ## back, for `restore`.
+  proc conjuncts(n: PNode; into: var seq[PNode]) =
+    if n.kind == nkPar and n.len == 1: conjuncts(n[0], into)
+    elif n.kind == nkInfix and identText(n[0]) == "and":
+      conjuncts(n[1], into)
+      conjuncts(n[2], into)
+    else: into.add n
+  proc assigns(n: PNode; name: string): bool =
+    if n.kind in {nkAsgn, nkFastAsgn} and n[0].kind == nkIdent and
+        norm(n[0].ident.s) == name:
+      return true
+    if n.kind in {nkVarSection, nkLetSection, nkForStmt}:
+      for def in n:
+        if def.kind in {nkIdentDefs, nkVarTuple, nkIdent}:
+          let names = if def.kind == nkIdent: @[def] else: def.sons
+          for d in names:
+            if d.kind == nkIdent and norm(d.ident.s) == name: return true
+    for child in n:
+      if assigns(child, name): return true
+  var tests: seq[PNode]
+  conjuncts(cond, tests)
+  for c in tests:
+    if c.kind != nkInfix or identText(c[0]) != "of" or
+        c[1].kind != nkIdent or c[2].kind != nkIdent:
+      continue
+    let k = norm(c[1].ident.s)
+    let old = t.lookup(c[1].ident.s)
+    if old == nil or old.kind notin {syVar, syParam} or not isClass(old.typ) or
+        (old.typ != nil and old.typ.byRef) or old == t.walrusSym:
+      continue
+    let kn = norm(c[2].ident.s)
+    let target = if kn in t.types: t.types[kn]
+                 else: t.foreignTypes.getOrDefault(kn)
+    if target == nil or target.kind != okClass or target.typ == nil: continue
+    # (a class below the variable's own)
+    let own = t.typeInfoOf(old.typ)
+    if own == nil or norm(own.name) == norm(target.name): continue
+    var up = target
+    var below = false
+    while up != nil:
+      if norm(up.name) == norm(own.name):
+        below = true
+        break
+      up =
+        if up.base.len == 0: nil
+        elif up.base in t.types: t.types[up.base]
+        else: t.foreignTypes.getOrDefault(up.base)
+    if not below or assigns(body, k): continue
+    let now = Sym(kind: old.kind, typ: target.typ, immutable: old.immutable,
+      outName: "cython.cast(" & t.ex(c[2]) & ", " & old.outName & ")")
+    result.add (k, (if k in t.scopes[^1]: t.scopes[^1][k] else: nil))
+    t.scopes[^1][k] = now
+
+proc restore(t: var Translator; held: Narrowed) =
+  for i in countdown(held.high, 0):
+    if held[i][1] == nil: t.scopes[^1].del held[i][0]
+    else: t.scopes[^1][held[i][0]] = held[i][1]
+
 proc ifStmt(t: var Translator; n: PNode; ind: int; tail: bool) =
   var prev: seq[PNode]
   proc guarded(t: var Translator; conds: seq[PNode]; last: PNode;
@@ -4641,7 +4708,9 @@ proc ifStmt(t: var Translator; n: PNode; ind: int; tail: bool) =
       t.checkCond(br[0])
       t.guarded(prev, br[0], t.scopes.len + 1)   # in the branch
       t.emit(ind, (if i == 0: "if " else: "elif ") & t.ex(br[0]) & ":")
+      let held = t.narrow(br[0], br[1])
       t.branchBody(br[1], ind + 1, tail)
+      t.restore(held)
       prev.add br[0]
     else:
       t.guarded(prev, nil, t.scopes.len + 1)

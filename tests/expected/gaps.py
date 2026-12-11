@@ -287,3 +287,27 @@ def shaded(
     if at == cython.NULL:
         return False
     return shade == wanted or shade < limit or wanted >= shade
+
+
+@cython.cclass
+class Kid(Item):
+    pass
+
+
+@cython.cfunc
+def bump(self: Kid | None) -> cython.void:
+    self.extra += 1
+
+
+@cython.cfunc
+def grown(x: Item | None, y: Item | None) -> cython.int:
+    if isinstance(x, Kid):
+        if cython.cast(Kid, x).shown:
+            bump(cython.cast(Kid, x))
+        return cython.cast(Kid, x).extra
+    elif isinstance(y, Kid) and y.shown:
+        bump(cython.cast(Kid, y))
+    z = y
+    if isinstance(z, Kid):
+        z = x
+    return 0
