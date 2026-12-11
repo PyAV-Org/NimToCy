@@ -129,6 +129,9 @@ converter toPy*(x: SomeNumber): PyObject = discard
 converter toPyInt*(x: SomeInteger): PyInt = discard       ## `n: PyInt = 0`
 converter toPyFloat*(x: SomeNumber): PyFloat = discard
 converter toPyBool*(x: bool): PyBool = discard
+converter argsTuple*(x: varargs[PyObject]): PyTuple = discard
+converter argsObject*(x: varargs[PyObject]): PyObject = discard
+  ## `*args`, handed on as a value: Python's tuple of them
 converter toPy*(x: string): PyObject = discard
 converter toPy*(x: bool): PyObject = discard
 converter toPy*(x: seq[PyObject]): PyList = discard
@@ -148,6 +151,12 @@ proc pyNew*[E: ref](cls: typedesc[E];
 proc pyThrown*[E: Exception](e: ref E): ref E = discard
 proc pyThrown*(e: PyObject): ref Exception = discard
 
+template pyExcClass*(T: typedesc): PyObject =
+  ## One of Python's exception classes as a value in a tuple, as the checker
+  ## writes it: `(RuntimeError, RuntimeError("..."), nil)`.
+  PyObject()
+template pyExcMade*(T: typedesc; args: varargs[untyped]): PyObject =
+  PyObject()
 macro pyRaised*(e: untyped): untyped =
   var e = e
   var cause = newStmtList()
@@ -327,7 +336,22 @@ converter dynBytes*(x: PyDyn): PyBytes = discard
 converter dynInt*(x: PyDyn): PyInt = discard
 converter dynFloat*(x: PyDyn): PyFloat = discard
 converter dynBool*(x: PyDyn): PyBool = discard
+template pyDynOf(T: untyped; listed, held: untyped) =
+  converter listed*(x: PyDyn): PyListOf[T] = discard
+  converter held*(x: PyDyn): PySetOf[T] = discard
+# (an unchecked value, where a list or a set of these is expected)
+pyDynOf(string, dynListStr, dynSetStr)
+pyDynOf(PyInt, dynListInt, dynSetInt)
+pyDynOf(PyFloat, dynListFloat, dynSetFloat)
+pyDynOf(PyBytes, dynListBytes, dynSetBytes)
+pyDynOf(PyObject, dynListObject, dynSetObject)
 converter toDyn*(x: PyObject): PyDyn = discard
+template pyEmptyAs*(T: typedesc; made: untyped): untyped =
+  ## `let s: PySetOf[T] = PySet()`, as the checker writes it: an empty one
+  ## of what is declared.
+  default(T)
+proc property*(fget: auto; rest: varargs[PyObject, toPy]): PyObject = discard
+  ## `property(getter)`, called as Python's function
   # (Not of a class's instance: with a converter to an object, any name
   # would be an attribute of it.)
 converter toChars*(x: PyObject): ptr cchar = discard
@@ -651,6 +675,85 @@ macro pyIfInt*(e: untyped): untyped =
       let fitted = newCall(bindSym"pyFitInt", newCall(ident"typeof", first), v)
       fitted.copyLineInfo(v)
       cond[k][^1] = fitted
+
+proc pyKwargsOf*(values: varargs[PyObject, toPy]): PyKwargs = discard
+macro pyKwCall*(known: untyped; call: untyped): untyped =
+  ## A call with keyword arguments of a proc that takes `kwargs: PyKwargs`,
+  ## as the checker writes it: the names that `known` (its parameters) does
+  ## not list are gathered as its `kwargs`.
+  result = call.copyNimTree
+  result.copyLineInfo(call)
+  var names: seq[string]
+  for k in known: names.add k.strVal
+  let gathered = newCall(bindSym"pyKwargsOf")
+  var i = 1
+  while i < result.len:
+    if result[i].kind == nnkExprEqExpr and result[i][0].kind == nnkIdent and
+        result[i][0].strVal notin names:
+      gathered.add result[i][1]
+      result.del i
+    else: inc i
+  if gathered.len > 1:
+    result.add nnkExprEqExpr.newTree(ident"kwargs", gathered)
+
+proc pyCast*[T](x: auto): T = discard
+  ## `cast[C](x)` to a class, as the checker writes it: `pyCast[C](x)`.
+template pyNarrowIn*(x, cls, value: untyped): untyped =
+  ## The value of a branch of `(if x of C: value else: other)`, as the
+  ## checker writes it: read with `x` as a `C` (see `pyNarrowed`).
+  block:
+    var x {.used, inject.} = pyNarrowed(x, cls)
+    value
+type PyNoType* = object   ## the type of a branch that has none
+macro pyIfDyn*(e: untyped): untyped =
+  ## `(if c: obj.method() else: self)`, which the checker writes as
+  ## `pyIfDyn(if ...)`: where a branch is an unchecked Python value and
+  ## another a class, the value is that class's, as it is when assigned to
+  ## one. (To Nim alone the two have only `RootObj` in common.)
+  result = e
+  var cond = e
+  while cond.kind in {nnkPar, nnkStmtList, nnkStmtListExpr} and cond.len == 1:
+    cond = cond[0]
+  if cond.kind notin {nnkIfExpr, nnkIfStmt} or cond.len < 2 or
+      cond[^1].kind notin {nnkElse, nnkElseExpr}:
+    return
+  # Each branch's type, read in a block of its own and from a copy: a
+  # branch may declare a name, and Nim reads a tree once.
+  proc typed(v: NimNode): NimNode =
+    newCall(ident"typeof", nnkPar.newTree(newBlockStmt(v.copyNimTree)))
+  result = nnkStmtListExpr.newTree()
+  var types: seq[NimNode]
+  var anyDyn = newLit(false)
+  for branch in cond:
+    let T = genSym(nskType, "branch")
+    let known = nnkWhenStmt.newTree(
+      nnkElifBranch.newTree(newCall(ident"compiles", typed(branch[^1])),
+        typed(branch[^1])),
+      nnkElse.newTree(bindSym"PyNoType"))
+    result.add nnkTypeSection.newTree(
+      nnkTypeDef.newTree(T, newEmptyNode(), known))
+    types.add T
+    anyDyn = infix(anyDyn, "or", infix(T, "is", bindSym"PyDyn"))
+  let arms = nnkWhenStmt.newTree()
+  for i, T in types:
+    let fitted = cond.copyNimTree
+    for k, other in fitted:
+      let v = nnkWhenStmt.newTree(
+        nnkElifBranch.newTree(infix(types[k], "is", bindSym"PyDyn"),
+          newCall(ident"default", T)),
+        nnkElse.newTree(other[^1]))
+      v.copyLineInfo(other[^1])
+      other[^1] = v
+    var isClass = infix(T, "is", nnkRefTy.newTree())
+    isClass = infix(isClass, "and", infix(T, "isnot", bindSym"PyDyn"))
+    isClass = infix(isClass, "and",
+      prefix(nnkPar.newTree(infix(bindSym"PyObject", "is", T)), "not"))
+    isClass = infix(isClass, "and",
+      infix(T, "isnot", newCall(ident"typeof", newNilLit())))
+    arms.add nnkElifBranch.newTree(
+      infix(nnkPar.newTree(isClass), "and", nnkPar.newTree(anyDyn)), fitted)
+  arms.add nnkElse.newTree(cond.copyNimTree)
+  result.add arms
 
 macro pyStarred*(items: varargs[untyped]): untyped =
   ## `(a, b, *rest)`, which the checker writes as `pyStarred(a, b, *rest)`:
@@ -1114,6 +1217,13 @@ proc sum*(x: PyObject): PyDyn = discard
 proc print*(args: varargs[PyObject, toPy]) = discard
 proc `**`*[T: SomeNumber](a: T; b: SomeNumber): T = discard
 proc `**`*(a: PyObject; b: auto): PyDyn = discard
+
+# `from py/cython/operator import dereference`: Cython's operators on C values
+proc dereference*[T](p: ptr T): T = discard
+proc preincrement*[T](x: var T): T {.discardable.} = discard
+proc predecrement*[T](x: var T): T {.discardable.} = discard
+proc postincrement*[T](x: var T): T {.discardable.} = discard
+proc postdecrement*[T](x: var T): T {.discardable.} = discard
 
 type CythonModule* = object
 const cython* = CythonModule()

@@ -132,3 +132,71 @@ proc scoped*(name: PyStr, table: PyDictOf[PyStr, (cuint, PyStr)]): PyObject =
     kind = (if width == 2: "uint16" else: "uint8")
     return sized(width, kind)
   return nil
+
+proc kept(item: Item): Item =
+  # a `ref object` may be nil, where a `PyStr` or a `PyList` is never
+  var held: Item = nil
+  let wide: Wide = nil
+  if item != nil:
+    held = item
+  elif wide != nil:
+    held = wide
+  return held
+
+# C's types by Cython's words, and a proc handed on as a C function
+type Named = object
+  item_name: proc (arg0: pointer): ptr Const[cchar] {.cdecl, raises: [], nogil.}
+
+let held_t = cython.struct(owner = cython.pointer[Named], name = ptr cchar)
+let name_func = cython.typedef("const char *(*name_func)(void *) noexcept nogil")
+
+proc held_name(raw: pointer): ptr cchar {.nogil, raises: [].} =
+  let held: ptr held_t = cast[ptr held_t](raw)
+  held.name
+
+var named: Named
+named.item_name = cast[name_func](held_name)
+
+# a branch's value: read with the name narrowed, and against what is expected
+proc reshaped(self: Item, kwargs: PyKwargs): Item {.def.} =
+  return self
+
+proc fitted(self: Item, other: PyObject, kwargs: PyKwargs): Item {.def.} =
+  let shape: Item = (if other of Item: other else: Item(other))
+  let again: Item = (if len(kwargs) > 0: other.reshaped(kwargs) else: shape)
+  if again == nil: other.reshaped(kwargs)
+  elif other of Item: other
+  else: again
+
+proc names(self: Item): PyListOf[PyStr] {.def.} =
+  if self == nil: []
+  else: time.tzname
+
+iterator `_ nested`(self: Item, x: PyObject): Iterator[PyObject] {.def.} =
+  if x of PyList:
+    for item in x:
+      yieldFrom self.`_ nested`(item)
+  else:
+    yield x
+
+proc flat(self: Item, args: varargs[PyObject]): PyList {.def.} =
+  let failure = (RuntimeError, RuntimeError("no shape"))
+  return PyList(self.`_ nested`(args))
+
+# keyword arguments of a proc that takes `kwargs`, a cast to a class, an
+# empty set of what is declared, `property` called, and a nested last `if`
+proc styled(self: Item, name: PyStr, kwargs: PyKwargs = nil): Item {.def.} =
+  return self
+
+proc `_ label`(obj: PyObject): PyStr {.def.} =
+  return "item"
+
+Item.label = property(`_ label`)
+
+proc dressed(self: Item, other: PyObject): PyObject {.def.} =
+  let seen: PySetOf[PyStr] = PySet()
+  let made = self.styled("plain", colour = "red", width = 2)
+  if other == nil:
+    if len(seen) > 0: made else: nil
+  else:
+    cast[Item](other).styled("other")

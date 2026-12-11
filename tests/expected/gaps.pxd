@@ -14,4 +14,7 @@ cdef enum:
     GAP_PLAIN
     GAP_QSCALE
 
+cdef struct Named:
+    const char *(*item_name)(void *) noexcept nogil
+
 cdef object scoped(str name, dict[str, tuple[unsigned int, str]] table)

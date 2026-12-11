@@ -41,6 +41,50 @@ class Item:
         for n in [1, 2]:
             yield self
 
+    def reshaped(self, **kwargs):
+        return self
+
+    def fitted(self, other: object, **kwargs):
+        shape: Item = other if isinstance(other, Item) else Item(other)
+        again: Item = other.reshaped(kwargs) if len(kwargs) > 0 else shape
+        if again is None:
+            return other.reshaped(kwargs)
+        elif isinstance(other, Item):
+            return other
+        else:
+            return again
+
+    def names(self):
+        if self is None:
+            return []
+        else:
+            return time.tzname
+
+    def _nested(self, x: object):
+        if isinstance(x, list):
+            for item in x:
+                yield from self._nested(item)
+        else:
+            yield x
+
+    def flat(self, *args):
+        failure = (RuntimeError, RuntimeError("no shape"))
+        return list(self._nested(args))
+
+    def styled(self, name: str, **kwargs):
+        return self
+
+    def dressed(self, other: object):
+        seen: set[str] = set()
+        made: Item = self.styled("plain", colour="red", width=2)
+        if other is None:
+            if len(seen) > 0:
+                return made
+            else:
+                return None
+        else:
+            return cython.cast(Item, other).styled("other")
+
 
 @cython.cclass
 class Wide(Item):
@@ -158,3 +202,37 @@ def scoped(name: str, table: dict[str, tuple[cython.uint, str]]) -> object:
         kind = "uint16" if width == 2 else "uint8"
         return sized(width, kind)
     return None
+
+
+@cython.cfunc
+def kept(item: Item | None) -> Item:
+    held: Item = None
+    wide: Wide = None
+    if item is not None:
+        held = item
+    elif wide is not None:
+        held = wide
+    return held
+
+
+held_t = cython.struct(owner=cython.pointer[Named], name=cython.pointer[cython.char])
+name_func = cython.typedef("const char *(*name_func)(void *) noexcept nogil")
+
+
+@cython.cfunc
+@cython.nogil
+@cython.exceptval(check=False)
+def held_name(raw: cython.pointer[cython.void]) -> cython.pointer[cython.char]:
+    held: cython.pointer[held_t] = cython.cast(cython.pointer[held_t], raw)
+    return held.name
+
+
+named = cython.declare(Named)
+named.item_name = cython.cast(name_func, held_name)
+
+
+def _label(obj: object):
+    return "item"
+
+
+Item.label = property(_label)
