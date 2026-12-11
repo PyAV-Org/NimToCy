@@ -1,3 +1,7 @@
 mixed.nim(3, 8) Error: type mismatch: `and` of an integer and a `bool`; write `a != 0 and b`
 mixed.nim(5, 8) Error: type mismatch: `or` of a `bool` and an integer; write `a or b != 0`
 mixed.nim(16, 8) Error: type mismatch: `and` of a `bool` and an integer; write `a and b != 0`
+mixed.nim(24, 8) Error: type mismatch: comparison of an integer and a `bool`
+mixed.nim(26, 8) Error: type mismatch: comparison of an integer and a `bool`
+mixed.nim(28, 12) Error: type mismatch: comparison of an integer and a `bool`
+mixed.nim(36, 9) Error: type mismatch: comparison of a pointer and an integer; a pointer compares with `nil`

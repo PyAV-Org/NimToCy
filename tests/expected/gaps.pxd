@@ -26,4 +26,8 @@ cdef struct Span:
 cdef class Proxy:
     cdef object inner
 
+cdef enum Shade:
+    DARK = 1
+    LIGHT = 2
+
 cdef object scoped(str name, dict[str, tuple[unsigned int, str]] table)

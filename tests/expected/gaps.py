@@ -275,3 +275,15 @@ def within(
     stop: cython.pointer[uint8_t],
 ) -> c_bool:
     return start <= at and at < stop
+
+
+@cython.cfunc
+def shaded(
+    shade: Shade,
+    wanted: int,
+    limit: object,
+    at: cython.pointer[uint8_t],
+) -> c_bool:
+    if at == cython.NULL:
+        return False
+    return shade == wanted or shade < limit or wanted >= shade

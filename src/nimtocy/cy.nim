@@ -147,6 +147,53 @@ proc `and`*(a: SomeInteger; b: bool): bool {.error: "type mismatch: `and` of an 
 proc `and`*(a: bool; b: SomeInteger): bool {.error: "type mismatch: `and` of a `bool` and an integer; write `a and b != 0`".}
 proc `or`*(a: SomeInteger; b: bool): bool {.error: "type mismatch: `or` of an integer and a `bool`; write `a != 0 or b`".}
 proc `or`*(a: bool; b: SomeInteger): bool {.error: "type mismatch: `or` of a `bool` and an integer; write `a or b != 0`".}
+# (and so a comparison of the two: `flag == 1`)
+proc `==`*(a: SomeInteger; b: bool): bool {.error: "type mismatch: comparison of an integer and a `bool`".}
+proc `==`*(a: bool; b: SomeInteger): bool {.error: "type mismatch: comparison of a `bool` and an integer".}
+proc `<`*(a: SomeInteger; b: bool): bool {.error: "type mismatch: comparison of an integer and a `bool`".}
+proc `<`*(a: bool; b: SomeInteger): bool {.error: "type mismatch: comparison of a `bool` and an integer".}
+proc `<=`*(a: SomeInteger; b: bool): bool {.error: "type mismatch: comparison of an integer and a `bool`".}
+proc `<=`*(a: bool; b: SomeInteger): bool {.error: "type mismatch: comparison of a `bool` and an integer".}
+# (A Python object and a `bool` compare as Python's; an enum is its integer.)
+proc `==`*(a: PyObject; b: bool): bool = discard
+proc `==`*(a: bool; b: PyObject): bool = discard
+proc `==`*[T: enum](a: T; b: bool): bool {.error: "type mismatch: comparison of an integer and a `bool`".}
+proc `==`*[T: enum](a: bool; b: T): bool {.error: "type mismatch: comparison of a `bool` and an integer".}
+proc `==`*[T: enum; P](a: T; b: ptr P): bool {.error: "type mismatch: comparison of an integer and a pointer".}
+proc `==`*[T: enum; P](a: ptr P; b: T): bool {.error: "type mismatch: comparison of a pointer and an integer".}
+proc `<`*(a: PyObject; b: bool): bool = discard
+proc `<`*(a: bool; b: PyObject): bool = discard
+proc `<`*[T: enum](a: T; b: bool): bool {.error: "type mismatch: comparison of an integer and a `bool`".}
+proc `<`*[T: enum](a: bool; b: T): bool {.error: "type mismatch: comparison of a `bool` and an integer".}
+proc `<`*[T: enum; P](a: T; b: ptr P): bool {.error: "type mismatch: comparison of an integer and a pointer".}
+proc `<`*[T: enum; P](a: ptr P; b: T): bool {.error: "type mismatch: comparison of a pointer and an integer".}
+proc `<=`*(a: PyObject; b: bool): bool = discard
+proc `<=`*(a: bool; b: PyObject): bool = discard
+proc `<=`*[T: enum](a: T; b: bool): bool {.error: "type mismatch: comparison of an integer and a `bool`".}
+proc `<=`*[T: enum](a: bool; b: T): bool {.error: "type mismatch: comparison of a `bool` and an integer".}
+proc `<=`*[T: enum; P](a: T; b: ptr P): bool {.error: "type mismatch: comparison of an integer and a pointer".}
+proc `<=`*[T: enum; P](a: ptr P; b: T): bool {.error: "type mismatch: comparison of a pointer and an integer".}
+# (A pointer does not compare with an integer, as it does not to Cython.)
+proc `==`*[P](a: ptr P; b: SomeInteger): bool {.error: "type mismatch: comparison of a pointer and an integer; a pointer compares with `nil`".}
+proc `==`*[P](a: SomeInteger; b: ptr P): bool {.error: "type mismatch: comparison of an integer and a pointer; a pointer compares with `nil`".}
+proc `==`*[T: enum](a: T; b: ref RootObj): bool {.error: "type mismatch: comparison of an integer and a class's instance".}
+proc `<`*[P](a: ptr P; b: SomeInteger): bool {.error: "type mismatch: comparison of a pointer and an integer; a pointer compares with `nil`".}
+proc `<`*[P](a: SomeInteger; b: ptr P): bool {.error: "type mismatch: comparison of an integer and a pointer; a pointer compares with `nil`".}
+proc `<`*[T: enum](a: T; b: ref RootObj): bool {.error: "type mismatch: comparison of an integer and a class's instance".}
+proc `<=`*[P](a: ptr P; b: SomeInteger): bool {.error: "type mismatch: comparison of a pointer and an integer; a pointer compares with `nil`".}
+proc `<=`*[P](a: SomeInteger; b: ptr P): bool {.error: "type mismatch: comparison of an integer and a pointer; a pointer compares with `nil`".}
+proc `<=`*[T: enum](a: T; b: ref RootObj): bool {.error: "type mismatch: comparison of an integer and a class's instance".}
+proc `<`*(a: bool; b: ref RootObj): bool {.error: "the class has no such operator".}
+proc `<`*(a: ref RootObj; b: bool): bool {.error: "the class has no such operator".}
+proc `<=`*(a: bool; b: ref RootObj): bool {.error: "the class has no such operator".}
+proc `<=`*(a: ref RootObj; b: bool): bool {.error: "the class has no such operator".}
+# One of C's enums compared with a Python object: Python's comparison, of
+# the enum's integer. (To Nim alone each side could be taken for the other.)
+proc `==`*[T: enum](a: T; b: PyObject): bool = discard
+proc `<`*[T: enum](a: T; b: PyObject): bool = discard
+proc `<=`*[T: enum](a: T; b: PyObject): bool = discard
+proc `<`*[T: enum](a: PyObject; b: T): bool = discard
+proc `<=`*[T: enum](a: PyObject; b: T): bool = discard
 # (so of one of C's enums, which is its integer)
 proc `and`*[T: enum](a: T; b: bool): bool {.error: "type mismatch: `and` of an integer and a `bool`; write `a != 0 and b`".}
 proc `and`*[T: enum](a: bool; b: T): bool {.error: "type mismatch: `and` of a `bool` and an integer; write `a and b != 0`".}

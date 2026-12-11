@@ -243,3 +243,13 @@ proc spans(self: Proxy, flags: cint, ready: PyBool, on: bool): PyListOf[OrNone[I
 # two pointers compared, by address
 proc within(start: ptr uint8, at: ptr cuchar, stop: ptr uint8): bool =
   return start <= at and at < stop
+
+# one of C's enums compared with a Python object
+type Shade = enum
+  DARK = 1
+  LIGHT = 2
+
+proc shaded(shade: Shade, wanted: PyInt, limit: PyObject, at: ptr uint8): bool =
+  if at == nil:
+    return false
+  return shade == wanted or shade < limit or wanted >= shade
