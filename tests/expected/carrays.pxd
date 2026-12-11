@@ -4,3 +4,7 @@ from libc.stdint cimport uint8_t
 
 cdef extern from "string.h" nogil:
     int memcmp(const uint8_t a[4], const uint8_t b[4], size_t n)
+
+cdef extern from "stdlib.h" nogil:
+    void *malloc(size_t size)
+    void free(void *p)

@@ -2,7 +2,7 @@
 
 import cython
 from cython.cimports.libc.stdbool import bool as c_bool
-from cython.cimports.libc.stdint import uint8_t
+from cython.cimports.libc.stdint import uint8_t, int32_t, int64_t
 
 
 @cython.cfunc
@@ -10,3 +10,12 @@ def same(p: cython.pointer[uint8_t]) -> c_bool:
     four = cython.declare(uint8_t[4])
     eight = cython.declare(uint8_t[8])
     return memcmp(four, eight, 4) == 0 and memcmp(p, four, 4) == 0
+
+
+@cython.cfunc
+def room(n: cython.int) -> c_bool:
+    """`sizeof` is a size, whatever integer it meets."""
+    p: cython.pointer[cython.void] = malloc(n * cython.sizeof(int64_t))
+    bytes: cython.int = 9 * cython.sizeof(int32_t)
+    free(p)
+    return bytes > 0

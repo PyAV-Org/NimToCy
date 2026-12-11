@@ -357,10 +357,12 @@ proc renameEdits(tree: PNode; lines: seq[string]; name, suffix: string):
     if l notin 1 .. lines.len or start < 0: return
     let text = lines[l - 1]
     var c = text.find('"', start)
-    if c < 0 or text.continuesWith("\"\"\"", c): return
-    inc c
+    if c < 0: return
+    let triple = text.continuesWith("\"\"\"", c)   # (on its one line)
+    c += (if triple: 3 else: 1)
     var depth = 0
-    while c < text.len and text[c] != '"':
+    while c < text.len and (if triple: not text.continuesWith("\"\"\"", c)
+                            else: text[c] != '"'):
       if text[c] == '\\': inc c
       elif text[c] == '{': inc depth
       elif text[c] == '}': dec depth
@@ -373,6 +375,11 @@ proc renameEdits(tree: PNode; lines: seq[string]; name, suffix: string):
     case n.kind
     of nkIdent:
       if nimIdentNormalize(n.ident.s) == wanted: at(lineOf(n), colOf(n) - 1)
+    of nkTableConstr, nkBracket, nkCurly:
+      for item in n:   # (`{name: v}`, `[name: v]`: the key is a value)
+        if item.kind == nkExprColonExpr:
+          for c in item: walk(c)
+        else: walk(item)
     of nkExprEqExpr, nkExprColonExpr:
       for i in 1 ..< n.len: walk(n[i])   # (not a keyword argument's name)
     of nkDotExpr:
@@ -841,6 +848,9 @@ proc valueEdits(m: Module; classes: HashSet[string]): seq[Edit] =
         # (their classes are not read: see cy.nim)
         if n.len > 1: walk(n[1], false)
       of "newException", "sizeof", "default", "typeof":
+        if head == "sizeof" and textAt(n[0], "sizeof("):
+          # C's `sizeof` is a `size_t` (see `pySizeof` in cy.nim).
+          edits.add (lineOf(n[0]), colOf(n[0]) - 1, 6, "pySizeof")
         if n.len > 1: walk(n[1], true)
         for i in 2 ..< n.len: walk(n[i], false)
       else:
@@ -893,8 +903,14 @@ proc valueEdits(m: Module; classes: HashSet[string]): seq[Edit] =
           firstPos(first, pos)
           proc assigns(b: PNode; name: string): bool =
             if b.kind in {nkAsgn, nkFastAsgn, nkIdentDefs, nkVarTuple} and
-                b.len > 0 and b[0].kind == nkIdent and b[0].ident.s == name:
-              return true
+                b.len > 0:
+              # (`x = v`, `(x, y) = v`, `let (x, y) = v`)
+              let targets = if b.kind == nkAsgn and b[0].kind in
+                  {nkPar, nkTupleConstr}: b[0].sons
+                elif b.kind in {nkVarTuple, nkIdentDefs}: b.sons[0 ..< ^2]
+                else: @[b[0]]
+              for t in targets:
+                if t.kind == nkIdent and t.ident.s == name: return true
             if b.kind == nkInfix and b.len == 3 and b[0].kind == nkIdent and
                 b[0].ident.s.endsWith("=") and
                 b[0].ident.s notin ["==", "<=", ">=", "!="] and
@@ -906,12 +922,13 @@ proc valueEdits(m: Module; classes: HashSet[string]): seq[Edit] =
             for c in b:
               if assigns(c, name): return true
           if x != nil and x.kind == nkIdent and cls.kind == nkIdent and
+              x.ident.s != "result" and
               cls.ident.s[0] in {'A' .. 'Z'} and
               pos[0] in lineOf(branch[0]) + 1 .. m.lines.len and
               m.lines[pos[0] - 1][0 ..< min(pos[1] - 1,
                 m.lines[pos[0] - 1].len)].strip.len == 0 and
               not assigns(body, x.ident.s):
-            edits.add (pos[0], pos[1] - 1, 0, "let " & x.ident.s &
+            edits.add (pos[0], pos[1] - 1, 0, "var " & x.ident.s &
               " {.used.} = pyNarrowed(" & x.ident.s & ", " &
               m.renamed.getOrDefault(cls.ident.s, cls.ident.s) & "); ")
         for c in branch: walk(c, inType)
@@ -1092,7 +1109,8 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
           var here, next = (high(int), high(int))
           firstPos(p, here)
           if i + 1 < params.len: firstPos(params[i + 1], next)
-          if next[0] == here[0] and next[1] > here[1]:
+          if p[^2].ident.s == "PosOnly" and next[0] == here[0] and
+              next[1] > here[1]:
             # (left out, so that what follows it is where a call has it)
             edits.add (here[0], here[1] - 1, next[1] - here[1], "")
           else:
@@ -1251,6 +1269,22 @@ proc layOut(members: seq[Module]; imports: Imports;
   ## members may call each other), then the rest of each. `origins` gets
   ## where each of its lines is from.
   var head, late, types, values, forward, iters, rest: seq[(string, Origin)]
+  var taken: HashSet[string]   # the members' variables, types and imports
+  for m in members:
+    for n in m.tree:
+      if n.kind in {nkTypeSection, nkLetSection, nkVarSection,
+                    nkConstSection}:
+        for def in n:
+          for k in 0 ..< max(1, def.len - 2):
+            if def.kind in {nkTypeDef, nkIdentDefs, nkConstDef, nkVarTuple}:
+              let name = declName(def[k])
+              if name.len > 0: taken.incl name
+              if def.kind == nkTypeDef: break
+      elif n.kind in {nkImportStmt, nkFromStmt}:
+        proc names(x: PNode) =
+          if x.kind == nkIdent: taken.incl x.ident.s
+          for c in x: names(c)
+        names(n)
   var extras: HashSet[string]
   var pyImports: HashSet[string]
   var declared: HashSet[string]   # the types and procs of the members
@@ -1287,7 +1321,7 @@ proc layOut(members: seq[Module]; imports: Imports;
           # (what narrows a name stands before the line's own text)
           var shift = m.shift.getOrDefault(l)
           let narrowed = lines[l - 1].find(" {.used.} = pyNarrowed(")
-          if narrowed >= 0 and lines[l - 1].strip.startsWith("let "):
+          if narrowed >= 0 and lines[l - 1].strip.startsWith("var "):
             let ends = lines[l - 1].find("); ", narrowed)
             if ends >= 0:
               shift += ends + 3 - (lines[l - 1].len - lines[l - 1].strip(
@@ -1315,9 +1349,13 @@ proc layOut(members: seq[Module]; imports: Imports;
         values.add ("proc contains*(a: " & written(name) &
           "; b: auto): bool = discard", (file, line, 0))
       for field in m.callables.getOrDefault(given):
-        # `self.read(n)` calls what the field `read` holds.
+        # `self.read(n)` calls what the field `read` holds. (Not where a
+        # module has a variable, a type or an import of that name, which
+        # a template may not share.)
+        if field in taken: continue
         values.add ("template " & written(field) & "*(self: " & written(name) &
-          "; args: varargs[untyped]): PyDyn = pyResult()", (file, line, 0))
+          "; args: varargs[untyped]): PyDyn = pyFieldCall(args)",
+          (file, line, 0))
       if given in m.added:
         # (see `pySubMember` in cy.nim)
         let call = "untyped = pySubMember(" & name.escape & ", self, field, "

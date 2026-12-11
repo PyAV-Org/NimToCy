@@ -30,3 +30,16 @@ proc decimal(v: PyObject): cint {.def.} =
   if isinstance(v, Decimal):
     if v.is_nann(): return 1
   return 0
+
+type Plain* = ref object of RootObj
+  n: cint
+
+proc between(a: cint; _: KwOnly; b: cint = 0): cint {.def.} =
+  return a + b
+
+proc plain(p: Plain; c: Crate): cint {.def.} =
+  if isinstance(c, Plain):
+    return c.n
+  for x in p:
+    discard x
+  return between(1, 2) + len(p)

@@ -5,3 +5,7 @@ narrowed.nim(19, 22) Error: not a class, to be caught
 narrowed.nim(24, 23) Error: type mismatch: got 'PyList' for '
 narrowed.nim(26, 14) Error: type mismatch: got 'PyEmptyList' for '
 narrowed.nim(31, 10) Error: undeclared field: 'is_nann'
+narrowed.nim(43, 12) Error: the class has no `iterator items` nor `[]`: it is not iterated
+narrowed.nim(45, 17) Error: type mismatch
+narrowed.nim(45, 26) Error: the class has no len
+narrowed.nim(45, 24) Error: type mismatch: got 'int' for ' + len(p)' but expected 'cint = int32'
