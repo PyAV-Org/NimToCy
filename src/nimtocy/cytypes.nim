@@ -17,6 +17,9 @@ type
   PyInt* = ref object of PyObject
   PyFloat* = ref object of PyObject
   PyBool* = ref object of PyObject
+  PyDyn* = ref object of PyObject
+    ## what a Python object's attribute, item or call gives: any object,
+    ## taken for whatever class is expected of it
 
   BaseException* = Exception
   TypeError* = object of CatchableError

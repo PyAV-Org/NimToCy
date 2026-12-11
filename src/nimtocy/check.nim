@@ -266,6 +266,7 @@ type
     shift: Table[int, int]        ## by line: columns that an edit moved it
     pyNames: seq[string]          ## what it imports from Python modules
     drop: HashSet[int]            ## lines that the checker does not read
+    fields: HashSet[string]       ## its classes' fields of any Python object
 
 proc declName(n: PNode): string =
   var name = n
@@ -300,6 +301,14 @@ proc prepare(file, source: string): Module =
       let body = def[^1][0]
       if body[^1].kind != nkRecList: continue
       for field in body[^1]:
+        if field.kind == nkIdentDefs and field[^2].kind == nkIdent and
+            field[^2].ident.s in ["auto", "PyObject"]:
+          # (it may hold what is called: `self.read(n)`)
+          for i in 0 ..< field.len - 2:
+            var name = field[i]
+            while name.kind in {nkPostfix, nkPragmaExpr}:
+              name = if name.kind == nkPostfix: name[1] else: name[0]
+            if name.kind == nkIdent: result.fields.incl name.ident.s
         if field.kind == nkIdentDefs and field[^2].kind == nkIdent and
             field[^2].ident.s == "auto":
           # (an attribute of any type)
@@ -395,7 +404,7 @@ proc shape(n: PNode; count: int): string =
       while inner > 0 and n[i][inner - 1].kind == nkEmpty: dec inner
       parts.add shape(n[i], inner)
     else:
-      parts.add "PyObject"
+      parts.add "PyDyn"
   "(" & parts.join(", ") & (if parts.len == 1: ",)" else: ")")
 
 proc unpackEdits(m: var Module) =
@@ -427,13 +436,44 @@ proc unpackEdits(m: var Module) =
   walk(m.tree)
   m.edits.add edits
 
-proc valueEdits(m: Module; classes: HashSet[string]): seq[Edit] =
+proc valueEdits(m: Module; classes, fields: HashSet[string]): seq[Edit] =
   ## Where `m` names one of `classes` as a value.
   var edits: seq[Edit]
+  proc textAt(n: PNode; text: string): bool =
+    let (l, c) = (lineOf(n), colOf(n) - 1)
+    l in 1 .. m.lines.len and c >= 0 and m.lines[l - 1].continuesWith(text, c)
+  proc literal(n: PNode) =
+    # `[a, b]`, `{a, b}` and the comprehensions are Python's: see `@~` in
+    # cy.nim.
+    let (l, c) = (lineOf(n), colOf(n) - 1)
+    if l notin 1 .. m.lines.len or c < 0 or c >= m.lines[l - 1].len or
+        m.lines[l - 1][c] notin {'[', '{', '('}:
+      return
+    if c > 0 and m.lines[l - 1][c - 1] == '@': return   # `@[...]`: a seq
+    if n.kind == nkCurly and n.len == 0: return   # `{}`: Nim's empty set
+    let apart = c == 0 or m.lines[l - 1][c - 1] in {' ', '(', '[', '{', ','}
+    edits.add (l, c, 0, (if apart: "@~" else: " @~"))
+  proc emptyList(n: PNode): bool =
+    # `x = []`, `let x: T = []`, `return []`: an empty list of whatever is
+    # expected there (a `PyList` is not a `PyListOf[T]`).
+    result = n.kind == nkBracket and n.len == 0 and textAt(n, "[]")
+    if result: edits.add (lineOf(n), colOf(n) - 1, 2, "nil")
   proc walk(n: PNode; inType: bool) =
     case n.kind
+    of nkAsgn, nkReturnStmt:
+      for i in 0 ..< n.len - 1: walk(n[i], inType)
+      if not emptyList(n[^1]): walk(n[^1], inType)
+    of nkBracket, nkCurly, nkTableConstr:
+      if not inType: literal(n)
+      for c in n: walk(c, inType)
+    of nkPar, nkStmtListExpr:
+      if not inType and n.len == 1 and n[0].kind == nkForStmt: literal(n)
+      for c in n: walk(c, inType)
     of nkIdent:
-      if not inType and n.ident.s in classes:
+      if n.ident.s == "cuchar" and textAt(n, "cuchar"):
+        # C's `unsigned char` is a small integer (Nim's is a `char`)
+        edits.add (lineOf(n), colOf(n) - 1, 6, "uint8")
+      elif not inType and n.ident.s in classes:
         let (l, c) = (lineOf(n), colOf(n) - 1)
         if l in 1 .. m.lines.len and
             m.lines[l - 1].continuesWith(n.ident.s, c):
@@ -447,7 +487,7 @@ proc valueEdits(m: Module; classes: HashSet[string]): seq[Edit] =
           for i in 1 ..< def.len: walk(def[i], true)
     of nkIdentDefs, nkConstDef:
       walk(n[^2], true)
-      walk(n[^1], false)
+      if n[^2].kind == nkEmpty or not emptyList(n[^1]): walk(n[^1], false)
     of nkVarTuple:
       walk(n[^1], false)
     of nkProcDef, nkFuncDef, nkMethodDef, nkIteratorDef, nkConverterDef,
@@ -468,6 +508,9 @@ proc valueEdits(m: Module; classes: HashSet[string]): seq[Edit] =
       let head = if n[0].kind == nkIdent: n[0].ident.s else: ""
       let ofTypes = head in typeTakers or (head.len > 0 and
         head[0] in {'A' .. 'Z'} and head notin classes)
+      if head == "PyUnion" and textAt(n[0], head):
+        # (a generic type has a fixed number of parameters)
+        edits.add (lineOf(n[0]), colOf(n[0]) - 1 + head.len, 0, $(n.len - 1))
       for i in 0 ..< n.len: walk(n[i], inType or (ofTypes and i > 0))
     of nkInfix:
       let op = if n[0].kind == nkIdent: n[0].ident.s else: ""
@@ -476,9 +519,13 @@ proc valueEdits(m: Module; classes: HashSet[string]): seq[Edit] =
         let (l, c) = (lineOf(n[0]), colOf(n[0]) - 1)
         if l in 1 .. m.lines.len and m.lines[l - 1].continuesWith("of ", c):
           edits.add (l, c, 2, "is")
+      elif op in ["is", "isnot"] and not inType and textAt(n[0], op & " "):
+        # Python's identity, of any two values
+        edits.add (lineOf(n[0]), colOf(n[0]) - 1, op.len,
+          (if op == "is": "=@=" else: "!@="))
       if n.len == 3:
         walk(n[1], inType)
-        walk(n[2], inType or op in ["of", "is", "isnot", "as"])
+        walk(n[2], inType or op in ["of", "as"])
     of nkExceptBranch:
       for i in 0 ..< n.len - 1:
         if n[i].kind == nkInfix and n[i].len == 3: walk(n[i][1], true)
@@ -508,9 +555,24 @@ proc valueEdits(m: Module; classes: HashSet[string]): seq[Edit] =
           walk(n[0][0], inType)
           for i in 1 ..< n[0].len: walk(n[0][i], true)
         else:
+          if n[0].kind == nkDotExpr and n[0][1].kind == nkIdent and
+              n[0][1].ident.s in fields and textAt(n[0][1], n[0][1].ident.s):
+            # `self.read(n)` calls what the field `read` holds: to Nim,
+            # `(self.read)(n)`.
+            var pos = (high(int), high(int))
+            firstPos(n[0], pos)
+            if pos[0] in 1 .. m.lines.len:
+              edits.add (pos[0], pos[1] - 1, 0, "(")
+              edits.add (lineOf(n[0][1]),
+                colOf(n[0][1]) - 1 + n[0][1].ident.s.len, 0, ")")
           walk(n[0], inType)
         for i in 1 ..< n.len: walk(n[i], inType)
-    of nkPtrTy, nkRefTy, nkVarTy, nkTupleTy, nkTupleClassTy, nkObjectTy,
+    of nkPtrTy:
+      if textAt(n, "ptr Const[void]"):
+        edits.add (lineOf(n), colOf(n) - 1, 15, "pointer")
+      else:
+        for c in n: walk(c, true)
+    of nkRefTy, nkVarTy, nkTupleTy, nkTupleClassTy, nkObjectTy,
         nkProcTy, nkEnumTy, nkDistinctTy, nkOfInherit, nkGenericParams,
         nkTypeClassTy, nkStaticTy, nkIteratorTy:
       for c in n: walk(c, true)
@@ -534,6 +596,8 @@ proc apply(lines: var seq[string]; edits: seq[Edit]) =
 proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
   ## Rewrites each module for the classes it uses as values: its own, those
   ## it imports from the others (with their `CPyClass`), and Python's.
+  var fields: HashSet[string]
+  for m in mods: fields.incl m.fields
   var byFile: Table[string, int]
   for i, m in mods: byFile[m.file] = i
   var allEdits: seq[seq[Edit]]
@@ -597,7 +661,7 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
             if m.lines[l - 1].continuesWith(n[i].ident.s, c):
               edits.add (l, c + n[i].ident.s.len, 0,
                 ", " & n[i].ident.s & classSuffix)
-    allEdits.add edits & valueEdits(m, classes)
+    allEdits.add edits & valueEdits(m, classes, fields)
   # A module that can have an instance of a class can call its methods: it
   # takes those of each module that its imports lead to.
   var reach = newSeq[HashSet[int]](mods.len)
@@ -712,6 +776,9 @@ proc layOut(members: seq[Module]; imports: Imports;
     for (name, line) in m.classes:
       values.add ("let " & name & classSuffix & "* = PyClassOf[" & name &
         "]()", (file, line, 0))
+      # (what a dynamic access gives is taken for the class: see cy.nim)
+      values.add ("converter nimtocyDyn" & name & "*(x: PyDyn): " & name &
+        " = discard", (file, line, 0))
     for i, n in m.tree:
       let first = starts[i]
       let last = if i + 1 < starts.len: starts[i + 1] - 1 else: lines.len
