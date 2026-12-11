@@ -59,10 +59,18 @@ type
   PyUnion5*[A, B, C, D, E] = PyObject
   PyUnion6*[A, B, C, D, E, F] = PyObject
   NoneType* = PyObject
+  Iterator*[T] = T               ## what a generator gives: its items are `T`s
+  Iterable*[T] = PyObject
+  PyLiteralMaker* = object
   KwOnly* = object               ## `_: KwOnly` is the bare `*` of a signature
   PosOnly* = object              ## `_: PosOnly` is `/`
   MemoryView*[T] = ptr UncheckedArray[T]   ## `T[:]`
   MemoryViewC*[T] = ptr UncheckedArray[T]  ## `T[::1]`
+
+const Literal* = PyLiteralMaker()
+template `[]`*(m: PyLiteralMaker; values: varargs[untyped]): PyStr = ""
+  ## `Literal["a", "b"]`: one of these strings. (The checker reads it, as a
+  ## type, as the type of this.)
 
 # --- NimToCy pragmas --------------------------------------------------------
 
@@ -150,6 +158,12 @@ macro pyRaised*(e: untyped): untyped =
   result = quote do:
     `cause`
     when compiles(default(`cls`)): `made` else: `thrown`
+
+type PyCaughtAs*[N: static[int]] = object of CatchableError
+template pyCaught*(cls: typed; n: static[int]): typedesc = PyCaughtAs[n]
+  ## `except X`, of a class `X` that is no exception type of Nim's (one a
+  ## module makes or imports from Python), as the checker writes it: `X` is
+  ## read, and any exception is caught. (`n` tells a `try`'s branches apart.)
 
 proc pyResult*(): PyDyn {.discardable.} = discard
   ## What a call of a Python object gives: a statement may leave it unused.
@@ -293,6 +307,8 @@ converter dynInt*(x: PyDyn): PyInt = discard
 converter dynFloat*(x: PyDyn): PyFloat = discard
 converter dynBool*(x: PyDyn): PyBool = discard
 converter toDyn*(x: PyObject): PyDyn = discard
+  # (Not of a class's instance: with a converter to an object, any name
+  # would be an attribute of it.)
 converter toChars*(x: PyObject): ptr cchar = discard
 
 # C's `char*` and Python's `str` and `bytes`, which Cython converts.
@@ -403,6 +419,7 @@ proc `-`*[T](p, q: ptr T): int = discard
 proc `+=`*[T](p: var ptr T; n: SomeInteger) = discard
 proc `-=`*[T](p: var ptr T; n: SomeInteger) = discard
 converter decayedAny*[N, T](x: array[N, T]): pointer = discard
+proc `[]=`*[T](p: ptr T; i: SomeInteger; v: T) = discard   ## `p[i] = v`
 proc `[]`*[T](p: ptr T; s: HSlice): PyBytes = discard
   ## `p[:n]`: the bytes of a C buffer
 
@@ -436,12 +453,16 @@ proc `[]`*(a: PyObject; i: auto): PyDyn = discard
 proc `[]=`*(a: PyObject; i, v: auto) = discard
 proc `[]`*(a: PyObject; i, j: auto): PyDyn = discard   ## `a[i, j]`
 proc `[]=`*(a: PyObject; i, j, v: auto) = discard
+proc `[]`*(a: PyObject; i, j, k: auto): PyDyn = discard
+proc `[]=`*(a: PyObject; i, j, k, v: auto) = discard
 proc `[]`*(a: PyList; s: HSlice): PyList = discard
 proc `[]`*(a: PyList; i: int | BackwardsIndex): PyDyn = discard
 iterator items*(a: PyObject): PyDyn = discard
 iterator range*[T: SomeInteger](stop: T): T = discard
   ## Python's `range`: a loop over it counts like a Nim range
 iterator range*[T: SomeInteger](start, stop: T; step: T = 1): T = discard
+proc range*(stop: SomeInteger): PyObject = discard   ## (as a value)
+proc range*(start, stop: SomeInteger; step: int = 1): PyObject = discard
 iterator items*[T](a: PyListOf[T] | PySetOf[T]): T = discard
 proc `[]`*[T](a: PyListOf[T]; i: int | BackwardsIndex): T = discard
 iterator pairs*(a: PyObject): (PyDyn, PyDyn) = discard
@@ -461,6 +482,25 @@ proc keys*(a: PyDict): PyList = discard
 proc values*(a: PyDict): PyList = discard
 proc toTable*[K, V](pairs: openArray[(K, V)]): PyDict = discard
 proc toTable*(d: PyDict): PyDict = discard
+iterator items*(a: ref RootObj): PyDyn = discard
+  ## a class's instance may be iterated (`__iter__`), and asked `x in it`
+proc contains*(a: ref RootObj; b: auto): bool = discard
+
+macro pySpread*(call: varargs[untyped]): untyped =
+  ## `f(a, *args, **kwargs)`, which the checker writes as
+  ## `pySpread(f, a, *args, **kwargs)`: the arguments are read, and what
+  ## the call gives is any object.
+  result = newStmtList()
+  for i, arg in call:
+    var e = arg
+    if i == 0:
+      if e.kind != nnkDotExpr: continue   # (the callee's name)
+      e = e[0]
+    elif e.kind == nnkExprEqExpr: e = e[1]
+    elif e.kind == nnkPrefix and (e[0].eqIdent("*") or e[0].eqIdent("**")):
+      e = e[1]
+    result.add nnkDiscardStmt.newTree(e)
+  result.add newCall(bindSym"pyResult")
   ## `{k: v, ...}.toTable` is a dict literal.
 
 proc className*[T: ref](x: T): string = discard
