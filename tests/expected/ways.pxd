@@ -5,3 +5,9 @@ from libc.stdint cimport uint8_t
 cdef class Item:
     cdef uint8_t *data
     cdef int count
+
+cdef class Shape:
+    pass
+
+cdef class Square(Shape):
+    cdef int side

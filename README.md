@@ -295,9 +295,10 @@ The checker catches mistakes the translator alone can't, such as wrong argument 
 - **Python's statements:** `a is b` and `a isnot b` of any two values, a call of a Python object whose result is left unused, `raise X from cause`, `a[i, j]`, `PyUnion` of up to six members, and `NotImplemented`.
 - **Cython's conversions:** a Python object where a C number, a `str` or a `char*` is expected, a `char*` where a `str` or `bytes` is, `bytes` where a `char*` is, a C array where a pointer is, and a string, pointer or float as a condition.
 - **Dynamic results:** what an attribute, an item or a call of a Python object gives is taken for whatever class is expected of it, as Cython takes it (with a check when it runs). A field of any Python object can be called (`self.read(n)`), and a `str` has its methods.
+- **Subclass attributes:** a field or method that a class does not have and one of its subclasses does can be used on an instance that the class is declared for (`stream.decode(packet)`, where only `VideoStream` has `decode`): it is a dynamic access, as Python's is. Any other name is still an error, and a subclass's own instance is checked against the subclass.
 - **Pointer arithmetic:** `p + n`, `p - n` and `p - q` are typed as C types them and are not checked further: a pointer does not say how much it points at.
 - **Stricter than Cython:** Nim does not convert between integer types as C does (`cint` for `cuint`, `csize_t` for `Py_ssize_t`, and `sizeof` gives an `int`), and does not take a value declared as a `PyObject` for a class without a conversion. The checker reports these.
-- **Not modelled yet:** `nil` for an `OrNone` of a C type, a method that only a class's subclasses have, called through the class, and an empty `[]` passed where a `PyListOf[T]` is expected (assigned or returned, it is read).
+- **Not modelled yet:** `nil` for an `OrNone` of a C type, and an empty `[]` passed where a `PyListOf[T]` is expected (assigned or returned, it is read).
 
 - **Python modules:** `import py/math` has no Nim declarations. For the checker it becomes `let math = pyImport("math")`, a dynamic `PyObject`, in a temporary copy with the same line numbers. Error paths still point at your file.
 - **Search paths:** `-p:DIR` adds a search path, for example to find `libav.nim`.

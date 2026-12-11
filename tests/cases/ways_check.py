@@ -8,4 +8,11 @@ assert item.describe(name="box") == "box: 0"
 assert ways.total([("a", (1, 4)), ("b", (2, 3))]) == 4 + 1 - 4
 assert ways.kind(3) == "int" and ways.kind("3") == "other"
 assert ways.truth(2) is True and ways.truth(0) is False
+assert ways.areaOf(ways.Square(3)) == 9
+try:
+    ways.sideOf(ways.Square(3))
+except AttributeError:
+    pass  # (a C attribute: not Python's to read)
+else:
+    raise AssertionError("side is not a Python attribute")
 print("ways ok")

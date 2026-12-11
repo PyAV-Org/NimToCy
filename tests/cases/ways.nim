@@ -36,3 +36,22 @@ proc kind(x: auto): PyStr {.def.} =
 
 proc truth(n: cint): PyBool {.def.} =
   return PyBool(n)
+
+# What only a subclass has is there for an instance that the class is
+# declared for: Python looks when it runs.
+type Shape* = ref object of RootObj
+
+type Square* = ref object of Shape
+  side: cint
+
+proc `=init`(self: Square; side: cint) {.def.} =
+  self.side = side
+
+proc area(self: Square): cint {.def.} =
+  self.side * self.side
+
+proc areaOf(shape: Shape): PyObject {.def.} =
+  return shape.area()
+
+proc sideOf(shape: Shape): PyObject {.def.} =
+  return shape.side

@@ -50,3 +50,25 @@ def kind(x):
 
 def truth(n: cython.int):
     return bool(n)
+
+
+@cython.cclass
+class Shape:
+    pass
+
+
+@cython.cclass
+class Square(Shape):
+    def __init__(self, side: cython.int):
+        self.side = side
+
+    def area(self) -> cython.int:
+        return self.side * self.side
+
+
+def areaOf(shape: Shape):
+    return shape.area()
+
+
+def sideOf(shape: Shape):
+    return shape.side

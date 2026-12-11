@@ -141,7 +141,8 @@ proc nimExe(): string =
   if result.len == 0:
     raise newException(OSError, "`nim` not found on PATH (set NIMTOCY_NIM)")
 
-const reorder = "{.experimental: \"codeReordering\".}"
+const reorder = "{.experimental: \"codeReordering\".}; " &
+  "{.experimental: \"dotOperators\".}"
 
 type
   CheckResult* = object
@@ -268,6 +269,10 @@ type
     drop: HashSet[int]            ## lines that the checker does not read
     fields: HashSet[string]       ## its classes' fields of any Python object
     renamed: Table[string, string]  ## its names that the checker renames
+    bases: Table[string, string]    ## the class that each class is `of`
+    members: Table[string, HashSet[string]]  ## each class's fields
+    added: Table[string, seq[string]]
+      ## the attributes that only a class's subclasses have
 
 proc declName(n: PNode): string =
   ## The name that `n` declares; of `` `_ Name` `` it is `_Name`.
@@ -329,8 +334,18 @@ proc prepare(file, source: string): Module =
         continue
       result.classes.add (declName(def[0]), lineOf(def))
       let body = def[^1][0]
+      let cls = declName(def[0])
+      result.members[cls] = initHashSet[string]()
+      if body.len > 1 and body[1].kind == nkOfInherit and body[1].len > 0:
+        var base = body[1][0]
+        if base.kind == nkDotExpr: base = base[1]
+        result.bases[cls] = declName(base)
       if body[^1].kind != nkRecList: continue
       for field in body[^1]:
+        if field.kind == nkIdentDefs:
+          for i in 0 ..< field.len - 2:
+            let name = declName(field[i])
+            if name.len > 0: result.members[cls].incl name
         if field.kind == nkIdentDefs and field[^2].kind == nkIdent and
             field[^2].ident.s in ["auto", "PyObject"]:
           # (it may hold what is called: `self.read(n)`)
@@ -696,6 +711,25 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
   var everyClass = toHashSet(builtinClasses)
   for m in mods:
     for (name, _) in m.classes: everyClass.incl name
+  var methodsOf: Table[string, HashSet[string]]
+  let mirror = mods   # (what the procs below read)
+  proc classKey(i: int; name: string): string =
+    ## The class that module `i` means by `name`: its own, one of a module
+    ## it imports, or the only one of that name. (Two modules may each have
+    ## a class of one name.)
+    var owner = -1
+    if name in mirror[i].members: owner = i
+    else:
+      for (_, target) in imports.getOrDefault(mirror[i].file):
+        if owner < 0 and target in byFile and
+            name in mirror[byFile[target]].members:
+          owner = byFile[target]
+      if owner < 0:
+        for j in 0 ..< mirror.len:
+          if name in mirror[j].members:
+            if owner >= 0: return ""
+            owner = j
+    if owner >= 0: result = $owner & ":" & name
   for m in mods:
     var classes = toHashSet(m.pyNames) + toHashSet(builtinClasses)
     for (name, _) in m.classes: classes.incl name
@@ -722,6 +756,9 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
       if ty.kind == nkDotExpr: ty = ty[1]
       if ty.kind != nkIdent or ty.ident.s notin everyClass: continue
       let name = n[0]
+      let owner = classKey(byFile[m.file], ty.ident.s)
+      if owner.len > 0:
+        methodsOf.mgetOrPut(owner, initHashSet[string]()).incl declName(name)
       let (l, c) = (lineOf(name), colOf(name) - 1)
       if l notin 1 .. m.lines.len: continue
       if name.kind == nkIdent and m.lines[l - 1].continuesWith(name.ident.s, c):
@@ -753,6 +790,40 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
               edits.add (l, c + n[i].ident.s.len, 0,
                 ", " & n[i].ident.s & classSuffix)
     allEdits.add edits & valueEdits(m, classes, fields)
+  # What only a class's subclasses have is there for an instance that the
+  # class is declared for: Python looks when it runs. (Not for a class
+  # whose root is Python's: that is dynamic already.)
+  var baseOf: Table[string, string]
+  var membersOf = methodsOf
+  for i in 0 ..< mods.len:
+    for cls, names in mods[i].members:
+      membersOf.mgetOrPut($i & ":" & cls, initHashSet[string]()).incl names
+    for cls, base in mods[i].bases:
+      baseOf[$i & ":" & cls] =
+        if base == "RootObj": base else: classKey(i, base)
+  proc lineage(cls: string): seq[string] =
+    ## `cls` and the classes it is of; empty when one of them is not a
+    ## class of these modules.
+    var at = cls
+    while true:
+      if at notin membersOf or at in result: return @[]
+      result.add at
+      if at notin baseOf or baseOf[at] == "RootObj": return
+      at = baseOf[at]
+  var addedTo: Table[string, HashSet[string]]
+  for cls in membersOf.keys.toSeq:
+    let line = lineage(cls)
+    for k in 1 ..< line.len:
+      var own: HashSet[string]
+      for above in line[k .. ^1]: own.incl membersOf[above]
+      for name in membersOf[cls]:
+        if name notin own and name.len > 0 and name[0] != '=':
+          addedTo.mgetOrPut(line[k], initHashSet[string]()).incl name
+  for i in 0 ..< mods.len:
+    for (cls, _) in mods[i].classes:
+      let key = $i & ":" & cls
+      if key in addedTo and lineage(key).len > 0:
+        mods[i].added[cls] = addedTo[key].toSeq.sorted
   # A module that can have an instance of a class can call its methods: it
   # takes those of each module that its imports lead to.
   var reach = newSeq[HashSet[int]](mods.len)
@@ -873,6 +944,18 @@ proc layOut(members: seq[Module]; imports: Imports;
       values.add ("converter nimtocyDyn" & name.replace("_", "U") &
         "*(x: PyDyn): " &
         written(name) & " = discard", (file, line, 0))
+      if given in m.added:
+        # (see `pySubMember` in cy.nim)
+        let call = "untyped = pySubMember(" & name.escape & ", self, field, "
+        let names = ", [" & m.added[given].mapIt(it.escape).join(", ") & "], "
+        values.add ("macro `.`*(self: " & written(name) & "; field: untyped): " &
+          call & "nil, nil" & names & "0)", (file, line, 0))
+        values.add ("macro `.()`*(self: " & written(name) & "; field: untyped; " &
+          "args: varargs[untyped]): " & call & "args, nil" & names & "1)",
+          (file, line, 0))
+        values.add ("macro `.=`*(self: " & written(name) & "; field: untyped; " &
+          "value: untyped): " & call & "nil, value" & names & "2)",
+          (file, line, 0))
     for i, n in m.tree:
       let first = starts[i]
       let last = if i + 1 < starts.len: starts[i + 1] - 1 else: lines.len

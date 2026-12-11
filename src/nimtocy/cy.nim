@@ -321,9 +321,10 @@ template `.=`*(o: PyObject; field: untyped; value: typed) = discard
 template `.()`*(o: PyObject; field: untyped; args: varargs[untyped]): PyDyn =
   pyResult()
 template `()`*(o: PyObject; args: varargs[untyped]): PyDyn = pyResult()
-template `.()`*(s: string; field: untyped; args: varargs[untyped]): PyDyn =
-  pyResult()   # a `str`'s methods: `s.upper()`
   ## a call of a Python object
+template `.()`*(s: string; field: untyped; args: varargs[untyped]): PyDyn =
+  ## a `str`'s methods: `s.upper()`
+  pyResult()
 
 # --- Python classes ---------------------------------------------------------
 
@@ -341,6 +342,36 @@ template `.()`*[T](c: PyClassOf[T]; field: untyped;
                    args: varargs[untyped]): T = pyMade(T)
 proc `[]`*[T](c: PyClassOf[T]; key: auto): T = discard
 converter classObject*[T](c: PyClassOf[T]): PyObject = discard
+
+proc pySubMember*(cls: string; self, field, args, value: NimNode;
+                   names: openArray[string]; mode: int): NimNode =
+  ## An attribute that a class does not have and one of its subclasses does:
+  ## Python finds it when the object runs, so of the class itself (`cls`)
+  ## it is a dynamic access, as of any Python object. The checker declares
+  ## `.`, `.()` and `.=` (`mode` 0, 1, 2) of each such class, with the
+  ## `names` that its subclasses add. Of any other name, and of a subclass,
+  ## the access is read as it was written.
+  let name = field.strVal
+  let inst = self.getTypeInst
+  let exact = inst.kind == nnkSym and inst.strVal == cls
+  let known = name in names or (mode == 2 and name & "=" in names)
+  if exact and known:
+    result = newStmtList()
+    if args != nil:
+      for a in args:
+        result.add nnkDiscardStmt.newTree(
+          if a.kind == nnkExprEqExpr: a[1] else: a)
+    if mode == 2: result.add nnkDiscardStmt.newTree(value)
+    elif mode == 1: result.add newCall(bindSym"pyResult")
+    else: result.add newCall(bindSym"PyDyn")
+  else:
+    let callee = ident(if mode == 2: name & "=" else: name)
+    callee.copyLineInfo(field)
+    result = newCall(callee, self)
+    if args != nil:
+      for a in args: result.add a
+    if mode == 2: result.add value
+    result.copyLineInfo(field)
 
 let
   PyObjectPyClass* = PyClassOf[PyObject]()   ## `object()`
