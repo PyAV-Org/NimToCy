@@ -1,6 +1,7 @@
 # What the checker reads of Python's objects by their class: a narrowed
 # name, an item of a tuple, a class made from spread arguments, fields that
 # hold what is called.
+import py/builtins
 from py/decimal import Decimal
 
 type Crate* = ref object of RootObj
@@ -49,3 +50,13 @@ proc rounded(text: PyStr): PyObject {.def.} =
   ## `Decimal` has the methods Python gives it.
   let d = Decimal(text)
   return d.quantize(Decimal("0.1")).sqrt() + 1
+
+type Ratio* {.final.} = ref object of RootObj
+  num: cint
+  den: cint
+
+proc same(self: Ratio; other: PyObject): bool {.def.} =
+  ## The type of `other` is `Ratio` itself, which has no subclass.
+  if builtins.type(other) is Ratio:
+    return self.num == other.num and self.den == other.den
+  return false

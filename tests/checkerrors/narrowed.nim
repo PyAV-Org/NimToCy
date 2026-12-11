@@ -1,3 +1,4 @@
+import py/builtins
 from py/decimal import Decimal
 
 type Crate* = ref object of RootObj
@@ -43,3 +44,11 @@ proc plain(p: Plain; c: Crate): cint {.def.} =
   for x in p:
     discard x
   return between(1, 2) + len(p)
+
+type Ratio* {.final.} = ref object of RootObj
+  num: cint
+
+proc exact(other: PyObject): cint {.def.} =
+  if builtins.type(other) is Ratio:
+    return other.numm
+  return 0

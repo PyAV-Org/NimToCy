@@ -277,6 +277,7 @@ type
     shift: Table[int, int]        ## by line: columns that an edit moved it
     pyNames: seq[string]          ## what it imports from Python modules
     drop: HashSet[int]            ## lines that the checker does not read
+    finals: HashSet[string]       ## its classes that are `{.final.}`
     iterated, asked: HashSet[string]
       ## its classes with `__iter__` or `__getitem__`, and those too with
       ## `__contains__`: `for x in it`, `x in it`
@@ -439,6 +440,10 @@ proc prepare(file, source: string): Module =
     if section.kind != nkTypeSection: continue
     for def in section:
       # An anonymous enum's name is nothing to C: each file may use it.
+      if def.kind == nkTypeDef and hasPragma(def[0], "final"):
+        let name = declName(if def[0].kind == nkPragmaExpr: def[0][0]
+                            else: def[0])
+        if name.len > 0: result.finals.incl name
       if def.kind == nkTypeDef and hasPragma(def[0], "anonymous"):
         var name = def[0]
         while name.kind in {nkPragmaExpr, nkPostfix} and name.len > 0:
@@ -666,7 +671,7 @@ proc unpackEdits(m: var Module) =
   walk(m.tree)
   m.edits.add edits
 
-proc valueEdits(m: Module; classes: HashSet[string]): seq[Edit] =
+proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
   ## Where `m` names one of `classes` as a value.
   var edits: seq[Edit]
   var caughtCount = 0
@@ -893,6 +898,19 @@ proc valueEdits(m: Module; classes: HashSet[string]): seq[Edit] =
           elif test.kind == nkInfix and test.len == 3 and
               test[0].kind == nkIdent and test[0].ident.s == "of":
             (x, cls) = (test[1], test[2])
+          elif test.kind == nkInfix and test.len == 3 and
+              test[0].kind == nkIdent and test[0].ident.s == "is" and
+              test[1].kind in {nkCall, nkCommand} and test[1].len == 2 and
+              test[2].kind == nkIdent and test[2].ident.s in finals:
+            # `type(x) is C`, of a class that has no subclass: `x` is a `C`
+            var callee = test[1][0]
+            if callee.kind == nkDotExpr and callee[0].kind == nkIdent and
+                callee[0].ident.s == "builtins":
+              callee = callee[1]
+            if callee.kind == nkAccQuoted and callee.len == 1:
+              callee = callee[0]
+            if callee.kind == nkIdent and callee.ident.s == "type":
+              (x, cls) = (test[1][1], test[2])
           var pos = (high(int), high(int))
           let body = branch[^1]
           var first = body
@@ -1022,6 +1040,8 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
         mods[i].edits.add renameEdits(mods[i].tree, mods[i].lines, name,
           suffix)
   var allEdits: seq[seq[Edit]]
+  var finals: HashSet[string]
+  for m in mods: finals.incl m.finals
   var methods = newSeq[HashSet[string]](mods.len)
   var everyClass = toHashSet(builtinClasses)
   for m in mods:
@@ -1156,7 +1176,7 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
             if m.lines[l - 1].continuesWith(n[i].ident.s, c):
               edits.add (l, c + n[i].ident.s.len, 0,
                 ", " & n[i].ident.s & classSuffix)
-    allEdits.add edits & valueEdits(m, classes)
+    allEdits.add edits & valueEdits(m, classes, finals)
   # What only a class's subclasses have is there for an instance that the
   # class is declared for: Python looks when it runs. (Not for a class
   # whose root is Python's: that is dynamic already.)

@@ -1,11 +1,12 @@
-narrowed.nim(14, 14) Error: undeclared field: 'sizee'
-narrowed.nim(15, 22) Error: type mismatch: got 'PyTuple' for 't' but expected 'Crate = ref Crate:ObjectType'
-narrowed.nim(16, 12) Error: undeclared identifier: 'self_missing'
-narrowed.nim(19, 22) Error: not a class, to be caught
-narrowed.nim(24, 23) Error: type mismatch: got 'PyList' for '
-narrowed.nim(26, 14) Error: type mismatch: got 'PyEmptyList' for '
-narrowed.nim(31, 10) Error: undeclared field: 'is_nann'
-narrowed.nim(43, 12) Error: the class has no `iterator items` nor `[]`: it is not iterated
-narrowed.nim(45, 17) Error: type mismatch
-narrowed.nim(45, 26) Error: the class has no len
-narrowed.nim(45, 24) Error: type mismatch: got 'int' for ' + len(p)' but expected 'cint = int32'
+narrowed.nim(15, 14) Error: undeclared field: 'sizee'
+narrowed.nim(16, 22) Error: type mismatch: got 'PyTuple' for 't' but expected 'Crate = ref Crate:ObjectType'
+narrowed.nim(17, 12) Error: undeclared identifier: 'self_missing'
+narrowed.nim(20, 22) Error: not a class, to be caught
+narrowed.nim(25, 23) Error: type mismatch: got 'PyList' for '
+narrowed.nim(27, 14) Error: type mismatch: got 'PyEmptyList' for '
+narrowed.nim(32, 10) Error: undeclared field: 'is_nann'
+narrowed.nim(44, 12) Error: the class has no `iterator items` nor `[]`: it is not iterated
+narrowed.nim(46, 17) Error: type mismatch
+narrowed.nim(46, 26) Error: the class has no len
+narrowed.nim(46, 24) Error: type mismatch: got 'int' for ' + len(p)' but expected 'cint = int32'
+narrowed.nim(53, 18) Error: undeclared field: 'numm'

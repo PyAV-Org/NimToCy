@@ -4,3 +4,7 @@ cdef class Crate:
     cdef object read
     cdef object close
     cdef int n
+
+cdef class Ratio:
+    cdef int num
+    cdef int den
