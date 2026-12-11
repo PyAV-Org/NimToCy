@@ -88,7 +88,8 @@ class Item:
 
 @cython.cclass
 class Wide(Item):
-    pass
+    def label(self):
+        return "wide"
 
 
 @cython.cfunc
@@ -243,3 +244,34 @@ def recast(item: object, other: object) -> cython.int:
     if held.n == 0:
         held = cython.cast(Item, other)
     return held.n
+
+
+@cython.cclass
+class Proxy:
+    def __getattr__(self, name: object):
+        return getattr(self.inner, name)
+
+    def label(self):
+        return f"<Proxy {self.rate}Hz {dict(self.inner)!r}>"
+
+    def spans(self, flags: cython.int, ready: bool, on: c_bool):
+        span: Span = Span(first=1, count=2)
+        total: cython.int = 0
+        i: uint8_t
+        for i in range(span.count):
+            total += cython.cast(cython.int, i)
+        if flags & 4 != 0 and not on:
+            return [None]
+        if total == 0 or not ready:
+            return []
+        named = self.inner.owner.label()
+        return [None, None]
+
+
+@cython.cfunc
+def within(
+    start: cython.pointer[uint8_t],
+    at: cython.pointer[cython.uchar],
+    stop: cython.pointer[uint8_t],
+) -> c_bool:
+    return start <= at and at < stop

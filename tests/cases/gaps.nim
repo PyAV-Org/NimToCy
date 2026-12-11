@@ -207,3 +207,39 @@ proc recast(item: PyObject, other: PyObject): cint {.def.} =
   if held.n == 0:
     held = cast[Item](other)
   return held.n
+
+# a class with `__getattr__` has any name; a struct made by keyword; a list
+# of only `nil`; a class called inside an f-string; a count up to a small
+# unsigned; `not` of a Python bool
+type Span = object
+  first: uint8
+  count: uint8
+
+type Proxy* = ref object of RootObj
+  inner: PyObject
+
+proc `=getattr`(self: Proxy, name: PyObject): PyObject {.def.} =
+  return getattr(self.inner, name)
+
+proc label(self: Proxy): PyStr {.def.} =
+  return &"<Proxy {self.rate}Hz {PyDict(self.inner)!r}>"
+
+proc label(self: Wide): PyStr {.def.} =
+  return "wide"
+
+proc spans(self: Proxy, flags: cint, ready: PyBool, on: bool): PyListOf[OrNone[Item]] {.def.} =
+  let span = Span(first = 1, count = 2)
+  var total: cint = 0
+  for i in 0 ..< span.count:
+    total += cint(i)
+  if (flags and 4) != 0 and not on:
+    return [nil]
+  if total == 0 or not ready:
+    return []
+  # (`label` is a member of two classes: of an unchecked value, Python's)
+  let named = self.inner.owner.label()
+  return [nil, nil]
+
+# two pointers compared, by address
+proc within(start: ptr uint8, at: ptr cuchar, stop: ptr uint8): bool =
+  return start <= at and at < stop

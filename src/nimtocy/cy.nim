@@ -139,6 +139,27 @@ converter boolInt16*(x: bool): int16 = discard
 converter boolUint16*(x: bool): uint16 = discard
 converter boolUint64*(x: bool): uint64 = discard
 converter boolUint*(x: bool): uint = discard
+# `a and b` of an integer and a `bool` is a type mismatch, as it is to Nim:
+# one is bitwise and the other logical. (Said here: with a `bool` taken for
+# a C integer and an integer for a condition, Nim alone would call it
+# ambiguous.)
+proc `and`*(a: SomeInteger; b: bool): bool {.error: "type mismatch: `and` of an integer and a `bool`; write `a != 0 and b`".}
+proc `and`*(a: bool; b: SomeInteger): bool {.error: "type mismatch: `and` of a `bool` and an integer; write `a and b != 0`".}
+proc `or`*(a: SomeInteger; b: bool): bool {.error: "type mismatch: `or` of an integer and a `bool`; write `a != 0 or b`".}
+proc `or`*(a: bool; b: SomeInteger): bool {.error: "type mismatch: `or` of a `bool` and an integer; write `a or b != 0`".}
+# (so of one of C's enums, which is its integer)
+proc `and`*[T: enum](a: T; b: bool): bool {.error: "type mismatch: `and` of an integer and a `bool`; write `a != 0 and b`".}
+proc `and`*[T: enum](a: bool; b: T): bool {.error: "type mismatch: `and` of a `bool` and an integer; write `a and b != 0`".}
+proc `or`*[T: enum](a: T; b: bool): bool {.error: "type mismatch: `or` of an integer and a `bool`; write `a != 0 or b`".}
+proc `or`*[T: enum](a: bool; b: T): bool {.error: "type mismatch: `or` of a `bool` and an integer; write `a or b != 0`".}
+# (so of a `bool` and a Python object, which could be taken for either)
+proc `and`*(a: bool; b: PyObject): bool = discard
+proc `and`*(a: PyObject; b: bool): bool = discard
+proc `or`*(a: bool; b: PyObject): bool = discard
+proc `or`*(a: PyObject; b: bool): bool = discard
+# (and of two Python objects, one of them, as of any two unlike values)
+proc `and`*(a, b: PyObject): PyObject = discard
+proc `or`*(a, b: PyObject): PyObject = discard
 converter argsTuple*(x: varargs[PyObject]): PyTuple = discard
 converter argsObject*(x: varargs[PyObject]): PyObject = discard
   ## `*args`, handed on as a value: Python's tuple of them
@@ -261,6 +282,12 @@ macro `@~`*(lit: untyped): untyped =
   ## of like Python values it is a `PyListOf` them; of unlike values it is
   ## a `PyList`. A set that is not Nim's own is a `PySet`.
   let comp = lit.len == 1 and lit[0].kind == nnkForStmt
+  if lit.kind == nnkBracket and lit.len > 0:
+    # `[nil]`: a list of nothing yet, which goes where any list is expected
+    var none = true
+    for it in lit:
+      if it.kind != nnkNilLit: none = false
+    if none: return newCall(bindSym"PyDyn")
   for it in lit:
     # (`[Red: 1, Green: 2]`: Nim's array by its indices)
     if lit.kind == nnkBracket and it.kind == nnkExprColonExpr: return lit
@@ -324,6 +351,9 @@ converter toFloat*(x: PyObject): float = discard
 converter toInt*(x: PyObject): int = discard
 converter toCint*(x: PyObject): cint = discard
 converter toBool*(x: PyObject): bool = discard
+proc `not`*(x: PyObject): bool = discard
+  ## `not obj`: Python's, of any object. (To Nim alone the object could as
+  ## well be one of C's integers, whose `not` is another.)
 converter toInt8*(x: PyObject): int8 = discard
 converter toInt16*(x: PyObject): int16 = discard
 converter toInt64*(x: PyObject): int64 = discard
@@ -394,6 +424,10 @@ converter floatTruth*(x: SomeFloat): bool = discard
 converter decayed*[N, T](x: array[N, T]): ptr T = discard
   ## C's array where a pointer to its first item is expected
 converter ptrTruth*(x: pointer): bool = discard
+# `p <= q` of two pointers: C's, by address. (To Nim alone each could as
+# well be read for its truth, and the comparison be of two `bool`s.)
+# (Nim has `<` of them, and no `<=`.)
+proc `<=`*[T](a, b: ptr T): bool = discard
 
 proc `=@=`*[A, B](a: A; b: B): bool = discard
   ## Python's `a is b`, which the checker writes so: of any two values.
@@ -690,21 +724,29 @@ proc pyKwargsOf*(values: varargs[PyObject, toPy]): PyKwargs = discard
 macro pyKwCall*(known: untyped; call: untyped): untyped =
   ## A call with keyword arguments of a proc that takes `kwargs: PyKwargs`,
   ## as the checker writes it: the names that `known` (its parameters) does
-  ## not list are gathered as its `kwargs`.
-  result = call.copyNimTree
-  result.copyLineInfo(call)
+  ## not list are gathered as its `kwargs`. Where the call is right as it
+  ## is written (another proc of that name has the parameter), it stays.
+  let gatheredCall = call.copyNimTree
+  gatheredCall.copyLineInfo(call)
   var names: seq[string]
   for k in known: names.add k.strVal
   let gathered = newCall(bindSym"pyKwargsOf")
   var i = 1
-  while i < result.len:
-    if result[i].kind == nnkExprEqExpr and result[i][0].kind == nnkIdent and
-        result[i][0].strVal notin names:
-      gathered.add result[i][1]
-      result.del i
+  while i < gatheredCall.len:
+    if gatheredCall[i].kind == nnkExprEqExpr and
+        gatheredCall[i][0].kind == nnkIdent and
+        gatheredCall[i][0].strVal notin names:
+      gathered.add gatheredCall[i][1]
+      gatheredCall.del i
     else: inc i
-  if gathered.len > 1:
-    result.add nnkExprEqExpr.newTree(ident"kwargs", gathered)
+  if gathered.len == 1: return call
+  gatheredCall.add nnkExprEqExpr.newTree(ident"kwargs", gathered)
+  let (a, b, c) = (call.copyNimTree, gatheredCall.copyNimTree, call)
+  let d = gatheredCall
+  result = quote do:
+    when compiles(`a`): `c`
+    elif compiles(`b`): `d`
+    else: `c`
 
 proc pyCast*[T](x: auto): T = discard
   ## `cast[C](x)` to a class, as the checker writes it: `pyCast[C](x)`.
@@ -850,7 +892,9 @@ proc pySubMember*(cls: string; self, field, args, value: NimNode;
   let name = field.strVal
   let inst = self.getTypeInst
   let exact = inst.kind == nnkSym and inst.strVal == cls
-  let known = name in names or (mode == 2 and name & "=" in names)
+  # (`*`: a class with `__getattr__`, which has any name; not one to set)
+  let known = name in names or (mode == 2 and name & "=" in names) or
+    (mode != 2 and "*" in names)
   if exact and known:
     result = newStmtList()
     if args != nil:
@@ -1147,6 +1191,16 @@ proc setInfo(n, at: NimNode) =
   n.copyLineInfo(at)
   for child in n: setInfo(child, at)
 
+proc classCalls(n: NimNode) =
+  ## `{PyDict(self)!r}`: one of Python's own classes, called inside an
+  ## f-string, is the class as a value (as the checker writes it outside
+  ## one: see `PyClassOf`).
+  if n.kind == nnkCall and n[0].kind == nnkIdent and
+      n[0].strVal in ["PyObject", "PyDict", "PyList", "PyTuple", "PySet",
+        "PyBytes", "PyInt", "PyFloat", "PyBool", "PyStr"]:
+    n[0] = ident(n[0].strVal & "PyClass")
+  for child in n: classCalls(child)
+
 proc fstring(lit: NimNode): NimNode =
   ## The expressions of a Python f-string, for the checker: `{x}`,
   ## `{x!r}`, `{x:>8}` and `{x:{width}}` (`{{` is a brace).
@@ -1188,6 +1242,7 @@ proc fstring(lit: NimNode): NimNode =
         e = parseExpr(text)
       except ValueError:
         error("not an expression in the format string: " & text, lit)
+      classCalls(e)
       setInfo(e, lit)
       result.add e
       i = close + 1
@@ -1227,6 +1282,13 @@ proc sum*(x: PyObject): PyDyn = discard
 proc print*(args: varargs[PyObject, toPy]) = discard
 proc `**`*[T: SomeNumber](a: T; b: SomeNumber): T = discard
 proc `**`*(a: PyObject; b: auto): PyDyn = discard
+
+# `for i in 0 ..< n`, of a small unsigned `n`: C counts up to it. (Nim has
+# these of `uint32` and `uint64`, and takes `0` for either.)
+iterator `..<`*(a, b: uint8): uint8 = discard
+iterator `..<`*(a, b: uint16): uint16 = discard
+iterator `..`*(a, b: uint8): uint8 = discard
+iterator `..`*(a, b: uint16): uint16 = discard
 
 # `from py/cython/operator import dereference`: Cython's operators on C values
 proc dereference*[T](p: ptr T): T = discard

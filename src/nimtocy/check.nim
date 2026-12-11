@@ -282,6 +282,8 @@ type
     pyNames: seq[string]          ## what it imports from Python modules
     drop: HashSet[int]            ## lines that the checker does not read
     cycleRoutines: HashSet[string]  ## the procs of its import cycle
+    structs: HashSet[string]        ## C's structs, of every file read
+    shared: bool                    ## `nimtocy_shared.nim` is written
     cycleClasses: HashSet[string]   ## the classes of its import cycle
     problems: seq[(int, int, string)]
       ## what the checker itself reports: a line, a column, the message
@@ -904,6 +906,7 @@ proc kwargsEdits(mods: var seq[Module]) =
   ## call)`: see cy.nim.
   var params: Table[string, HashSet[string]]
   var takers: HashSet[string]
+  var own: Table[string, HashSet[string]]   # of those that take `kwargs`
   proc collect(n: PNode) =
     if n.kind in {nkProcDef, nkFuncDef, nkMethodDef} and
         n[paramsPos].kind == nkFormalParams:
@@ -923,7 +926,9 @@ proc kwargsEdits(mods: var seq[Module]) =
       let name = declName(n[namePos])
       if name.len > 0:
         params.mgetOrPut(name, initHashSet[string]()).incl names
-        if takes: takers.incl name
+        if takes:
+          takers.incl name
+          own.mgetOrPut(name, initHashSet[string]()).incl names
     for i in 0 ..< n.safeLen: collect(n[i])
   for m in mods: collect(m.tree)
   if takers.len == 0: return
@@ -939,7 +944,7 @@ proc kwargsEdits(mods: var seq[Module]) =
           var spread = false
           for i in 1 ..< n.len:
             if n[i].kind == nkExprEqExpr and n[i][0].kind == nkIdent and
-                n[i][0].ident.s notin params[callee.ident.s]:
+                n[i][0].ident.s notin own[callee.ident.s]:
               extra = true
             if n[i].kind == nkPrefix and n[i][0].kind == nkIdent and
                 n[i][0].ident.s in ["*", "**"]:
@@ -953,7 +958,7 @@ proc kwargsEdits(mods: var seq[Module]) =
             let stop = closing(lines, l, c)
             if stop[0] > 0:
               var known: seq[string]
-              for name in params[callee.ident.s]: known.add name.escape
+              for name in own[callee.ident.s]: known.add name.escape
               known.sort()
               edits.add (start[0], start[1] - 1, 0,
                 "pyKwCall([" & known.join(", ") & "], ")
@@ -961,6 +966,43 @@ proc kwargsEdits(mods: var seq[Module]) =
       for i in 0 ..< n.safeLen: walk(n[i])
     walk(m.tree)
     m.edits.add edits
+
+proc sharedMembers(mods: var seq[Module]; root: string) =
+  ## A member that two classes have (`candidate.device_type`, `x.update(y)`,
+  ## of an object that may be of either): of an unchecked Python value it
+  ## is Python's own lookup. (To Nim alone the value could be taken for
+  ## either class, and the call is ambiguous.) Each such name is a proc of
+  ## an unchecked value, in a module that every file imports.
+  var classNames: HashSet[string]
+  for m in mods:
+    for (name, _) in m.classes: classNames.incl name
+  var owners: Table[string, HashSet[string]]
+  for m in mods:
+    for n in m.tree:
+      if n.kind in {nkProcDef, nkFuncDef, nkMethodDef} and
+          n[paramsPos].kind == nkFormalParams and n[paramsPos].len > 1 and
+          n[paramsPos][1].kind == nkIdentDefs and
+          n[paramsPos][1][^2].kind == nkIdent and
+          n[paramsPos][1][^2].ident.s in classNames and
+          n[namePos].kind in {nkIdent, nkPostfix}:
+        let name = declName(n[namePos])
+        if name.len > 0 and name.allCharsInSet(IdentChars):
+          owners.mgetOrPut(name, initHashSet[string]()).incl(
+            n[paramsPos][1][^2].ident.s)
+  var names: seq[string]
+  for name, classes in owners:
+    if classes.len > 1: names.add name
+  if names.len == 0: return
+  names.sort()
+  var text = ""
+  for name in names:
+    # (not one that cy.nim has of such a value already: `len`)
+    text.add "when not compiles(" & written(name) & "(PyDyn())):\n" &
+      "  proc " & written(name) & "*(self: PyDyn; args: " &
+      "varargs[PyObject, toPy]): PyDyn {.used, discardable.} = discard\n"
+  createDir(root)
+  writeFile(root / "nimtocy_shared.nim", text)
+  for m in mods.mitems: m.shared = true
 
 proc unpackEdits(m: var Module) =
   ## Python unpacks any object: `a, (b, c) = x`, `for a, (b, c) in xs`. Nim
@@ -1419,6 +1461,24 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
                 n[i][0].ident.s in ["*", "**"]:
               spread = true
           let last = if n[0].kind == nkDotExpr: n[0][1] else: n[0]
+          if last.kind == nkIdent and last.ident.s in m.structs and
+              last.ident.s notin classes and n.len > 1:
+            # `T(a = 1, b = 2)` of a C struct: Nim's `T(a: 1, b: 2)`
+            var named: seq[Edit]
+            for i in 1 ..< n.len:
+              if n[i].kind != nkExprEqExpr or n[i][0].kind != nkIdent:
+                named.setLen 0
+                break
+              let (l, c) = (lineOf(n[i][0]), colOf(n[i][0]) - 1)
+              if l notin 1 .. m.lines.len: (named.setLen 0; break)
+              var eq = c + n[i][0].ident.s.len
+              while eq < m.lines[l - 1].len and m.lines[l - 1][eq] == ' ':
+                inc eq
+              if eq >= m.lines[l - 1].len or m.lines[l - 1][eq] != '=':
+                named.setLen 0
+                break
+              named.add (l, eq, 1, ":")
+            if named.len == n.len - 1: edits.add named
           if spread and n.kind == nkCall and last.kind == nkIdent and
               textAt(last, last.ident.s & "("):
             # `f(a, *args, **kwargs)`: what the call takes is known when it
@@ -1988,6 +2048,8 @@ proc layOut(members: seq[Module]; imports: Imports;
           if def.kind == nkTypeDef: declared.incl declName(def[0])
       elif n.kind in {nkProcDef, nkFuncDef, nkMethodDef, nkIteratorDef}:
         declared.incl declName(n[0])
+  # (see `sharedMembers`)
+  if members[0].shared: head.add ("import nimtocy_shared", ("", 0, 0))
   for index in 0 ..< members.len:
     let m = members[index]
     let file = m.file
@@ -2073,10 +2135,21 @@ proc layOut(members: seq[Module]; imports: Imports;
         values.add ("template " & written(field) & "*(self: " & written(name) &
           "; args: varargs[untyped]): PyDyn = pyFieldCall(args)",
           (file, line, 0))
-      if given in m.added:
+      # A class with `__getattr__` has whatever that gives: any name.
+      var forwards = false
+      for n in m.tree:
+        if n.kind in {nkProcDef, nkFuncDef, nkMethodDef} and
+            declName(n[namePos]) == "=getattr" and
+            n[paramsPos].kind == nkFormalParams and n[paramsPos].len > 1 and
+            n[paramsPos][1].kind == nkIdentDefs and
+            n[paramsPos][1][^2].kind == nkIdent and
+            n[paramsPos][1][^2].ident.s == given:
+          forwards = true
+      if given in m.added or forwards:
         # (see `pySubMember` in cy.nim)
         let call = "untyped = pySubMember(" & name.escape & ", self, field, "
-        let names = ", [" & m.added[given].mapIt(it.escape).join(", ") & "], "
+        let names = ", [" & (m.added.getOrDefault(given) &
+          (if forwards: @["*"] else: @[])).mapIt(it.escape).join(", ") & "], "
         values.add ("macro `.`*(self: " & written(name) & "; field: untyped): " &
           call & "nil, nil" & names & "0)", (file, line, 0))
         values.add ("macro `.()`*(self: " & written(name) & "; field: untyped; " &
@@ -2227,6 +2300,18 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
     unpackEdits(mods[^1])
     genericDotEdits(mods[^1])
     scopeEdits(mods[^1])
+  block:
+    # (`type T = object`, with no base: a struct of C)
+    var structs: HashSet[string]
+    for m in mods:
+      for section in m.tree:
+        if section.kind != nkTypeSection: continue
+        for def in section:
+          if def.kind == nkTypeDef and def[^1].kind == nkObjectTy and
+              def[^1].len > 1 and def[^1][1].kind == nkEmpty:
+            structs.incl declName(def[0])
+    for m in mods.mitems: m.structs = structs
+  sharedMembers(mods, root)
   callbackEdits(mods)
   kwargsEdits(mods)
   classesAsValues(mods, imports, root)
@@ -2274,6 +2359,7 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
     if d notin dirs: dirs.add d
   # (Nim looks in the path given last first.)
   args.add "--path:" & support
+  args.add "--path:" & root
   for i in countdown(dirs.high, 0): args.add "--path:" & dirs[i]
   for i in countdown(dirs.high, 0):
     args.add "--path:" & mirrored(root, dirs[i] / "x.nim").parentDir
