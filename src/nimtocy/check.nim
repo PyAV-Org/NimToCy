@@ -2351,6 +2351,8 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
     # (A Python exception class is an `Exception`.)
     "--warning:InheritFromException:off",
     "--warning:ImplicitDefaultValue:off",
+    # (a `method` here is one of a Cython class, not of Nim's dispatch)
+    "--warning:UseBase:off",
     "--import:" & (support / "nimtocy" / "cy.nim")]
   # A module is looked for where the translator looks: beside the files,
   # then in the search paths. The copies come first.
