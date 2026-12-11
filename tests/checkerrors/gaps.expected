@@ -1,0 +1,5 @@
+gaps.nim(18, 19) Error: undeclared identifier: 'missing'
+gaps.nim(25, 32) Error: undeclared identifier: 'absent'
+gaps.nim(26, 31) Error: undeclared identifier: 'nowhere'
+gaps.nim(27, 15) Error: type mismatch
+gaps.nim(27, 26) Error: type mismatch

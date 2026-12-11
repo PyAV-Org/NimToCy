@@ -523,6 +523,47 @@ template `()`*(o: PyObject; args: varargs[untyped]): PyDyn = pyResult()
 template `.()`*(s: string; field: untyped; args: varargs[untyped]): PyDyn =
   ## a `str`'s methods: `s.upper()`
   pyResult()
+template `.()`*(s: char; field: untyped; args: varargs[untyped]): PyDyn =
+  ## (and those of one of its characters, a `str` to Python: `s[0].upper()`)
+  pyResult()
+converter enumTruth*[T: enum](x: T): bool = discard
+converter enumPyBool*[T: enum](x: T): PyBool = discard   ## `bool(flags)`
+  ## C's enum as a condition: `if flags and AV_FLAG:`
+
+macro pyStarred*(items: varargs[untyped]): untyped =
+  ## `(a, b, *rest)`, which the checker writes as `pyStarred(a, b, *rest)`:
+  ## a tuple of as many items as `rest` has when it runs.
+  result = newStmtList()
+  for item in items:
+    var e = item
+    if e.kind == nnkPrefix and e[0].eqIdent("*"): e = e[1]
+    result.add nnkDiscardStmt.newTree(e)
+  result.add newCall(bindSym"PyTuple")
+
+macro pyAssignEach*(targets, value: untyped): untyped =
+  ## `(a, b) = value`, which the checker writes as `pyAssignEach (a, b), value`:
+  ## a name that cannot be assigned (one not declared yet, a parameter) is
+  ## declared by it, as Python's is. Of a
+  ## tuple, each takes its item; of any other object, what it gives.
+  result = newStmtList()
+  let whole = genSym(nskLet, "unpacked")
+  let held = nnkLetSection.newTree(
+    nnkIdentDefs.newTree(whole, newEmptyNode(), value))
+  held.copyLineInfo(value)
+  held[0].copyLineInfo(value)
+  result.add held
+  for i, t in targets:
+    if t.kind == nnkIdent:
+      let fresh = quote do:
+        when not compiles((`t` = default(typeof(`t`)))):
+          when `whole` is tuple:
+            var `t` = `whole`[`i`]
+          else:
+            var `t`: PyDyn
+      result.add fresh
+    result.add quote do:
+      when `whole` is tuple: `t` = `whole`[`i`]
+      else: `t` = pyResult()
 
 # --- Python classes ---------------------------------------------------------
 
@@ -539,6 +580,16 @@ template `.`*[T](c: PyClassOf[T]; field: untyped): T = default(T)
 template `.()`*[T](c: PyClassOf[T]; field: untyped;
                    args: varargs[untyped]): T = pyMade(T)
 proc `[]`*[T](c: PyClassOf[T]; key: auto): T = discard
+# (A class that is any Python object, as one imported from Python is, gives
+# what a call of a Python object does: taken for the class expected of it.)
+template `()`*(c: PyClassOf[PyObject]; args: varargs[untyped]): PyDyn =
+  pyResult()
+template `.`*(c: PyClassOf[PyObject]; field: untyped): PyDyn = PyDyn()
+template `.()`*(c: PyClassOf[PyObject]; field: untyped;
+                args: varargs[untyped]): PyDyn = pyResult()
+proc pyYielded*[T](x: T): PyDyn = discard
+  ## What a generator declared `auto` yields, as the checker writes it
+  ## (`yield pyYielded x`): any object.
 converter classObject*[T](c: PyClassOf[T]): PyObject = discard
 
 proc pySubMember*(cls: string; self, field, args, value: NimNode;
@@ -777,7 +828,8 @@ iterator range*[T: SomeInteger](stop: T): T = discard
   ## Python's `range`: a loop over it counts like a Nim range
 iterator range*[T: SomeInteger](start, stop: T; step: T = 1): T = discard
 proc range*(stop: SomeInteger): PyObject = discard   ## (as a value)
-proc range*(start, stop: SomeInteger; step: int = 1): PyObject = discard
+proc range*(start: SomeInteger; stop: SomeInteger | PySize;
+            step: SomeInteger = 1): PyObject = discard
 iterator items*[T](a: PyListOf[T] | PySetOf[T]): T = discard
 proc `[]`*[T](a: PyListOf[T]; i: int | BackwardsIndex): T = discard
 iterator pairs*(a: PyObject): (PyDyn, PyDyn) = discard
