@@ -275,3 +275,16 @@ proc grown(x: Item, y: Item): cint =
     # (not where the branch assigns to it)
     z = x
   return 0
+
+# `echo` joins its arguments with nothing; a space a literal gives at every
+# gap is left to `print`
+proc say(x, y: cint) =
+  echo "Hi"
+  echo "Hi", " There"
+  echo "Hi ", x
+  echo x, " is"
+  echo x, " ", y
+  echo x, " and ", y, " end"
+  echo "a ", x, y
+  echo x, " "
+  echo x, "  ", y

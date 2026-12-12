@@ -311,3 +311,16 @@ def grown(x: Item | None, y: Item | None) -> cython.int:
     if isinstance(z, Kid):
         z = x
     return 0
+
+
+@cython.cfunc
+def say(x: cython.int, y: cython.int) -> cython.void:
+    print("Hi")
+    print("Hi There")
+    print("Hi", x)
+    print(x, "is")
+    print(x, y)
+    print(x, "and", y, "end")
+    print("a ", x, y, sep="")
+    print(x, " ", sep="")
+    print(x, "  ", y, sep="")

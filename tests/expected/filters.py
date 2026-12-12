@@ -19,7 +19,7 @@ def padCount(f: cython.pointer[cython.const[lib.AVFilter]]) -> cython.uint:
 @cython.exceptval(check=False)
 def logLevel(level: cython.int) -> cython.void:
     """Called from C threads: takes the GIL itself."""
-    print("libav log level ", level, sep="")
+    print("libav log level", level)
 
 
 @cython.cfunc

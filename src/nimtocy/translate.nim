@@ -145,8 +145,19 @@ type
     name: string
     typ: CyType            ## nil: untyped Python local (never emitted)
 
+  Target = ref object
+    ## What a `break` or `continue` may leave: a loop, or a `block`.
+    label: string          ## a block's, normalized; "" if none
+    isBlock: bool
+    looped: bool           ## a Python loop: a Nim loop, or a block written
+                           ## `while True:` since a `break` leaves it
+    flag: string           ## a block's: set by a `break` inside an inner loop
+    skipFlag: string       ## a block's: set by a `continue` that passes it
+    after: seq[string]     ## what follows it: the flags to act on
+
   FnState = object
     active: bool
+    targets: seq[Target]   ## the loops and blocks around the statement
     decls: seq[Hoisted]
     used: HashSet[string]
     globals: HashSet[string]   ## names declared `global`
@@ -3897,8 +3908,43 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
       for a in args: parts.add t.exPrec(a, prec + 1)
       return (parts.join(" " & op & " "), prec)
   of "echo":
-    let sep = if args.len > 1: ", sep=\"\"" else: ""
-    return ("print(" & t.argList(args) & sep & ")", atomPrec)
+    # Literals side by side are one literal. When a literal then supplies
+    # exactly one space at every gap, `print`'s own separator stands for it.
+    var parts: seq[tuple[lit: bool, text: string]]
+    for a in args:
+      if a.kind == nkStrLit:
+        if parts.len > 0 and parts[^1].lit: parts[^1].text.add a.strVal
+        else: parts.add (true, a.strVal)
+      else:
+        parts.add (false, t.ex(a))
+    var spaced: seq[string]
+    var fits = parts.len > 1
+    for i, p in parts:
+      if not fits: break
+      let first = i == 0
+      let last = i == parts.high
+      if not p.lit:
+        # a value: the gap after it needs the next literal's leading space
+        if not last and not parts[i + 1].lit: fits = false
+        else: spaced.add p.text
+      elif p.text == " ":
+        if first or last: fits = false
+      else:
+        var text = p.text
+        if not first:
+          if text.startsWith(' '): text = text[1 .. ^1]
+          else: fits = false
+        if not last:
+          if text.endsWith(' '): text = text[0 .. ^2]
+          else: fits = false
+        if text.len == 0: fits = false
+        spaced.add strLit(text)
+    if fits:
+      return ("print(" & spaced.join(", ") & ")", atomPrec)
+    var plain: seq[string]
+    for p in parts: plain.add(if p.lit: strLit(p.text) else: p.text)
+    let sep = if plain.len > 1: ", sep=\"\"" else: ""
+    return ("print(" & plain.join(", ") & sep & ")", atomPrec)
   of "addr", "unsafeaddr":
     return ("cython.address(" & t.ex(args[0]) & ")", atomPrec)
   of "sizeof":
@@ -4720,7 +4766,202 @@ proc ifStmt(t: var Translator; n: PNode; ind: int; tail: bool) =
       {nkReturnStmt, nkRaiseStmt, nkBreakStmt, nkContinueStmt}:
     t.guarded(prev, nil, t.scopes.len)   # `if p.f == nil: return`
 
+proc leaves(n: PNode; label: string; inner = false): bool =
+  ## Whether a `break` in `n`, a block's body, leaves that block: one that
+  ## names its `label`, or a bare one that no loop or block inside takes.
+  case n.kind
+  of nkBreakStmt:
+    if n[0].kind == nkEmpty: not inner
+    else: label.len > 0 and norm(identText(n[0])) == label
+  of nkProcDef, nkFuncDef, nkMethodDef, nkIteratorDef, nkLambda, nkDo,
+      nkTemplateDef, nkMacroDef:
+    false
+  of nkBlockStmt, nkBlockExpr:
+    # (an inner block of the same name takes its breaks)
+    if n[0].kind != nkEmpty and label.len > 0 and
+        norm(identText(n[0])) == label:
+      false
+    else: leaves(n[1], label, true)
+  else:
+    let loop = n.kind in {nkWhileStmt, nkForStmt}
+    for child in n:
+      if leaves(child, label, inner or loop): return true
+    false
+
+proc flagName(t: var Translator; stem: string): string =
+  ## A C flag of the proc, for leaving a block from inside a loop.
+  var i = 0
+  result = stem
+  while result in t.fn.used:
+    inc i
+    result = stem & $i
+  t.fn.used.incl result
+  if t.fn.active: t.fn.decls.add Hoisted(name: result, typ: bintType)
+
+proc emitAfter(t: var Translator; target: Target; ind: int) =
+  for line in target.after: t.emit(ind, line)
+
+proc loopStmt(t: var Translator; n: PNode; ind: int) =
+  ## A `while` or `for`, as a target of `break` and `continue`.
+  let target = Target(looped: true)
+  t.fn.targets.add target
+  if n.kind == nkWhileStmt:
+    t.checkCond(n[0])
+    t.emit(ind, "while " & t.ex(n[0]) & ":")
+    t.stmtBlock(n[1], ind + 1)
+  else:
+    t.forStmt(n, ind)
+  discard t.fn.targets.pop
+  t.emitAfter(target, ind)
+
+proc blockStmt(t: var Translator; n: PNode; ind: int; tail: bool) =
+  ## `block:` and `block name:`. A block that no `break` leaves is its
+  ## statements, in a scope of their own. One that a `break` leaves is
+  ## `while True:` with a `break` at its end, so that Python's `break` is
+  ## Nim's; from inside a loop of the block, a flag carries it out.
+  let label = if n[0].kind == nkEmpty: "" else: norm(identText(n[0]))
+  let target = Target(isBlock: true, label: label,
+                      looped: leaves(n[1], label))
+  t.fn.targets.add target
+  let start = t.lines.len
+  var inner = ind
+  if target.looped:
+    t.emit(ind, "while True:")
+    inner = ind + 1
+  let before = t.lines.len
+  t.pushScope()
+  if tail: t.tailStmt(n[1], inner) else: t.stmt(n[1], inner)
+  t.popScope()
+  discard t.fn.targets.pop
+  if target.looped:
+    let last = if t.lines.len > before: t.lines[^1].strip else: ""
+    var ends = false
+    for word in ["return", "raise", "break", "continue"]:
+      if last == word or last.startsWith(word & " "): ends = true
+    # (a last line further in is a branch's, not the block's)
+    if not ends or t.lines[^1].len - last.len != inner * 4:
+      t.emit(inner, "break")
+    # (each time the block is entered, its flags are down)
+    var inits: seq[string]
+    for flag in [target.flag, target.skipFlag]:
+      if flag.len > 0: inits.add repeat("    ", ind) & flag & " = False"
+    for i, line in inits: t.lines.insert(line, start + i)
+    t.emitAfter(target, ind)
+
+proc breakStmt(t: var Translator; n: PNode; ind: int) =
+  var at = -1
+  if n[0].kind == nkEmpty:
+    at = t.fn.targets.high   # the nearest loop or block
+    if at >= 0 and not t.fn.targets[at].looped:
+      # (a block that `leaves` did not see this in: none)
+      at = -1
+      for i in countdown(t.fn.targets.high, 0):
+        if t.fn.targets[i].looped:
+          at = i
+          break
+  else:
+    let label = norm(identText(n[0]))
+    for i in countdown(t.fn.targets.high, 0):
+      if t.fn.targets[i].isBlock and t.fn.targets[i].label == label:
+        at = i
+        break
+    if at < 0:
+      t.fail(n, "no block named " & identText(n[0]) & " is around this break")
+      return
+  if at < 0:
+    t.emit(ind, "break")
+    return
+  let target = t.fn.targets[at]
+  var between: seq[Target]
+  for i in at + 1 .. t.fn.targets.high:
+    if t.fn.targets[i].looped: between.add t.fn.targets[i]
+  if between.len == 0:
+    t.emit(ind, "break")
+    return
+  if target.flag.len == 0:
+    target.flag = t.flagName(
+      if target.label.len > 0: "left_" & safeName(target.label) else: "left")
+  t.emit(ind, target.flag & " = True")
+  t.emit(ind, "break")
+  let line = "if " & target.flag & ": break"
+  for b in between:
+    if line notin b.after: b.after.add line
+
+proc continueStmt(t: var Translator; n: PNode; ind: int) =
+  ## `continue`, which is the loop's: from a block written as a loop, a
+  ## flag carries it out to the loop.
+  var passed: seq[Target]
+  for i in countdown(t.fn.targets.high, 0):
+    if not t.fn.targets[i].isBlock: break
+    if t.fn.targets[i].looped: passed.add t.fn.targets[i]
+  if passed.len == 0:
+    t.emit(ind, "continue")
+    return
+  let outer = passed[^1]
+  if outer.skipFlag.len == 0: outer.skipFlag = t.flagName("skipped")
+  t.emit(ind, outer.skipFlag & " = True")
+  t.emit(ind, "break")
+  for i, b in passed:
+    let line = "if " & outer.skipFlag &
+      (if i == passed.high: ": continue" else: ": break")
+    if line notin b.after: b.after.add line
+
+proc plainStmt(t: var Translator; n: PNode; ind: int)
+
+proc blockValue(t: var Translator; n: PNode; ind: int): bool =
+  ## `let v = block: ...`, `v = block: ...` and `return block: ...`: the
+  ## block's statements, then the statement with the block's last
+  ## expression for its value. What the block declares ends with it; what
+  ## the statement declares does not.
+  var at = -1   # the son of `n` that holds the value
+  var holder = n
+  case n.kind
+  of nkVarSection, nkLetSection:
+    if n.len == 1 and n[0].kind == nkIdentDefs:
+      holder = n[0]
+      at = holder.len - 1
+  of nkAsgn: at = 1
+  of nkReturnStmt, nkDiscardStmt: at = 0
+  else: discard
+  if at < 0 or holder[at].kind notin {nkBlockStmt, nkBlockExpr}: return false
+  let blk = holder[at]
+  let label = if blk[0].kind == nkEmpty: "" else: norm(identText(blk[0]))
+  if leaves(blk[1], label):
+    t.fail(blk, "a block that is a value can't be left by `break`")
+    return true
+  let body =
+    if blk[1].kind in {nkStmtList, nkStmtListExpr}: blk[1].sons else: @[blk[1]]
+  if body.len == 0:
+    t.fail(blk, "a block that is a value needs an expression at its end")
+    return true
+  t.pushScope()
+  for i in 0 ..< body.len - 1: t.stmt(body[i], ind)
+  let rewritten = copyTree(n)
+  (if holder == n: rewritten else: rewritten[0])[at] = body[^1]
+  t.stmt(rewritten, ind)
+  # (the names that the statement declares are the block's owner's)
+  var kept: seq[(string, Sym)]
+  if n.kind in {nkVarSection, nkLetSection}:
+    for i in 0 ..< holder.len - 2:
+      var name = holder[i]
+      while name.kind in {nkPragmaExpr, nkPostfix} and name.len > 0:
+        name = if name.kind == nkPostfix: name[1] else: name[0]
+      if name.kind == nkIdent:
+        let k = norm(name.ident.s)
+        if k in t.scopes[^1]:
+          kept.add (k, t.scopes[^1][k])
+          t.scopes[^1].del k
+  t.popScope()
+  for (k, sym) in kept: t.scopes[^1][k] = sym
+  true
+
 proc stmt(t: var Translator; n: PNode; ind: int) =
+  case n.kind
+  of nkVarSection, nkLetSection, nkAsgn, nkReturnStmt, nkDiscardStmt:
+    if not t.blockValue(n, ind): t.plainStmt(n, ind)
+  else: t.plainStmt(n, ind)
+
+proc plainStmt(t: var Translator; n: PNode; ind: int) =
   case n.kind
   of nkStmtList, nkStmtListExpr:
     for s in n: t.stmt(s, ind)
@@ -4781,22 +5022,11 @@ proc stmt(t: var Translator; n: PNode; ind: int) =
     if n[0].kind == nkEmpty: t.emit(ind, "pass")
     else: t.emit(ind, t.ex(n[0]))
   of nkIfStmt: t.ifStmt(n, ind, tail = false)
-  of nkWhileStmt:
-    t.checkCond(n[0])
-    t.emit(ind, "while " & t.ex(n[0]) & ":")
-    t.stmtBlock(n[1], ind + 1)
-  of nkForStmt: t.forStmt(n, ind)
+  of nkWhileStmt, nkForStmt: t.loopStmt(n, ind)
   of nkCaseStmt: t.caseStmt(n, ind)
-  of nkBlockStmt:
-    if n[0].kind != nkEmpty:
-      t.fail(n, "labelled blocks are unsupported")
-    t.pushScope()
-    t.stmt(n[1], ind)
-    t.popScope()
-  of nkBreakStmt:
-    if n[0].kind != nkEmpty: t.fail(n, "labelled break is unsupported")
-    t.emit(ind, "break")
-  of nkContinueStmt: t.emit(ind, "continue")
+  of nkBlockStmt: t.blockStmt(n, ind, tail = false)
+  of nkBreakStmt: t.breakStmt(n, ind)
+  of nkContinueStmt: t.continueStmt(n, ind)
   of nkReturnStmt:
     if n[0].kind == nkEmpty:
       t.emit(ind, if t.fn.usesResult: "return result" else: "return")
@@ -4981,10 +5211,7 @@ proc tailStmt(t: var Translator; n: PNode; ind: int) =
   of nkIfStmt: t.ifStmt(n, ind, tail = true)
   of nkCaseStmt: t.caseStmt(n, ind, tail = true)
   of nkPragmaBlock: t.castBlock(n, ind, tail = true)
-  of nkBlockStmt:
-    t.pushScope()
-    t.tailStmt(n[1], ind)
-    t.popScope()
+  of nkBlockStmt: t.blockStmt(n, ind, tail = true)
   else:
     if isExprNode(n) and not t.isStatementCall(n):
       t.emit(ind, "return " & t.ex(n, t.fn.ret))
@@ -5288,7 +5515,7 @@ proc emitProc(t: var Translator; info: ProcInfo; ind: int) =
     for w in words(line): seen.incl w
   # the declarations that open the body stay ahead of the bare ones
   t.lines.add bodyLines[0 ..< leading]
-  bodyLines.delete(0 .. leading - 1)
+  if leading > 0: bodyLines.delete(0 .. leading - 1)
   if t.fn.usesResult and "result" notin folded:
     let dv = defaultValue(info.ret)
     t.emit(ind + 1, "result: " & pyAnn(info.ret) &

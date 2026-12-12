@@ -1,6 +1,6 @@
 proc f(x: var cint) =
   block outer:
-    break outer
+    break inner
 
 iterator it(): int = yield 1
 proc f(p: ptr cint): ptr cint {.cpdef.} = p

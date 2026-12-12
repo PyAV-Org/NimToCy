@@ -1,5 +1,4 @@
-unsupported.nim(2, 3) Error: labelled blocks are unsupported
-unsupported.nim(3, 5) Error: labelled break is unsupported
+unsupported.nim(3, 5) Error: no block named inner is around this break
 unsupported.nim(6, 1) Error: a cpdef proc cannot return a C pointer/array
 unsupported.nim(6, 1) Error: a proc named f is already declared or imported here, and a Python module has one f; rename one
 unsupported.nim(6, 1) Error: parameter 'p' has a C pointer/array type, but cpdef procs are callable from Python; make the proc cdef (drop {.cpdef.})
