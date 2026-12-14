@@ -296,7 +296,7 @@ proc fail(t: var Translator; n: PNode; msg: string) =
 proc safeName(s: string): string =
   if s in pyKeywords: s & "_" else: s
 
-const pyHooks = ["name", "doc", "init", "getattr", "enter", "exit", "new", "set", "eq", "hash", "reduce", "lt", "le", "gt",
+const pyHooks = ["name", "doc", "mro", "dict", "init", "getattr", "enter", "exit", "new", "set", "eq", "hash", "reduce", "lt", "le", "gt",
   "ge", "neg", "add", "radd", "sub", "rsub", "mul", "rmul", "truediv",
   "rtruediv", "float", "int", "setattr", "class_getitem", "weakref",
   "dlpack", "dlpack_device"]
@@ -335,7 +335,8 @@ proc identText(n: PNode): string =
     if n.ident.s == "PyDunderAll": "__all__" else: n.ident.s
   of nkAccQuoted:
     # `=name` is Python's `__name__` (of a module, class or function), `=doc`
-    # its `__doc__`, and
+    # its `__doc__`, `=mro` a class's `__mro__`, `=dict` an object's
+    # `__dict__`, and
     # the `pyHooks` are its special methods: `=eq` is `__eq__`.
     let joined = n.sons.mapIt(identText(it)).join("")
     if joined.len > 1 and joined[0] == '=' and joined[1..^1] in pyHooks:

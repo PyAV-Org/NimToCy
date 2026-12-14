@@ -38,6 +38,7 @@ assert f.callBump(5, False, marker) == 5
 
 def documented(): pass
 assert f.setDoc(documented, "hello") == "hello"
+assert f.lookups(bool, documented) == (bool, int, object)
 assert documented.__doc__ == "hello"
 assert f.Widget().dirtied()
 assert not f.Gadget().dirtied()

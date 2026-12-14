@@ -282,6 +282,11 @@ def setDoc(f: object, text: str):
     return f.__doc__
 
 
+def lookups(cls: object, obj: object):
+    obj.__dict__
+    return cls.__mro__
+
+
 @cython.cfunc
 def scale(pts: int64_t, num: uint64_t) -> int64_t:
     return pts * cython.cast(int64_t, num)

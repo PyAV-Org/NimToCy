@@ -216,6 +216,10 @@ proc setDoc(f: PyObject; text: PyStr): PyObject {.def.} =
   f.`=doc` = text
   return f.`=doc`
 
+proc lookups(cls, obj: PyObject): PyObject {.def.} =
+  discard obj.`=dict`
+  return cls.`=mro`
+
 proc `=bool`(self: Marker): bool =
   return self.x != 0
 

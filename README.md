@@ -138,6 +138,7 @@ A class's fields are declared to Cython widest first (64-bit scalars, then point
 | `type Value* = PyStr \| PyInt \| Fraction` | `Value: TypeAlias = str \| int \| Fraction` (with `from typing import TypeAlias`). A parameter of that type is any object to Cython. |
 | `` `=name` ``, `` x.`=name` `` | `__name__`, `x.__name__` |
 | `` `=doc` ``, `` x.`=doc` `` | `__doc__`, `x.__doc__` |
+| `` x.`=mro` ``, `` x.`=dict` `` | `x.__mro__`, `x.__dict__` |
 | ``proc `=getattr`(self: C; name: PyStr)``, `` x.`=getattr`(name) `` | `def __getattr__(self, name)`, `x.__getattr__(name)` |
 | ``proc `=enter`(self: C)``, ``proc `=exit`(self: C; excType, excValue, traceback: PyObject)`` | `def __enter__(self)`, `def __exit__(self, ...)`: a context manager, for Python's `with` |
 | `` p.`=set`(obj, value) ``, ``proc `=set`(self: D; obj, value: auto)`` | `p.__set__(obj, value)`, `def __set__(self, obj, value)` |
