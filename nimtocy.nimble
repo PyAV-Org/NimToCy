@@ -5,7 +5,7 @@ author        = "nimtocy contributors"
 description   = "Translate Nim syntax into Cython (pure-Python mode .py + .pxd)"
 license       = "MIT"
 srcDir        = "src"
-installExt    = @["nim"]
+installExt    = @["nim", "h"]
 bin           = @["nimtocy"]
 
 # Dependencies

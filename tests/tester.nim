@@ -12,9 +12,16 @@
 ##    `python3`): every generated module must cythonize; cases that have a
 ##    `<name>_check.py` are compiled to an extension module and the check
 ##    script is run against it.
+## 5. The C backend (`--c`): every generated module must compile to C. When
+##    a C compiler and a Python 3.15 or later are there (`$NIMTOCY_PYTHON_ABI3T`,
+##    `python3.15t`, `python3.15`), the test cases are built once, as
+##    `.abi3t.so`, and with each such Python every one is imported and the
+##    `<name>_check.py` scripts are run: the same binary, with and without
+##    the GIL.
 
-import std/[os, osproc, strutils, algorithm]
+import std/[os, osproc, strutils, algorithm, tables]
 import ../src/nimtocy/[parse, translate, check]
+import ../src/nimtocy/cgen/[gen, model]
 
 let root = currentSourcePath.parentDir.parentDir
 let update = "--update" in commandLineParams()
@@ -167,6 +174,73 @@ else:
       echo output.indent(8)
       let log = build / "build_" & name & ".log"
       if fileExists(log): echo readFile(log).indent(8)
+
+echo "c backend"
+block:
+  var pxds: Table[string, string]
+  for (file, res) in generated:
+    if res.pxd.len > 0: pxds[file.splitFile.name] = res.pxd
+  let build = getTempDir() / "nimtocy_cbuild"
+  removeDir(build)
+  createDir(build)
+  var cases: seq[string]   # the test cases, which need no library's headers
+  for (file, res) in generated:
+    if res.py.len == 0: continue
+    let name = file.splitFile.name
+    let prog = Program(loader: proc (module: string): string =
+      pxds.getOrDefault(module, ""))
+    var c, problem = ""
+    try: c = compileModule(prog, name, res.py, name & ".py")
+    except CgenError as e: problem = e.msg
+    check problem.len == 0, "c " & name
+    if problem.len > 0:
+      echo problem.indent(8)
+      continue
+    writeFile(build / name & ".c", c)
+    if file.parentDir.lastPathPart == "cases": cases.add name
+  # Pythons that load the free-threaded stable ABI: 3.15 and later.
+  var pythons: seq[string]
+  var includeDir = ""
+  for candidate in [getEnv("NIMTOCY_PYTHON_ABI3T"), "python3.15t", "python3.15"]:
+    if candidate.len == 0: continue
+    let (output, code) = execCmdEx(quoteShell(candidate) & " -c \"import sys, " &
+      "sysconfig; print(int(sys.version_info >= (3, 15)), " &
+      "sysconfig.get_paths()['include'])\"")
+    let parts = output.strip.split(' ', 1)
+    if code != 0 or parts.len != 2 or parts[0] != "1": continue
+    if includeDir.len == 0: includeDir = parts[1]
+    pythons.add candidate
+  let cc = getEnv("CC", "cc")
+  when defined(windows):
+    echo "  skip  (building the modules: not on Windows)"
+  else:
+    if pythons.len == 0 or execCmdEx(quoteShell(cc) & " --version").exitCode != 0:
+      echo "  skip  (building the modules: needs a C compiler and Python 3.15;",
+        " set NIMTOCY_PYTHON_ABI3T)"
+    else:
+      let shared = when defined(macosx): "-shared -undefined dynamic_lookup"
+                   else: "-shared -fPIC"
+      var built: seq[string]
+      for name in cases:
+        let (output, code) = execCmdEx(quoteShell(cc) & " " & shared &
+          " -O1 -Wall -Werror -Wno-unused -I" & quoteShell(includeDir) & " -o " &
+          quoteShell(build / name & ".abi3t.so") & " " &
+          quoteShell(build / name & ".c"))
+        check code == 0, "cc " & name
+        if code == 0: built.add name
+        else: echo output.indent(8)
+      for python in pythons:
+        for name in built:
+          let checkScript = root / "tests/cases" / name & "_check.py"
+          let cmd =
+            if fileExists(checkScript): quoteShell(python) & " " &
+              quoteShell(checkScript)
+            else: quoteShell(python) & " -c \"import " & name & "\""
+          # (the check script is not in the build directory, the modules are)
+          let (output, code) = execCmdEx("cd " & quoteShell(build) &
+            " && PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 " & cmd)
+          check code == 0, python.extractFilename & " " & name
+          if code != 0: echo output.indent(8)
 
 if failures > 0:
   echo failures, " failure(s)"

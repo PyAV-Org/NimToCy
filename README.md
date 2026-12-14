@@ -14,6 +14,7 @@ nimble build
 ./nimtocy examples/codec_context.nim          # writes codec_context.py/.pxd
 ./nimtocy --stdout examples/codec_context.nim # print instead
 ./nimtocy -o:build --cython src/*.nim         # also run `cython` on the output
+./nimtocy -o:build --c src/*.nim              # or write C without Cython, for Python 3.15's abi3t
 ./nimtocy -o:generated -p:. av include        # whole trees: generated/av/..., generated/include/...
 ./nimtocy --check -p:examples examples/filters.nim  # type-check with `nim check`
 ./nimtocy --check:on -p:examples examples/*.nim     # translate and type-check
@@ -391,6 +392,34 @@ The blocks aren't called `nogil:`/`gil:` because a template named `nogil` would 
 
 Cython checks at compile time that `nogil` code doesn't touch Python objects. The Nim checker doesn't model the GIL. See [`examples/filters.nim`](examples/filters.nim).
 
+## The C backend
+
+Python 3.15 has a stable ABI for free-threaded builds, `abi3t` ([PEP 803](https://peps.python.org/pep-0803/)): one extension binary that every CPython from 3.15 on loads, with the GIL or without. Cython does not target it, so `--c` compiles the generated `.py`/`.pxd` to C itself:
+
+```sh
+./nimtocy --c -o:build pkg                 # build/pkg/**/name.py, name.pxd and name.c
+cc -shared -fPIC -I"$(python3.15 -c 'import sysconfig; print(sysconfig.get_paths()["include"])')" \
+   build/pkg/name.c -o build/pkg/name.abi3t.so   # macOS: add -undefined dynamic_lookup
+```
+
+Each `name.c` is one self-contained file: it includes `Python.h` and the headers its `.pxd` files name, and nothing of Cython's. It asks for the limited API of 3.15 (`Py_TARGET_ABI3T`), exports `PyModExport_name` ([PEP 793](https://peps.python.org/pep-0793/)) and declares that it needs no GIL. Link it with whatever C libraries the module wraps, and give the result the suffix `.abi3t.so` (`.pyd` on Windows).
+
+The input is the translator's own output, so the semantics are the ones described above, Cython's: C integer arithmetic and division, exception values (`except? -1`, `except *`), typed-argument checks, `cdef class` layouts with vtables, `cpdef` dispatch to Python overrides, properties and special methods as type slots, `with nogil`, generators, comprehensions, closures, f-strings, typed memoryviews of one dimension, and `cimport` between modules: C functions and extension types of another module are imported when the module starts, in the order Cython imports them, and a class that changed size since is refused.
+
+- `-I:DIR` names a directory of `.pxd` files that the run does not generate, like `cython -I`.
+- `--directive:c_string_type=str --directive:c_string_encoding=utf8` are Cython's directives of those names: a `char *` becomes a `str`, and a `str` a `char *`.
+- Tracebacks cite the generated `.py`, by function and line.
+
+What differs from a module that Cython compiled:
+
+- Functions and generators are the backend's own types (`nimtocy.function`, `nimtocy.generator`), not `cython_function_or_method`. There is no `__reduce_cython__`, and `embedsignature` adds nothing to docstrings.
+- A nested function or lambda gets the values of the variables it reads as they are when it is made. `nonlocal` is an error, and so are `async`, `from m import *`, fused types, and memoryviews of several dimensions or with a step.
+- `yield from` passes values on, but not what is sent in.
+- Modules keep their state in C variables: no subinterpreters, no reloading.
+- Like Cython's free-threaded support, it does not lock: two threads that write one object's fields need a lock of their own (`with cython.critical_section(x):` compiles to `PyCriticalSection`).
+
+It is tested on macOS (arm64) only, with every test case and with PyAV (49 modules, whose test suite passes on a free-threaded 3.15 with the binaries it wrote). Nothing has been built on Linux or Windows yet.
+
 ## Not supported
 
 The following report an error with the source position: generics, templates (except those of `static` parameters) and macros, `var` parameters of Python types or on def/cpdef procs, case objects, and Python's for/else (set a flag before `break` and test it after the loop). `cpdef`/`def` procs can't take or return C pointers or arrays, because Python callers can't pass them. A cdef proc can take an `array[N, T]` parameter, but C passes it as a pointer, so Cython can't iterate it or take its `len`.
@@ -408,6 +437,11 @@ src/nimtocy/check.nim      `--check`: runs `nim check` with cy.nim
 src/nimtocy/cy.nim         declarations for the Nim checker (embedded)
 src/nimtocy/cytypes.nim    Python's object and exception types, for cy.nim
 src/nimtocy/stubs/         Cython's libc/ and cpython/ modules, for the checker (embedded)
+src/nimtocy/cgen/          `--c`: the C backend
+  pyparse.nim, pxdparse.nim  parsers of the generated .py and .pxd (pyast.nim: their trees)
+  model.nim, stdpxd.nim      C-level types and declarations; libc/ and cpython/ for the backend
+  gen.nim, gexpr.nim, gstmt.nim, gdecl.nim   code generation
+  runtime.h                  the C that every generated file starts with (embedded)
 tools/cy2nim.py            one-time converter: pure-Python-mode Cython (.py + .pxd) -> .nim
 tools/cycompare.py         compares a port's generated .py with the Cython it replaced
 examples/                  codec-context and GIL examples, libav bindings in Nim
@@ -415,8 +449,9 @@ tests/cases/               feature tests (+ *_check.py behaviour checks)
 tests/expected/            golden output
 tests/errors/              translator error-reporting tests
 tests/checkerrors/         mistakes `--check` must catch
+tests/cgen/                the backend's parsers against Python's own `ast` (`nim r tests/cgen/tparse.nim`)
 ```
 
-`nimble test` checks the golden files and error messages, and runs the Nim checker over every example and case. If a Python with Cython is available (`NIMTOCY_PYTHON=/path/to/python`, default `python3`), it also compiles every generated module. For cases that have a `_check.py`, it builds an extension module and runs the check against it.
+`nimble test` checks the golden files and error messages, and runs the Nim checker over every example and case. If a Python with Cython is available (`NIMTOCY_PYTHON=/path/to/python`, default `python3`), it also compiles every generated module. For cases that have a `_check.py`, it builds an extension module and runs the check against it. It also compiles every generated module with the C backend; with a C compiler and a Python 3.15 or later (`NIMTOCY_PYTHON_ABI3T`, else `python3.15t` and `python3.15`), it builds the test cases as `.abi3t.so` once and runs the checks with each of those Pythons.
 
 The compiler's parser comes from the Nim sources. `config.nims` uses the running compiler's tree if it is complete. Otherwise (Homebrew ships it without `dist/`) it falls back to the nimble `nim` package (`nimble install nim`).
