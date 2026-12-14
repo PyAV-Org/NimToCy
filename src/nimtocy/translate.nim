@@ -2462,8 +2462,48 @@ proc argList(t: var Translator; args: openArray[PNode];
         parts.add t.ex(a, exp)
   parts.join(", ")
 
+proc article(name: string): string =
+  if name.len > 0 and name[0].toLowerAscii in {'a', 'e', 'i', 'o', 'u'}: "an"
+  else: "a"
+
+proc neverNil(t: var Translator; ty: CyType): string =
+  ## The name of `ty` when no value of it is nil, else "".
+  let ty = stripConst(ty)
+  if ty == nil or ty.orNone: return ""
+  case ty.kind
+  of tkPrim, tkNamed:
+    let ti = t.typeInfoOf(ty)
+    if ti != nil and ti.kind == okEnum: return ti.name
+    if ty.isInt or ty.isFloat or ty.cName in ["c_bool", "bint"]: return ty.cName
+  of tkPy:
+    if norm(ty.pyName) in t.literalNames: return ty.pyName
+    if t.typeInfoOf(ty) != nil: return ""
+    let py = ty.pyName.split('[')[0]
+    if py in ["str", "bytes", "bytearray", "list", "dict", "set", "tuple",
+        "int", "float", "bool"]:
+      return py
+  else: discard
+  ""
+
 proc nilCompare(t: var Translator; other: PNode; negate: bool): (string, int) =
   let ot = t.typeOfExpr(other)
+  var never = t.neverNil(ot)
+  if never.len > 0 and stripConst(ot).kind == tkPy:
+    # Of a Python type, only a parameter is sure to hold a value: a class's
+    # field and a variable declared without one start as None (and the GC
+    # may clear a field to None).
+    let s = if other.kind in {nkIdent, nkAccQuoted}: t.lookup(identText(other))
+            else: nil
+    if s == nil or s.kind != syParam: never = ""
+  if never.len > 0:
+    let shown =
+      if stripConst(ot).kind == tkPy: "a Python `" & never & "`"
+      elif t.typeInfoOf(ot) != nil: article(never) & " `" & never & "`"
+      else: "a C `" & (if never == "c_bool": "bool" else: never) & "`"
+    t.fail(other, "`" & renderTree(other) & "` (" & shown & ") is " &
+      "never nil, so this test is always " &
+      (if negate: "true" else: "false") & "; give it an `OrNone[...]` " &
+      "type if it may be")
   let lhs = t.exPrec(other, 5)
   if isPtr(ot):
     (lhs & (if negate: " != " else: " == ") & "cython.NULL", 4)
@@ -2598,6 +2638,166 @@ proc checkIntCompare(t: var Translator; n: PNode) =
       (if sa: b.cName else: a.cName) & "), which Nim does not: C would " &
       "convert the signed one, so a negative value compares as huge; " &
       "convert one side")
+
+proc literalInt(n: PNode): (bool, BiggestInt) =
+  ## An integer literal's value, `-5` written with a prefix included.
+  if n.kind in {nkIntLit..nkInt64Lit}: return (true, n.intVal)
+  if n.kind == nkPrefix and identText(n[0]) == "-" and
+      n[1].kind in {nkIntLit..nkInt64Lit}:
+    if n[1].intVal == low(BiggestInt): return (false, 0)
+    return (true, -n[1].intVal)
+  (false, 0)
+
+proc checkLiteralRange(t: var Translator; n: PNode) =
+  ## `u == -1` of an unsigned `u`, `i < 300` of an `int8`: a literal that
+  ## the integer cannot reach, wherever it is compiled, makes the result
+  ## the same for every value.
+  var op = identText(n[0])
+  var (isLit, c) = literalInt(n[2])
+  var x = n[1]
+  if not isLit:
+    (isLit, c) = literalInt(n[1])
+    if not isLit: return
+    x = n[2]
+    op = case op   # `3 < x` is `x > 3`
+      of "<": ">"
+      of "<=": ">="
+      of ">": "<"
+      of ">=": "<="
+      else: op
+  if literalInt(x)[0]: return
+  let ty = t.typeOfExpr(x)
+  if ty == nil: return
+  let (signed, _, hi) = intRange(ty)
+  if hi == 0 or hi > 8: return
+  if hi == 8 and not signed and c > 0: return   # (its top is past int64's)
+  let bits = 8 * hi
+  let (lo, top) =
+    if hi == 8: ((if signed: low(BiggestInt) else: 0), high(BiggestInt))
+    elif signed: (-(BiggestInt(1) shl (bits - 1)), (BiggestInt(1) shl (bits - 1)) - 1)
+    else: (BiggestInt(0), (BiggestInt(1) shl bits) - 1)
+  proc holds(op: string; a, b: BiggestInt): bool =
+    case op
+    of "==": a == b
+    of "!=": a != b
+    of "<": a < b
+    of "<=": a <= b
+    of ">": a > b
+    else: a >= b
+  let constant =
+    if op in ["==", "!="]: c < lo or c > top
+    else: holds(op, lo, c) == holds(op, top, c)
+  if constant:
+    t.fail(n, "`" & renderTree(n) & "` is always " &
+      (if holds(op, lo, c): "true" else: "false") & ": `" & ty.cName & "` " &
+      (if not signed and c <= 0: "is never negative"
+       else: "holds " & $lo & " to " & $top))
+
+type CmpKind = enum
+  ckUnknown   ## anything: a Python object, a class that may define `__eq__`
+  ckNumber    ## a C number or bool, or Python's int, float or bool
+  ckEnum
+  ckStr
+  ckBytes
+  ckList
+  ckTuple
+  ckDict
+  ckSet
+  ckPtr
+  ckClass     ## a final cdef class with no `__eq__`, nor a base with one
+
+proc cmpKind(t: var Translator; ty: CyType): (CmpKind, string) =
+  ## What `==` can tell of a value of type `ty`, and the type's name.
+  let ty = stripConst(ty)
+  if ty == nil: return (ckUnknown, "")
+  let ti = t.typeInfoOf(ty)
+  if ty.kind == tkPtr: return (ckPtr, "")
+  if ty.flags.len > 0: return (ckUnknown, "")   # a `set[E]`
+  if ti != nil and ti.kind == okEnum and ty.kind != tkPy:
+    return (ckEnum, ti.name)
+  case ty.kind
+  of tkPrim, tkNamed:
+    if ty.isInt or ty.isFloat or ty.cName in ["c_bool", "bint"]:
+      return (ckNumber, ty.cName)
+  of tkPy:
+    if ti != nil or norm(ty.pyName) in t.literalNames: return (ckUnknown, "")
+    let py = ty.pyName.split('[')[0]
+    case py
+    of "int", "float", "bool": return (ckNumber, py)
+    of "str": return (ckStr, py)
+    of "bytes", "bytearray": return (ckBytes, py)
+    of "list": return (ckList, py)
+    of "tuple": return (ckTuple, py)
+    of "dict": return (ckDict, py)
+    of "set", "frozenset": return (ckSet, py)
+    else: discard
+  of tkClass:
+    if ti != nil and ti.kind == okClass and ti.final and not ti.pyclass and
+        t.memberOf(ti, "__eq__") == nil:
+      return (ckClass, ti.name)
+  else: discard
+  (ckUnknown, "")
+
+proc cmpShown(t: var Translator; n: PNode; k: CmpKind; name: string): string =
+  ## What a side of a comparison is, for an error.
+  if n.kind in {nkIntLit..nkFloat128Lit, nkStrLit..nkTripleStrLit} or
+      literalInt(n)[0]:
+    return "`" & renderTree(n) & "`"
+  let ty = stripConst(t.typeOfExpr(n))
+  case k
+  of ckPtr: "a pointer"
+  of ckEnum: article(name) & " `" & name & "` (an enum)"
+  of ckClass: article(name) & " `" & name & "`"
+  else:
+    if ty != nil and ty.kind == tkPy: "a Python `" & name & "`"
+    else: "a C `" & (if name == "c_bool": "bool" else: name) & "`"
+
+proc isSubclass(t: Translator; cls, base: string): bool =
+  var k = norm(cls)
+  while k.len > 0:
+    if k == norm(base): return true
+    let ti = if k in t.types: t.types[k] else: t.foreignTypes.getOrDefault(k)
+    if ti == nil: return false
+    k = ti.base
+
+proc checkImpossibleOf(t: var Translator; x, typ: PNode) =
+  ## `c of Dog` where `c` is a `Cat`: two cdef classes, neither the other's
+  ## base, have no instance in common, since a cdef class has one base.
+  let a = t.typeInfoOf(t.typeOfExpr(x))
+  if a == nil or a.kind != okClass or a.pyclass: return
+  if not t.namesType(typ): return
+  let b = t.typeInfoOf(t.resolveType(typ))
+  if b == nil or b.kind != okClass or b.pyclass: return
+  if t.isSubclass(a.name, b.name) or t.isSubclass(b.name, a.name): return
+  t.fail(x, "`" & renderTree(x) & "` is " & article(a.name) & " `" & a.name &
+    "`, which is never " & article(b.name) & " `" & b.name & "`: neither " &
+    "class derives from the other")
+
+proc checkImpossibleCompare(t: var Translator; n: PNode) =
+  ## `x == y` where no value of `x`'s type equals one of `y`'s: a `str` and
+  ## an `int`, two enums, a final class and anything not of its line.
+  # (a character, or a `[...]`/`{...}` built to its other side's type)
+  const contextual = {nkCharLit, nkBracket, nkCurly, nkTableConstr, nkPar,
+    nkTupleConstr}
+  if n[1].kind in contextual or n[2].kind in contextual: return
+  let (ka, na) = t.cmpKind(t.typeOfExpr(n[1]))
+  let (kb, nb) = t.cmpKind(t.typeOfExpr(n[2]))
+  if ka == ckUnknown or kb == ckUnknown: return
+  let never =
+    if ka == kb:
+      case ka
+      of ckEnum: norm(na) != norm(nb)
+      of ckClass: not t.isSubclass(na, nb) and not t.isSubclass(nb, na)
+      else: false
+    else:
+      # (an enum is a C int, which compares with a number; a pointer with a
+      # number is the business of the C-level checks)
+      not ({ka, kb} == {ckNumber, ckEnum} or {ka, kb} == {ckNumber, ckPtr})
+  if not never: return
+  let op = identText(n[0])
+  t.fail(n, "`" & renderTree(n) & "` compares " & t.cmpShown(n[1], ka, na) &
+    " with " & t.cmpShown(n[2], kb, nb) & ", which are never equal, so it " &
+    "is always " & (if op == "==": "false" else: "true"))
 
 
 proc unwrap(n: PNode): PNode =
@@ -3413,13 +3613,6 @@ proc checkGc(t: var Translator) =
     let k = norm(cls)
     let ti = if k in t.types: t.types[k] else: t.foreignTypes.getOrDefault(k)
     ti != nil and ti.noGcClear
-  proc isSubclass(t: Translator; cls, base: string): bool =
-    var k = cls
-    while k.len > 0:
-      if k == base: return true
-      let ti = if k in t.types: t.types[k] else: t.foreignTypes.getOrDefault(k)
-      if ti == nil: return false
-      k = ti.base
   proc targets(t: Translator; info: ProcInfo): seq[ProcInfo] =
     ## The procs a call of `info` may run: a method's overrides too.
     result.add info
@@ -3715,15 +3908,21 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
       var subject: PNode = nil
       var types: seq[PNode]
       if ofChain(n, subject, types):
+        for ty in types: t.checkImpossibleOf(subject, ty)
         let ts = types.mapIt(t.ex(it))
         return ("isinstance(" & t.ex(subject) & ", " &
           (if ts.len == 1: ts[0] else: "(" & ts.join(", ") & ")") & ")", atomPrec)
       if op == "of":
+        t.checkImpossibleOf(n[1], n[2])
         return ("isinstance(" & t.ex(n[1]) & ", " & t.ex(n[2]) & ")", atomPrec)
-    if op in ["==", "!="]:
-      if n[2].kind == nkNilLit: return t.nilCompare(n[1], op == "!=")
-      if n[1].kind == nkNilLit: return t.nilCompare(n[2], op == "!=")
-    if op in ["==", "!=", "<", "<=", ">", ">="]: t.checkIntCompare(n)
+    if op in ["==", "!=", "is", "isnot"]:
+      let negate = op in ["!=", "isnot"]
+      if n[2].kind == nkNilLit: return t.nilCompare(n[1], negate)
+      if n[1].kind == nkNilLit: return t.nilCompare(n[2], negate)
+    if op in ["==", "!=", "<", "<=", ">", ">="]:
+      t.checkIntCompare(n)
+      t.checkLiteralRange(n)
+    if op in ["==", "!="]: t.checkImpossibleCompare(n)
     if op in ["and", "or", "xor"]:
       let bitwise = t.isBitwise(n)
       let (pyOp, prec) =

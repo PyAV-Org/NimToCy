@@ -187,6 +187,21 @@ proc `<`*(a: bool; b: ref RootObj): bool {.error: "the class has no such operato
 proc `<`*(a: ref RootObj; b: bool): bool {.error: "the class has no such operator".}
 proc `<=`*(a: bool; b: ref RootObj): bool {.error: "the class has no such operator".}
 proc `<=`*(a: ref RootObj; b: bool): bool {.error: "the class has no such operator".}
+# Values that are never equal, as the translator says too: a `str` and a
+# number or another of Python's builtins, or an enum's value. (`!=` is
+# Nim's `not (a == b)`.)
+proc `==`*(a: string; b: SomeNumber): bool {.error: "type mismatch: a `str` is never equal to a number".}
+proc `==`*(a: SomeNumber; b: string): bool {.error: "type mismatch: a number is never equal to a `str`".}
+proc `==`*(a: string; b: bool): bool {.error: "type mismatch: a `str` is never equal to a `bool`".}
+proc `==`*(a: bool; b: string): bool {.error: "type mismatch: a `bool` is never equal to a `str`".}
+# (but any Python object may be a `str`)
+proc `==`*(a: string; b: PyObject): bool = discard
+proc `==`*(a: string; b: PyDyn): bool = discard
+proc `==`*(a: PyDyn; b: string): bool = discard
+proc `==`*[T: PyInt | PyFloat | PyBool | PyBytes | PyList | PyDict | PySet | PyTuple](a: string; b: T): bool {.error: "type mismatch: a `str` is never equal to another of Python's builtin types".}
+proc `==`*[T: PyInt | PyFloat | PyBool | PyBytes | PyList | PyDict | PySet | PyTuple](a: T; b: string): bool {.error: "type mismatch: a `str` is never equal to another of Python's builtin types".}
+proc `==`*[T: enum](a: T; b: string): bool {.error: "type mismatch: an enum's value is never equal to a `str`".}
+proc `==`*[T: enum](a: string; b: T): bool {.error: "type mismatch: a `str` is never equal to an enum's value".}
 # One of C's enums compared with a Python object: Python's comparison, of
 # the enum's integer. (To Nim alone each side could be taken for the other.)
 proc `==`*[T: enum](a: T; b: PyObject): bool = discard

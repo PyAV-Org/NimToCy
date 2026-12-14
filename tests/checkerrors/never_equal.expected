@@ -1,0 +1,4 @@
+never_equal.nim(8, 8) Error: type mismatch: a `str` is never equal to another of Python's builtin types
+never_equal.nim(9, 8) Error: type mismatch: a `str` is never equal to a number
+never_equal.nim(10, 8) Error: type mismatch: a `str` is never equal to another of Python's builtin types
+never_equal.nim(11, 8) Error: type mismatch: an enum's value is never equal to a `str`
