@@ -6,7 +6,7 @@
 ## `.py` is compiled statement by statement. A Python value lives in a
 ## `PyObject *` that owns its reference; a C value is a C expression.
 
-import std/[strutils, tables, sets, sequtils, algorithm]
+import std/[strutils, tables, sets, sequtils]
 import ./pyast, ./pyparse, ./pxdparse, ./model
 
 const runtimeH = staticRead("runtime.h")
