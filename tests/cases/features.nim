@@ -789,3 +789,17 @@ proc turned(self: Dial): cint {.def, property.} =
   ## >>> Dial.fresh(3).turned
   ## 3
   self.turns
+
+# A C value's parameter is used as it is, not copied: on x86-64 a `va_list`
+# is an array, which C cannot assign.
+{.push header: "stdarg.h", importc.}
+type va_list* {.incompleteStruct.} = object
+{.pop.}
+
+type LogCallback = proc (level: cint; args: va_list) {.cdecl, nogil, raises: [].}
+
+proc quietLog(level: cint; args: va_list) {.cdecl, nogil, raises: [].} =
+  if level > 2:
+    return
+
+proc logCallback(): LogCallback = quietLog

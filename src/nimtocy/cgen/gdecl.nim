@@ -230,6 +230,12 @@ proc genFunction(g: Gen; fi: FuncInfo) =
       if l.isParam and l.ty.isObj and not l.rebound and
           not (fi.kind != fkDef and p.default != nil and fi.ty.nopt > 0):
         l.borrowed = true
+    # A C value's parameter is the function's own copy already, which the
+    # body uses as Cython's does. (A copy of it would not always compile:
+    # on x86-64 a `va_list` is an array, which C cannot assign.)
+    for p in fi.params:
+      let l = fn.locals[p.name]
+      if not l.ty.isObj and l.ty.kind != tMemView: l.c = "p_" & p.name
   g.declareLocals()
   # what the function starts with
   var pre: seq[string]
@@ -237,22 +243,25 @@ proc genFunction(g: Gen; fi: FuncInfo) =
   let body0 = fn.body.len
   for i, p in fi.params:
     let l = fn.locals[p.name]
-    let take = if l.borrowed: l.c & " = p_" & p.name & ";"
+    let take = if l.c == "p_" & p.name: ""
+               elif l.borrowed: l.c & " = p_" & p.name & ";"
                elif p.ty.isObj: l.c & " = Py_XNewRef(p_" & p.name & ");"
                elif p.ty.kind == tMemView:
                  "__ntc_mv_assign(&" & l.c & ", &p_" & p.name & ");"
                else: l.c & " = p_" & p.name & ";"
     if fi.kind != fkDef and p.default != nil and fi.ty.nopt > 0:
-      g.open "if (__ntc_opt & " & $(1 shl optIndex) & "U) {"
-      g.ln take
-      g.close()
-      g.open "else {"
+      if take.len > 0:
+        g.open "if (__ntc_opt & " & $(1 shl optIndex) & "U) {"
+        g.ln take
+        g.close()
+        g.open "else {"
+      else: g.open "if (!(__ntc_opt & " & $(1 shl optIndex) & "U)) {"
       g.assignTo(mkName(p.name, fi.node.line), g.expr(p.default, p.ty),
         fi.node.line)
       g.flush()
       g.close()
       inc optIndex
-    else: g.ln take
+    elif take.len > 0: g.ln take
   for extra in [fi.vararg, fi.kwarg]:
     if extra.len > 0:
       g.ln fn.locals[extra].c & " = Py_NewRef(p_" & extra & ");"

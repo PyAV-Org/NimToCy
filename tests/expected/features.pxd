@@ -7,6 +7,10 @@ cdef extern from *:
     ctypedef struct Py_buffer:
         pass
 
+cdef extern from "stdarg.h":
+    ctypedef struct va_list:
+        pass
+
 ctypedef int Count
 
 cdef enum Color:
@@ -63,6 +67,8 @@ cdef class Countdown:
 
 cdef class Dial:
     cdef int turns
+
+ctypedef void (*LogCallback)(int level, va_list args) noexcept nogil
 
 cpdef Square newSquare(double side, str name=*)
 cpdef long long sumTo(int n)

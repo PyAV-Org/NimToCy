@@ -17,7 +17,7 @@
 ##    `python3.15t`, `python3.15`), the test cases are built once, as
 ##    `.abi3t.so`, and with each such Python every one is imported and the
 ##    `<name>_check.py` scripts are run: the same binary, with and without
-##    the GIL.
+##    the GIL. On an arm64 Mac, x86-64's compiler checks the C as well.
 
 import std/[os, osproc, strutils, algorithm, tables]
 import ../src/nimtocy/[parse, translate, check]
@@ -229,6 +229,14 @@ block:
         check code == 0, "cc " & name
         if code == 0: built.add name
         else: echo output.indent(8)
+        when defined(macosx) and hostCPU == "arm64":
+          # and as x86-64's compiler sees it, whose C differs (a `va_list`
+          # is an array there)
+          let (xout, xcode) = execCmdEx(quoteShell(cc) & " -arch x86_64 " &
+            "-fsyntax-only -Wall -Werror -Wno-unused -I" &
+            quoteShell(includeDir) & " " & quoteShell(build / name & ".c"))
+          check xcode == 0, "cc x86_64 " & name
+          if xcode != 0: echo xout.indent(8)
       for python in pythons:
         for name in built:
           let checkScript = root / "tests/cases" / name & "_check.py"

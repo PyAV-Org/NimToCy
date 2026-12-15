@@ -1039,3 +1039,16 @@ class Dial:
         :type: int
         """
         return self.turns
+
+
+@cython.cfunc
+@cython.nogil
+@cython.exceptval(check=False)
+def quietLog(level: cython.int, args: va_list) -> cython.void:
+    if level > 2:
+        return
+
+
+@cython.cfunc
+def logCallback() -> LogCallback:
+    return quietLog
