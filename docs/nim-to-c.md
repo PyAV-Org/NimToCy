@@ -184,7 +184,14 @@ Stage 0 lists them and picks one for each.
    errors and references, on the procs Stages 1 and 2 use. `--check` must
    pass as before.
 1. **C-only code.** Module init, procs on C scalars, pointers, arrays,
-   structs and enums, and `importc`. Target: `cints`, `carrays`.
+   structs and enums, and `importc`. Target: `cints`, `carrays`. Built
+   (`src/nimc.nim`, `src/nimtocy/nimc/`), with `def` procs over C's
+   numbers; `nimble test` runs `cints`, `carrays`, `scalars` and `plain`
+   with it. Module variables take their value from the typed declaration
+   Nim keeps on each. Left: other top-level statements (an error for now:
+   a check doesn't keep them typed, so they need the checker to wrap them
+   in a proc), object variants and inheritance, `importc` structs, tuples,
+   and iterators other than system's counting ones and an array's items.
 2. **Python objects.** `PyObject`, `PyList`, `PyDict`, `PyStr`, and `def`
    procs with their wrappers. Also exceptions, `{.raises.}`, `try`, `with`,
    f-strings.
