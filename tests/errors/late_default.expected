@@ -1,0 +1,1 @@
+late_default.nim(6, 1) Error: `sentinel`, a default of Node.linked, is declared after the type Node, where Python creates the class and evaluates its methods' defaults; it uses `Node`, so it can't be moved there: declare it before the type, or make the default a literal

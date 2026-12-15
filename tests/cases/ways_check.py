@@ -15,4 +15,6 @@ except AttributeError:
     pass  # (a C attribute: not Python's to read)
 else:
     raise AssertionError("side is not a Python attribute")
+assert ways.Item().unit() == "steps"
+assert ways.Item().stepped() == 40
 print("ways ok")

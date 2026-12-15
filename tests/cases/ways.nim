@@ -1,7 +1,5 @@
 ## Python's ways that the checker reads as Python does: methods that are
 ## declared below their use or in another module, unpacking, truthiness.
-const defaultStep: cint = 4
-
 type Item* = ref object of RootObj
   count: cint
   data: ptr uint8
@@ -21,6 +19,13 @@ proc grown(self: Item; by: cint): cint {.def.} =
 
 proc spanned(self: Item; a: cint = 1; b: cint = 10; c: cint = 100): cint {.def.} =
   a * 10000 + b * 100 + c
+
+# (Python creates the class, and its methods' defaults, where its type is:
+# the values they name are moved up to before it.)
+const defaultStep: cint = 4
+let defaultUnit = "steps"
+
+proc unit(self: Item; s: PyStr = defaultUnit): PyStr {.def.} = s
 
 proc stepped(self: Item; by: cint = defaultStep; extra: cint = 0): cint {.def.} =
   by * 10 + extra

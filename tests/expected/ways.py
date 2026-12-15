@@ -8,6 +8,7 @@ from cython.cimports.libc.stdint import uint8_t
 
 
 defaultStep = cython.declare(cython.int, 4)
+defaultUnit = "steps"
 
 
 @cython.cclass
@@ -33,6 +34,9 @@ class Item:
         c: cython.int = 100,
     ) -> cython.int:
         return _Item_spanned(self, a, b, c)
+
+    def unit(self, s: str = defaultUnit):
+        return _Item_unit(self, s)
 
     def stepped(
         self,
@@ -72,6 +76,11 @@ def _Item_spanned(
     c: cython.int = 100,
 ) -> cython.int:
     return a * 10000 + b * 100 + c
+
+
+@cython.cfunc
+def _Item_unit(self: Item, s: str = defaultUnit) -> str:
+    return s
 
 
 @cython.cfunc

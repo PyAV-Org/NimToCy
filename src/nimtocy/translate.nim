@@ -6846,6 +6846,68 @@ proc checkStaticOverrides(t: var Translator) =
           ", which Nim's calls through the base would run instead; " &
           "declare both with `method` to override it, or rename one")
 
+proc hoistDefaults(t: var Translator; stmts: seq[PNode]):
+    tuple[before: Table[pointer, seq[PNode]], moved: HashSet[pointer]] =
+  ## Python creates a class where its type is declared, and evaluates its
+  ## methods' defaults then: a module value one names, declared after the
+  ## type (as Nim allows, before the proc), is moved up to before the
+  ## class. One whose initializer needs what comes after the type can't be,
+  ## and is an error.
+  var declaredAt: Table[string, int]   # module value -> index of its section
+  for j, n in stmts:
+    if n.kind in {nkConstSection, nkVarSection, nkLetSection} and
+        n notin t.externNodes:
+      for d in n:
+        if d.kind in {nkIdentDefs, nkConstDef, nkVarTuple}:
+          for nameNode in d.sons[0..^3]:
+            if nameNode.kind != nkEmpty:
+              declaredAt[norm(nameDef(nameNode).name)] = j
+  if declaredAt.len == 0: return
+  var later: HashSet[string]   # what a module declares after index i
+  for i, n in stmts:
+    if n.kind != nkTypeSection: continue
+    var uses: seq[(string, ProcInfo)]
+    for td in n:
+      if td.kind != nkTypeDef: continue
+      let ti = t.findType(nameDef(td[0]).name)
+      if ti == nil or ti.kind != okClass or ti.foreign: continue
+      for m in ti.methods:
+        for p in m.params:
+          if p.default == nil: continue
+          var acc: HashSet[string]
+          identsIn(p.default, acc)
+          for k in acc:
+            if declaredAt.getOrDefault(k, -1) > i: uses.add (k, m)
+    uses.sort(proc (a, b: (string, ProcInfo)): int =
+      cmp(declaredAt[a[0]], declaredAt[b[0]]))   # (in the module's order)
+    for (k, m) in uses:
+      let j = declaredAt[k]
+      let v = stmts[j]
+      if cast[pointer](v) in result.moved: continue
+      # its initializer may use only what is there before the type
+      var needs: HashSet[string]
+      for d in v:
+        if d.kind in {nkIdentDefs, nkConstDef, nkVarTuple}:
+          identsIn(d[^1], needs)
+          identsIn(d[^2], needs)
+      var blocker = ""
+      for need in needs:
+        let at = declaredAt.getOrDefault(need, -1)
+        if at > i and at != j: blocker = need
+        let ty = t.types.getOrDefault(need)
+        if ty != nil and not ty.foreign: blocker = need
+        let g = t.globals.getOrDefault(need)
+        if g != nil and g.kind == syProc: blocker = need
+      if blocker.len > 0:
+        t.fail(v, "`" & k & "`, a default of " & m.owner & "." & m.name &
+          ", is declared after the type " & m.owner & ", where Python " &
+          "creates the class and evaluates its methods' defaults; it uses " &
+          "`" & blocker & "`, so it can't be moved there: declare it before " &
+          "the type, or make the default a literal")
+        continue
+      result.moved.incl cast[pointer](v)
+      result.before.mgetOrPut(cast[pointer](n), @[]).add v
+
 proc translate*(module: PNode; filename = "input.nim"; dir = "";
                 searchPaths: seq[string] = @[];
                 defines: seq[string] = @[]): TranslateResult =
@@ -6899,9 +6961,13 @@ proc translate*(module: PNode; filename = "input.nim"; dir = "";
     moduleDoc = stmts[0].comment
     stmts = stmts[1..^1]
 
+  let hoisted = t.hoistDefaults(stmts)
   var at = 0
   while at < stmts.len:
     var n = stmts[at]
+    if cast[pointer](n) in hoisted.moved:
+      inc at
+      continue
     # a global list, set or dict filled by the loop after it: a comprehension
     let (fused, count) = t.fusedWith(stmts, at, generators = false)
     if fused != nil:
@@ -6911,6 +6977,9 @@ proc translate*(module: PNode; filename = "input.nim"; dir = "";
     case n.kind
     of nkImportStmt, nkFromStmt, nkIncludeStmt, nkExportStmt: discard
     of nkTypeSection:
+      for v in hoisted.before.getOrDefault(cast[pointer](n)):
+        if t.lines.len > 0 and t.lines[^1].startsWith(" "): t.blank()
+        t.stmt(v, 0)
       for td in n:
         if td.kind != nkTypeDef: continue
         let ti = t.findType(nameDef(td[0]).name)
