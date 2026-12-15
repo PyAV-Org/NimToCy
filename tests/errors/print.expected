@@ -1,0 +1,1 @@
+print.nim(3, 3) Error: `print` is not declared: write `echo`, or import Python's with `from py/builtins import print`

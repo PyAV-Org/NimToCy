@@ -4225,6 +4225,11 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
 
   let fname = identText(callee)
   if norm(fname) in t.ctProcs: return (t.compileTimeCall(n), atomPrec)
+  if norm(fname) == "print" and t.lookup(fname) == nil and
+      "print" notin t.pyValues:
+    # (Python's own builtin, which a Nim file has only when it says so)
+    t.fail(callee, "`print` is not declared: write `echo`, or import " &
+      "Python's with `from py/builtins import print`")
   case norm(fname)
   of "bitand", "bitor", "bitxor":
     if args.len == 2:

@@ -5,6 +5,7 @@ compiled module and checks behaviour.
 
 import cython
 import math
+from builtins import print
 from typing import TypeAlias
 from cython.cimports.libc.stdbool import bool as c_bool
 from cython.cimports.libc.stdint import int8_t, uint8_t, int16_t, uint16_t, int32_t, uint32_t, int64_t, uint64_t, UINT8_MAX, INT16_MAX, INT32_MIN, INT32_MAX, PTRDIFF_MAX
@@ -1157,3 +1158,7 @@ def dictGets(d: dict, k: object):
 
 def mixedSeqs(o: object, n: cython.Py_ssize_t):
     return ((o, n, o), [n, o, n + 1])
+
+
+def say(x: cython.Py_ssize_t, to: object):
+    print("say", x, file=to)

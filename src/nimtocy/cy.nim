@@ -1350,7 +1350,6 @@ proc reversed*(x: auto): PyObject = discard
 proc enumerate*(x: auto): PyObject = discard
 proc zip*(a: auto; rest: varargs[PyObject, toPy]): PyObject = discard
 proc sum*(x: PyObject): PyDyn = discard
-proc print*(args: varargs[PyObject, toPy]) = discard
 proc `**`*[T: SomeNumber](a: T; b: SomeNumber): T = discard
 proc `**`*(a: PyObject; b: auto): PyDyn = discard
 

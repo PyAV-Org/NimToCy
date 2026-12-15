@@ -895,3 +895,8 @@ proc dictGets(d: PyDict; k: PyObject): PyTuple {.def.} = (d.get(k), d.get(k, 7))
 
 # a tuple and a list of new values and of names
 proc mixedSeqs(o: PyObject; n: int): PyTuple {.def.} = ((o, n, o), [n, o, n + 1])
+
+# Python's print, imported as a Nim file must import it
+from py/builtins import print
+
+proc say(x: int; to: PyObject) {.def.} = print("say", x, file = to)

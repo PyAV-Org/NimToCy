@@ -249,3 +249,10 @@ except TypeError:
 else:
     raise AssertionError
 assert f.mixedSeqs("o", 4) == (("o", 4, "o"), [4, "o", 5])
+
+
+import io
+
+buf = io.StringIO()
+f.say(5, buf)
+assert buf.getvalue() == "say 5\n", buf.getvalue()
