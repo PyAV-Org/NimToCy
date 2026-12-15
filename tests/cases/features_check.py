@@ -406,3 +406,4 @@ assert f.strOr("") == "empty" and f.strOr("a") == "a"
 assert not f.listTrue([]) and f.listTrue([0])
 assert not f.tupleTrue(()) and f.tupleTrue((0,))
 assert not f.dictTrue({}) and f.dictTrue({0: 0})
+assert f.namesOr() == (b"none", b"", b"abc", b"b", b"a"), f.namesOr()

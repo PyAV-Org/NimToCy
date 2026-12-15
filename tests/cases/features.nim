@@ -1243,3 +1243,10 @@ proc newInner4(count: cint; label: PyObject = nil): Inner4 {.def.} =
 proc setInner4(o: Outer4; i: Inner4) {.def.} =
   o.inner = i
 proc innerOf(o: Outer4): PyObject {.def.} = o.inner
+
+# A C string `or` an object: as in Cython, whether it is NULL decides, and
+# NULL is never made a string; two C strings `or`ed stay one in C.
+proc nameOr(p: cstring): PyObject = p or b"none"
+proc firstC(a, b: cstring): cstring = a or b
+proc namesOr(): PyTuple {.def.} =
+  (nameOr(nil), nameOr(""), nameOr("abc"), firstC(nil, "b"), firstC("a", "b"))

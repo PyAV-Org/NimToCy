@@ -1761,11 +1761,19 @@ proc boolOp(g: Gen; e: Expr): Val =
   ## `a or b` as a value: the first operand that decides it.
   var ty: Ty
   for a in e.list: ty = join(ty, g.typeOf(a))
+  if ty.isObj:
+    # (a C string that ends up an object is one of Python's strings)
+    ty = nil
+    for a in e.list:
+      let t = g.typeOf(a)
+      ty = join(ty, if t != nil and t.isCStr:
+          (if g.prog.cStringStr: strTy else: bytesTy) else: t)
   if ty.kind == tBool: return g.cond(e)
   let res = g.newTmp(ty)
   var opened = 0
+  var tested = false   # the operand before was tested in C
   for i, operand in e.list:
-    if i > 0:
+    if i > 0 and not tested:
       if ty.isObj:
         let tb = g.newTmp(intT)
         g.ln tb & " = " & truthFn(ty) & "(" & res & ");"
@@ -1777,7 +1785,25 @@ proc boolOp(g: Gen; e: Expr): Val =
         let t = g.truthOf(Val(c: res, ty: ty), e.line)
         g.open "if (" & (if e.s == "and": t.c else: "!" & t.c) & ") {"
       inc opened
+    tested = false
     let base = g.enter()
+    let oty = g.typeOf(operand)
+    if ty.isObj and e.s == "or" and i < e.list.high and oty != nil and
+        oty.kind == tPtr and oty.isCStr:
+      # `p or ...`: as in Cython, whether the C string is NULL decides (an
+      # empty one is true), and NULL is never made a string
+      let p = g.expr(operand)
+      let pt = g.cTmp(p.c, p.ty)
+      g.release(p)
+      g.open "if (" & pt.c & ") {"
+      g.move(g.coerce(Val(c: pt.c, ty: pt.ty), ty, operand.line), res)
+      g.leave(base)
+      g.close()
+      g.open "else {"
+      g.release(pt)
+      inc opened
+      tested = true
+      continue
     let v = g.coerce(g.expr(operand, ty), ty, operand.line)
     if ty.isObj: g.move(v, res)
     else:

@@ -1643,3 +1643,20 @@ def setInner4(o: Outer4, i: Inner4):
 
 def innerOf(o: Outer4):
     return o.inner
+
+
+@cython.cfunc
+def nameOr(p: cython.pointer[cython.char]) -> object:
+    return p or b"none"
+
+
+@cython.cfunc
+def firstC(
+    a: cython.pointer[cython.char],
+    b: cython.pointer[cython.char],
+) -> cython.pointer[cython.char]:
+    return a or b
+
+
+def namesOr():
+    return (nameOr(cython.NULL), nameOr(""), nameOr("abc"), firstC(cython.NULL, "b"), firstC("a", "b"))
