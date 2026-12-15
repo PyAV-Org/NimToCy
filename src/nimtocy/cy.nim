@@ -129,7 +129,7 @@ template acquireGil*(body: untyped) =
 
 # --- Python object model -------------------------------------------------
 
-proc pyImport*(name: string): PyObject = discard
+proc pyImport*(name: string): PyObject {.capi: "PyImport_Import(#1)".} = discard
   ## Used by `--check` for `import py/<module>`.
 
 converter toPy*(x: SomeNumber): PyObject = discard
@@ -260,22 +260,31 @@ template pyExcClass*(T: typedesc): PyObject =
   PyObject()
 template pyExcMade*(T: typedesc; args: varargs[untyped]): PyObject =
   PyObject()
+proc pyFrom*[E](e: E; cause: auto): E = discard
+  ## `raise e from cause` (`from None`: `cause` is nil)
+
 macro pyRaised*(e: untyped): untyped =
   var e = e
-  var cause = newStmtList()
-  if e.kind == nnkInfix and e[0].eqIdent("from"):
-    # `raise x from cause`
-    if e[2].kind != nnkNilLit: cause.add nnkDiscardStmt.newTree(e[2])
+  var cause = newEmptyNode()
+  # (not `cause != nil`: the VM takes a nil literal's node for nil)
+  let caused = e.kind == nnkInfix and e[0].eqIdent("from")
+  if caused:
+    # `raise x from cause`: kept, for a back end (see `pyFrom`)
+    cause = e[2]
     e = e[1]
-  let made = newCall(bindSym"pyNew")
+  var made = newCall(bindSym"pyNew")
   if e.kind in {nnkCall, nnkCommand}:
     for part in e: made.add part
   else:
     made.add e
   let cls = made[1]
-  let thrown = newCall(bindSym"pyThrown", e)
+  var thrown = newCall(bindSym"pyThrown", e)
+  if caused:
+    let c = if cause.kind == nnkNilLit: newCall(bindSym"PyObject", cause)
+            else: cause
+    made = newCall(bindSym"pyFrom", made, c)
+    thrown = newCall(bindSym"pyFrom", thrown, c)
   result = quote do:
-    `cause`
     when compiles(default(`cls`)): `made` else: `thrown`
 
 type PyCaughtAs*[N: static[int]] = object of CatchableError
@@ -301,6 +310,8 @@ proc pyArg*[T](x: T): PyArg = discard
 proc pyArg*[T](x: typedesc[T]): PyArg = discard   ## a class, as a value
 proc pyKwArg*[T](name: static[string]; x: T): PyArg = discard   ## `name = x`
 proc pyKwArg*[T](name: static[string]; x: typedesc[T]): PyArg = discard
+proc pyStarArg*[T](x: T): PyArg = discard     ## `*x`
+proc pyStarKwArg*[T](x: T): PyArg = discard   ## `**x`
 proc pyBox*[T](x: T): PyObject = discard
   ## a branch of an `if` that is an argument: any object, as to Python
 proc pyGetAttr*[O](o: O; name: static[string]): PyDyn = discard   ## `o.name`
@@ -427,6 +438,13 @@ proc isTable(n: NimNode): bool =
   of nnkIfStmt, nnkIfExpr: n.len > 0 and isTable(n[0])
   else: false
 
+proc pyLit*[T](made: T; items: varargs[PyArg]): T = discard
+  ## A literal of Python's: what `made` is (`PyList()`), with a list's or
+  ## set's items, or a dict's keys and values in turn, as a back end reads
+  ## them.
+proc pyComprehension*[T](made: T): T = discard
+  ## What a comprehension makes (its loops are read before it).
+
 macro `@~`*(lit: untyped): untyped =
   ## A Python literal. The checker writes `@~` before each `[...]`, `{...}`
   ## and comprehension: `[for x in xs: e]`, `{for k, v in d: {k: v}}`,
@@ -450,8 +468,16 @@ macro `@~`*(lit: untyped): untyped =
     elif comp and isTable(lit[0]): bindSym"PyDict"
     else: bindSym"PySet"
   let read = newStmtList()
+  # (a literal's items, each with its type, for a back end: see `pyLit`)
+  let items = nnkBracket.newTree()
+  proc item(x: NimNode): NimNode =
+    newCall(bindSym"pyArg", if x.kind == nnkNilLit:
+      newCall(bindSym"PyObject", x) else: x)
   if lit.kind == nnkTableConstr:
     read.add comprehended(lit)
+    for pair in lit:
+      items.add item(pair[0])
+      items.add item(pair[1])
   elif comp:
     read.add comprehended(lit[0])
   else:
@@ -459,34 +485,40 @@ macro `@~`*(lit: untyped): untyped =
     for it in lit:
       if it.kind notin {nnkIntLit .. nnkFloat64Lit}: plain = false
       read.add nnkDiscardStmt.newTree(it)
+      items.add item(it)
     if plain: return lit   # (numbers take the type that is expected of them)
-  let python = quote do:
-    block:
-      `read`
-      `made`()
+  proc literal(made: NimNode): NimNode =
+    if comp:
+      # (a comprehension: what it reads, and then what it makes)
+      quote do:
+        block:
+          `read`
+          pyComprehension(`made`())
+    else: newCall(bindSym"pyLit", newCall(made), items)
+  let python = literal(made)
   if comp or lit.len == 0 or lit.kind == nnkTableConstr:
     result = python
   elif lit.kind == nnkBracket:
     let first = lit[0]
+    let listOf = literal(nnkBracketExpr.newTree(bindSym"PyListOf",
+      newCall(bindSym"typeof", first)))
     result = quote do:
       when not compiles(`lit`): `python`
       elif typeof(`first`) is (ref | string | tuple):
-        block:
-          `read`
-          PyListOf[typeof(`first`)]()
+        `listOf`
       else: `lit`
   else:
     let first = lit[0]
     let asList = nnkBracket.newTree()
     for it in lit: asList.add it
+    let setOf = literal(nnkBracketExpr.newTree(bindSym"PySetOf",
+      newCall(bindSym"typeof", first)))
     result = quote do:
       # (Nim's own set is of a small type: flags, chars)
       when compiles(`lit`) and typeof(`first`) is
           (enum | char | bool | int8 | uint8 | int16 | uint16): `lit`
       elif compiles(`asList`):   # (as a list's items: of one type)
-        block:
-          `read`
-          PySetOf[typeof(`first`)]()
+        `setOf`
       else: `python`
 
 # Python's own names for the classes make an instance. (`PyDict(x)` is a
@@ -1326,13 +1358,31 @@ macro pySpread*(call: varargs[untyped]): untyped =
       when not (declared(`name`) or compiles(`callee`)): `missing`
   else:
     result.add nnkDiscardStmt.newTree(callee)
+  # The call, as it is made when it runs: of the object's method, or of the
+  # object (or, of what is no object, its arguments read).
+  var args: seq[NimNode]
+  let read = newStmtList()
   for i in 1 ..< call.len:
     var e = call[i]
-    if e.kind == nnkExprEqExpr: e = e[1]
-    elif e.kind == nnkPrefix and (e[0].eqIdent("*") or e[0].eqIdent("**")):
+    if e.kind == nnkExprEqExpr:
+      args.add newCall(bindSym"pyKwArg", newLit(pyDynName(e[0])), e[1])
       e = e[1]
-    result.add nnkDiscardStmt.newTree(e)
-  result.add newCall(bindSym"pyResult")
+    elif e.kind == nnkPrefix and e[0].eqIdent("**"):
+      e = e[1]
+      args.add newCall(bindSym"pyStarKwArg", e)
+    elif e.kind == nnkPrefix and e[0].eqIdent("*"):
+      e = e[1]
+      args.add newCall(bindSym"pyStarArg", e)
+    else: args.add newCall(bindSym"pyArg", e)
+    read.add nnkDiscardStmt.newTree(e)
+  let made =
+    if callee.kind == nnkDotExpr:
+      newCall(bindSym"pyCallMethod", callee[0], newLit(pyDynName(callee[1])))
+    else: newCall(bindSym"pyCall", callee)
+  for a in args: made.add a
+  read.add newCall(bindSym"pyResult")
+  result.add quote do:
+    when compiles(`made`): `made` else: `read`
 
 proc className*[T: ref](x: T): string = discard
   ## `x.className` is `x.__class__.__name__`: the name of x's run-time class.
@@ -1342,7 +1392,8 @@ proc classModule*[T: ref](x: T): string = discard
 
 # --- f-strings ---------------------------------------------------------------
 
-proc pyFormat(parts: varargs[PyObject, toPy]): string = discard
+proc pyFormat(text: string; parts: varargs[PyObject, toPy]): string = discard
+  ## An f-string: its text, as written, and the values of its `{...}`.
 
 template pyNames*(names: varargs[untyped]) = discard
   ## The names inside a proc's f-strings, which the checker writes at its
@@ -1366,7 +1417,7 @@ proc fstring(lit: NimNode): NimNode =
   ## The expressions of a Python f-string, for the checker: `{x}`,
   ## `{x!r}`, `{x:>8}` and `{x:{width}}` (`{{` is a brace).
   let s = lit.strVal
-  result = newCall(bindSym"pyFormat")
+  result = newCall(bindSym"pyFormat", newLit(s))
   var i = 0
   while i < s.len:
     if s[i] != '{':
@@ -1467,17 +1518,29 @@ template `.`*(m: CythonModule; f: untyped): PyObject = PyObject()
 # --- Python statements ------------------------------------------------------
 
 proc pyEnter(ctx: auto): PyObject {.discardable.} = discard
+proc pyWithEnd(ctx: auto) = discard
+  ## (where the body of a `with` of `ctx` ends, for a back end)
 
 macro with*(args: varargs[untyped]): untyped =
-  ## `with ctx:` and `with ctx as name:`
+  ## `with ctx:` and `with ctx as name:`. The body stays in the statements
+  ## around it, as Python's does (its names are theirs), between the
+  ## manager's `pyEnter` and `pyWithEnd`.
   result = newStmtList()
+  var managers: seq[NimNode]
   for i in 0 ..< args.len - 1:
-    let ctx = args[i]
+    var ctx = args[i]
+    var name: NimNode = nil
     if ctx.kind == nnkInfix and ctx[0].eqIdent("as"):
-      result.add newVarStmt(ctx[2], newCall(bindSym"pyEnter", ctx[1]))
-    else:
-      result.add newCall(bindSym"pyEnter", ctx)
+      name = ctx[2]
+      ctx = ctx[1]
+    let m = genSym(nskLet, "manager")
+    managers.add m
+    result.add newLetStmt(m, ctx)
+    if name != nil: result.add newVarStmt(name, newCall(bindSym"pyEnter", m))
+    else: result.add newCall(bindSym"pyEnter", m)
   result.add args[^1]
+  for i in countdown(managers.high, 0):
+    result.add newCall(bindSym"pyWithEnd", managers[i])
 
 template global*(names: varargs[untyped]) = discard
   ## `global name`: the proc assigns to the module's variable

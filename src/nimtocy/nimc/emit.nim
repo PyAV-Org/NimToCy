@@ -13,9 +13,19 @@ const runtimeH = staticRead("../cgen/runtime.h")
 type
   NimcError* = object of CatchableError
 
-  Handler = object
-    old, exc: string   ## the exception handled before, and this one
-    loops: int         ## the loops around the `try`
+  UnwindKind = enum
+    uHandler   ## an `except` branch (or `finally` after an error)
+    uFinally   ## the body of a `try` that has `finally`
+    uWith      ## the body of a `with`
+
+  Unwind = object
+    ## What leaving a block by `return`, `break` or `continue` must do.
+    kind: UnwindKind
+    old, exc: string   ## uHandler: the exception handled before, and this one
+    body: PNode        ## uFinally: the `finally` code
+    exit: string       ## uWith: the manager's `__exit__`
+    outer: string      ## uFinally, uWith: where an error outside it goes
+    loops: int         ## the loops around it
 
   Fn = object
     lines: seq[string]
@@ -33,8 +43,9 @@ type
     freeObj: seq[string]      ## temporaries to use again
     touched: seq[seq[string]] ## the temporaries of each `try`'s body
     errLabel: string
-    handlers: seq[Handler]
+    unwind: seq[Unwind]
     loops: int
+    loopScopes: seq[int]    ## how many statements were open as each loop began
 
   Emitter = object
     conf: ConfigRef
@@ -180,7 +191,7 @@ proc structName(e: var Emitter; t: PType; n: PNode): string =
   if t.sym != nil and sfImportc in t.sym.flags:
     e.addHeader(t.sym)
     return t.sym.loc.snippet
-  let id = t.itemId.item.int
+  let id = t.id
   if id in e.typeNames: return e.typeNames[id]
   if t.baseClass != nil: e.fail(n, "an object that inherits is not done yet")
   let name = "__ntc_t_" & mangle(e.modName) & "_" &
@@ -304,7 +315,7 @@ proc konst(e: var Emitter; kind: char; s: string): string =
 proc procName(e: var Emitter; s: PSym): string =
   if sfImportc in s.flags:
     return s.loc.snippet
-  if s.itemId.item.int in e.procNames: return e.procNames[s.itemId.item.int]
+  if s.id in e.procNames: return e.procNames[s.id]
   result = "__ntc_f_" & mangle(e.modName) & "_" & mangle(s.name.s)
   var k = 1
   let base = result
@@ -312,7 +323,7 @@ proc procName(e: var Emitter; s: PSym): string =
     inc k
     result = base & "_" & $k
   e.procNameSet.incl result
-  e.procNames[s.itemId.item.int] = result
+  e.procNames[s.id] = result
 
 proc globalName(e: var Emitter; s: PSym): string =
   "__ntc_g_" & mangle(e.modName) & "_" & mangle(s.name.s)
@@ -322,7 +333,7 @@ proc tmp(e: var Emitter): string =
   "__ntc_t" & $e.fn.tmps
 
 proc localName(e: var Emitter; s: PSym): string =
-  let id = s.itemId.item.int
+  let id = s.id
   if id in e.fn.names: return e.fn.names[id]
   result = "v_" & mangle(s.name.s)
   var k = 1
@@ -398,6 +409,13 @@ proc assignInto(e: var Emitter; dst: string; t: PType; src: PNode)
 proc box(e: var Emitter; t: PType; c: string; n: PNode): string
 proc unbox(e: var Emitter; t: PType; o, dst, fail: string; n: PNode): string
 
+proc packTuple(e: var Emitter; vals: seq[string]; n: PNode): string =
+  ## A new tuple of the objects `vals`.
+  result = e.objTmp("PyTuple_New(" & $vals.len & ")", n)
+  for i, v in vals:
+    e.chk("PyTuple_SetItem(" & result & ", " & $i & ", Py_NewRef(" & v &
+      ")) < 0", n)
+
 proc obj(e: var Emitter; n: PNode): string =
   ## `n` as a Python object, a C value boxed.
   var lit = n
@@ -405,6 +423,11 @@ proc obj(e: var Emitter; n: PNode): string =
     lit = lit[1]
   if lit.kind in {nkIntLit .. nkInt64Lit} and not isPy(n.typ):
     return e.konst('i', $lit.intVal)   # (made once, as the module starts)
+  if lit.kind == nkTupleConstr and not isPy(lit.typ):
+    # (`(a, b)`: Python's tuple of its items)
+    var vals: seq[string]
+    for it in lit: vals.add e.obj(if it.kind == nkExprColonExpr: it[1] else: it)
+    return e.packTuple(vals, n)
   let c = e.expr(n)
   if isPy(n.typ) or n.typ == nil: c
   elif n.typ.skipTypes({tyGenericInst, tyAlias}).kind == tyCstring or
@@ -532,6 +555,26 @@ proc unwrapArg(n: PNode): PNode =
       result.len == 2:
     result = result[1]
 
+proc cyName(n: PNode): string =
+  ## The name of cy.nim's proc that `n` calls, or "".
+  if n.kind in nkCallKinds and n[0].kind == nkSym and fromCy(n[0].sym):
+    n[0].sym.name.s
+  else: ""
+
+proc bracketItems(n: PNode): seq[PNode] =
+  ## The items of a `varargs` argument (each without its carrier's
+  ## conversions).
+  var b = n
+  while b.kind in {nkHiddenStdConv, nkHiddenSubConv} and b.len == 2: b = b[1]
+  if b.kind != nkBracket: return @[b]
+  for it in b: result.add it
+
+proc pyValue(e: var Emitter; n: PNode): string =
+  ## An argument as an object: `toPy(x)` and `pyArg(x)` are `x`.
+  var a = unwrapArg(n)
+  while cyName(a) in ["toPy", "pyArg"] and a.len == 2: a = unwrapArg(a[1])
+  e.obj(a)
+
 proc capiCall(e: var Emitter; n: PNode; s: PSym; pattern: string): string =
   ## A call of one of cy.nim's procs that says its C (`{.capi: ...}`).
   var code = ""
@@ -585,35 +628,182 @@ proc made(e: var Emitter; n: PNode): string =
   of "tuple": e.objTmp("PyTuple_New(0)", n)
   else: e.fail(n, "a new `" & typeToString(t) & "` is not done yet")
 
-proc dynArgs(e: var Emitter; n: PNode): seq[string] =
-  ## The objects a dynamic call passes (each a `pyArg`).
-  var args = n
-  while args.kind in {nkHiddenStdConv, nkHiddenSubConv} and args.len == 2:
-    args = args[1]
-  if args.kind != nkBracket: e.fail(n, "a dynamic call's arguments in no list")
-  for a in args:
+type DynArg = object
+  kind: char      ## 'p' positional, 'k' keyword, '*' `*x`, '%' `**x`
+  name: string    ## a keyword's
+  value: string   ## the object
+
+proc dynArgs(e: var Emitter; n: PNode): seq[DynArg] =
+  ## The arguments a dynamic call passes (each a `pyArg`, `pyKwArg`,
+  ## `pyStarArg` or `pyStarKwArg`), as objects.
+  for a in bracketItems(n):
     let c = unwrapArg(a)
-    if c.kind notin nkCallKinds or c[0].kind != nkSym or c[0].sym.name.s != "pyArg":
-      e.fail(a, "a keyword argument of a dynamic call is not done yet")
-    result.add e.obj(c[1])
+    case cyName(c)
+    of "pyArg": result.add DynArg(kind: 'p', value: e.obj(c[1]))
+    of "pyKwArg":
+      result.add DynArg(kind: 'k', name: c[1].strVal, value: e.obj(c[2]))
+    of "pyStarArg": result.add DynArg(kind: '*', value: e.obj(c[1]))
+    of "pyStarKwArg": result.add DynArg(kind: '%', value: e.obj(c[1]))
+    else: e.fail(a, "a dynamic call's argument of no carrier")
+
+proc dynCall(e: var Emitter; f, self, name: string; args: seq[DynArg];
+             n: PNode): string =
+  ## A call of the object `f`, or of `self`'s method `name` (`f` empty).
+  var plain = true
+  for a in args:
+    if a.kind in {'*', '%'}: plain = false
+  if not plain:
+    # (`f(a, *b, c=d, **e)`: its arguments gathered, as the C backend does)
+    let callee = if f.len > 0: f
+                 else: e.objTmp("PyObject_GetAttr(" & self & ", " &
+                   e.konst('n', name) & ")", n)
+    let list = e.objTmp("PyList_New(0)", n)
+    var kw = "NULL"
+    for a in args:
+      case a.kind
+      of 'p': e.chk("PyList_Append(" & list & ", " & a.value & ") < 0", n)
+      of '*':
+        discard e.objTmp("PySequence_InPlaceConcat(" & list & ", " & a.value &
+          ")", n)
+      else:
+        if kw == "NULL": kw = e.objTmp("PyDict_New()", n)
+        if a.kind == 'k':
+          e.chk("PyDict_SetItem(" & kw & ", " & e.konst('n', a.name) & ", " &
+            a.value & ") < 0", n)
+        else: e.chk("PyDict_Update(" & kw & ", " & a.value & ") < 0", n)
+    return e.objTmp("__ntc_call_star(" & callee & ", " & list & ", " & kw &
+      ")", n)
+  var vals: seq[string]
+  var names: seq[string]
+  if f.len == 0: vals.add self
+  for a in args:
+    if a.kind == 'p': vals.add a.value
+  for a in args:
+    if a.kind == 'k':
+      vals.add a.value
+      names.add e.konst('n', a.name)
+  let nargs = vals.len - names.len
+  if vals.len == 0: return e.objTmp("PyObject_CallNoArgs(" & f & ")", n)
+  let kwnames =
+    if names.len == 0: "NULL"
+    else: e.objTmp("PyTuple_Pack(" & $names.len & ", " & names.join(", ") &
+      ")", n)
+  inc e.fn.tmps
+  let v = "__ntc_va" & $e.fn.tmps
+  e.ln "{ PyObject *" & v & "[] = {" & vals.join(", ") & "};"
+  inc e.fn.ind
+  let r =
+    if f.len > 0:
+      e.objTmp("PyObject_Vectorcall(" & f & ", " & v & ", " & $nargs & ", " &
+        kwnames & ")", n)
+    else:
+      e.objTmp("PyObject_VectorcallMethod(" & e.konst('n', name) & ", " & v &
+        ", " & $nargs & ", " & kwnames & ")", n)
+  dec e.fn.ind
+  e.ln "}"
+  r
 
 proc callMethod(e: var Emitter; n: PNode): string =
   ## `o.name(args)`: Python's method call (of a `list`, `append` is C's).
   let o = e.obj(n[1])
   let name = n[2].strVal
   let args = e.dynArgs(n[3])
-  if name == "append" and builtinOf(n[1].typ) == "list" and args.len == 1:
-    e.chk("PyList_Append(" & o & ", " & args[0] & ") < 0", n)
+  if name == "append" and builtinOf(n[1].typ) == "list" and args.len == 1 and
+      args[0].kind == 'p':
+    e.chk("PyList_Append(" & o & ", " & args[0].value & ") < 0", n)
     return "Py_None"
-  inc e.fn.tmps
-  let v = "__ntc_va" & $e.fn.tmps
-  e.ln "{ PyObject *" & v & "[] = {" & (@[o] & args).join(", ") & "};"
-  inc e.fn.ind
-  let r = e.objTmp("PyObject_VectorcallMethod(" & e.konst('n', name) & ", " & v &
-    ", " & $(args.len + 1) & ", NULL)", n)
-  dec e.fn.ind
-  e.ln "}"
-  r
+  e.dynCall("", o, name, args, n)
+
+proc literal(e: var Emitter; n: PNode): string =
+  ## `pyLit(PyList(), [items])`: a list, set or dict of its items (a dict's
+  ## keys and values in turn).
+  let items = bracketItems(n[2])
+  var vals: seq[string]
+  for it in items: vals.add e.pyValue(it)
+  case builtinOf(n.typ)
+  of "list":
+    result = e.objTmp("PyList_New(" & $vals.len & ")", n)
+    for i, v in vals:
+      e.chk("PyList_SetItem(" & result & ", " & $i & ", Py_NewRef(" & v &
+        ")) < 0", n)
+  of "set":
+    result = e.objTmp("PySet_New(NULL)", n)
+    for v in vals: e.chk("PySet_Add(" & result & ", " & v & ") < 0", n)
+  of "dict":
+    result = e.objTmp("PyDict_New()", n)
+    for i in countup(0, vals.high - 1, 2):
+      e.chk("PyDict_SetItem(" & result & ", " & vals[i] & ", " & vals[i + 1] &
+        ") < 0", n)
+  else: e.fail(n, "a literal of a `" & typeToString(n.typ) & "`")
+
+proc format(e: var Emitter; n: PNode): string =
+  ## An f-string, `pyFormat(text, [values])`: its text read again for each
+  ## value's conversion (`!r`) and format (`:>4`).
+  let text = n[1].strVal
+  let parts = bracketItems(n[2])
+  var pieces: seq[string]
+  var lit = ""
+  var k = 0
+  var i = 0
+  proc flush(e: var Emitter) =
+    if lit.len > 0: pieces.add e.konst('s', lit)
+    lit = ""
+  while i < text.len:
+    let ch = text[i]
+    if ch in {'{', '}'} and i + 1 < text.len and text[i + 1] == ch:
+      lit.add ch
+      i += 2
+    elif ch == '{':
+      # (as cy.nim's `fstring` reads it)
+      var depth = 0
+      var stop, close = -1
+      var quote = '\0'
+      var j = i + 1
+      while j < text.len:
+        let c = text[j]
+        if quote != '\0':
+          if c == quote: quote = '\0'
+        elif c in {'\'', '"'}: quote = c
+        elif c in {'(', '['}: inc depth
+        elif c == '{':
+          inc depth
+        elif c in {')', ']'}: dec depth
+        elif c == '}':
+          if depth == 0:
+            close = j
+            break
+          dec depth
+        elif depth == 0 and stop < 0 and (c == ':' or (c == '!' and
+            j + 2 < text.len and text[j + 1] in {'r', 's', 'a'} and
+            text[j + 2] in {'}', ':'})):
+          stop = j
+        inc j
+      if close < 0 or k >= parts.len: e.fail(n, "an f-string that is not read")
+      let expr = text[i + 1 ..< (if stop >= 0: stop else: close)]
+      if expr.strip.endsWith("="): e.fail(n, "`{x=}` is not done yet")
+      var conv = "0"
+      var spec = ""
+      if stop >= 0:
+        var rest = text[stop ..< close]
+        if rest.startsWith("!"):
+          conv = "'" & rest[1] & "'"
+          rest = rest[2 .. ^1]
+        if rest.startsWith(":"): spec = rest[1 .. ^1]
+      if '{' in spec: e.fail(n, "a format made of values is not done yet")
+      e.flush
+      let v = e.pyValue(parts[k])
+      inc k
+      pieces.add e.objTmp("__ntc_format(" & v & ", " & conv & ", " &
+        (if spec.len > 0: e.konst('s', spec) else: "NULL") & ")", n)
+      i = close + 1
+    else:
+      lit.add ch
+      inc i
+  e.flush
+  if pieces.len == 0: return e.konst('s', "")
+  if pieces.len == 1 and pieces[0].startsWith("__ntc_o"): return pieces[0]
+  let t = e.packTuple(pieces, n)
+  e.objTmp("PyUnicode_Join(" & e.konst('s', "") & ", " & t & ")", n)
 
 proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
   template arg(i: int): string = e.expr(n[i])
@@ -623,6 +813,17 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
   case s.name.s
   of "pyMade": e.made(n)
   of "pyCallMethod": e.callMethod(n)
+  of "pyCall": e.dynCall(e.obj(n[1]), "", "", e.dynArgs(n[2]), n)
+  of "pyGetAttr":
+    e.objTmp("PyObject_GetAttr(" & e.obj(n[1]) & ", " &
+      e.konst('n', n[2].strVal) & ")", n)
+  of "pySetAttr":
+    e.chk("PyObject_SetAttr(" & e.obj(n[1]) & ", " & e.konst('n', n[2].strVal) &
+      ", " & e.obj(n[3]) & ") < 0", n)
+    ""
+  of "pyLit": e.literal(n)
+  of "pyFormat": e.format(n)
+  of "toPy", "pyArg": e.pyValue(n)
   of "pyBox": e.obj(n[1])
   of "pySizeOf":
     let t = n[1].typ.skipTypes({tyTypeDesc})
@@ -657,8 +858,15 @@ proc convert(e: var Emitter; src: PNode; to: PType; n: PNode): string =
 proc callProc(e: var Emitter; n: PNode; s: PSym): string =
   ## A call of a proc of the module (or C's): one that may raise says so by
   ## its result (see `emitProc`).
+  var m = s.owner
+  while m != nil and m.kind != skModule: m = m.owner
+  if sfImportc notin s.flags and m != nil and m.id != e.module.id:
+    # (Nim's library: what Python has of it)
+    if s.name.s == "$" and n.len == 2:
+      return e.objTmp("PyObject_Str(" & e.obj(n[1]) & ")", n)
+    e.fail(n, "Nim's `" & s.name.s & "` (of " & m.name.s & ") has no C yet")
   let call = e.procName(s) & "(" & e.callArgs(n) & ")"
-  if s.itemId.item.int notin e.fallible: return call
+  if s.id notin e.fallible: return call
   let ret = s.typ.returnType
   if isPy(ret): e.objTmp(call, n)
   elif ret.isVoid:
@@ -1030,17 +1238,50 @@ proc forStmt(e: var Emitter; n: PNode) =
 
 proc stmt0(e: var Emitter; n: PNode)
 
-proc restore(e: var Emitter; h: Handler) =
+proc restore(e: var Emitter; h: Unwind) =
   ## The end of an `except` branch: the exception handled before it is
   ## again, and this one is let go.
   e.ln "PyErr_SetHandledException(" & h.old & "); Py_CLEAR(" & h.old &
     "); Py_CLEAR(" & h.exc & ");"
 
-proc leaveHandlers(e: var Emitter) =
-  ## A `break` or `continue` out of `except` branches (that its loop is
-  ## around).
-  for i in countdown(e.fn.handlers.high, 0):
-    if e.fn.handlers[i].loops >= e.fn.loops: e.restore(e.fn.handlers[i])
+proc exitNone(e: var Emitter; exit: string; n: PNode) =
+  ## A `with`'s end with no error: `__exit__(None, None, None)`.
+  e.push
+  discard e.objTmp("__ntc_exit_none(" & exit & ")", n)
+  e.pop
+  e.ln "Py_CLEAR(" & exit & ");"
+
+proc leave(e: var Emitter; first: int; n: PNode) =
+  ## Leaving the blocks from the `first` of `unwind` on, innermost first, as
+  ## a `return`, `break` or `continue` does: an `except` branch's exception
+  ## is let go, `finally` runs, and a `with` exits.
+  let saved = e.fn.unwind
+  let savedLabel = e.fn.errLabel
+  for i in countdown(saved.high, first):
+    let u = saved[i]
+    e.fn.unwind = saved[0 ..< i]
+    case u.kind
+    of uHandler: e.restore(u)
+    of uFinally:
+      e.fn.errLabel = u.outer
+      e.ln "{"
+      e.body(u.body)
+      e.ln "}"
+    of uWith:
+      e.fn.errLabel = u.outer
+      e.exitNone(u.exit, n)
+  e.fn.unwind = saved
+  e.fn.errLabel = savedLabel
+
+proc leaveLoop(e: var Emitter; n: PNode) =
+  ## A `break` or `continue`: the statements inside its loop are left, with
+  ## what they held, and the blocks.
+  if e.fn.loopScopes.len > 0:
+    for i in e.fn.loopScopes[^1] ..< e.fn.scopes.len:
+      for t in e.fn.scopes[i]: e.ln "Py_CLEAR(" & t & ");"
+  var first = e.fn.unwind.len
+  while first > 0 and e.fn.unwind[first - 1].loops >= e.fn.loops: dec first
+  e.leave(first, n)
 
 const pyExceptions = ["BaseException", "Exception", "ArithmeticError",
   "AssertionError", "AttributeError", "BufferError", "EOFError",
@@ -1072,10 +1313,82 @@ proc excClass(e: Emitter; t: PType; n: PNode): string =
     t = t.baseClass
   e.fail(n, "no Python class for the exception `" & typeToString(t) & "`")
 
+proc handling(e: var Emitter; exc: string; failL: string): Unwind =
+  ## The start of code that handles the exception `exc` (an `except`
+  ## branch, or `finally` after an error): it is the one being handled, so
+  ## an error raised in it has it as its context. An error leaves for
+  ## `failL`.
+  result = Unwind(kind: uHandler, old: e.objVar, exc: exc, loops: e.fn.loops)
+  e.ln result.old & " = PyErr_GetHandledException(); " &
+    "PyErr_SetHandledException(" & exc & ");"
+  e.fn.errLabel = failL
+  e.fn.unwind.add result
+  e.fn.touched.add @[]
+
+proc handled(e: var Emitter; h: Unwind; failL, outer: string) =
+  ## The end of `handling`'s code, which went on, and the place its errors
+  ## go: what it held is let go, and the error goes on to `outer`.
+  let held = e.fn.touched.pop()
+  discard e.fn.unwind.pop()
+  e.fn.errLabel = outer
+  e.ln failL & ":;"
+  for t in held.deduplicate: e.ln "Py_CLEAR(" & t & ");"
+  e.restore(h)
+  e.ln "goto " & outer & ";"
+
+proc stmtOf(e: var Emitter; n: PNode)
+
+proc finallyStmt(e: var Emitter; n: PNode) =
+  ## `try`/`finally`: the `finally` code runs as the body ends, as an error
+  ## leaves it (the error going on after), and as `return`, `break` or
+  ## `continue` leave it (see `leave`).
+  let fin = n[^1][0]
+  var inner = n[0]
+  if n.len > 2:
+    # (`try`/`except`/`finally`: the `except` branches inside the `finally`)
+    inner = copyNode(n)
+    for i in 0 ..< n.len - 1: inner.add n[i]
+  inc e.fn.tmps
+  let k = $e.fn.tmps
+  let (errL, failL, endL) = ("__ntc_Lfin" & k, "__ntc_Lfx" & k,
+    "__ntc_Lfdone" & k)
+  let outer = e.fn.errLabel
+  e.fn.errLabel = errL
+  e.fn.touched.add @[]
+  e.fn.unwind.add Unwind(kind: uFinally, body: fin, outer: outer,
+    loops: e.fn.loops)
+  e.ln "{"
+  inc e.fn.ind
+  e.stmtOf(inner)
+  dec e.fn.ind
+  e.ln "}"
+  discard e.fn.unwind.pop()
+  let touched = e.fn.touched.pop()
+  e.fn.errLabel = outer
+  e.ln "{"
+  e.body(fin)
+  e.ln "}"
+  e.ln "goto " & endL & ";"
+  e.ln errL & ":;"
+  for t in touched.deduplicate: e.ln "Py_CLEAR(" & t & ");"
+  let exc = e.objVar
+  e.ln exc & " = PyErr_GetRaisedException();"
+  let h = e.handling(exc, failL)
+  e.ln "{"
+  e.body(fin)
+  e.ln "}"
+  e.ln "PyErr_SetHandledException(" & h.old & "); Py_CLEAR(" & h.old & ");"
+  e.ln "PyErr_SetRaisedException(" & exc & "); " & exc & " = NULL; goto " &
+    outer & ";"
+  e.handled(h, failL, outer)
+  e.ln endL & ":;"
+
 proc tryStmt(e: var Emitter; n: PNode) =
   ## `try`/`except`, as Python's: an error in the body goes to the branches,
   ## which match the exception's class; one that none takes goes on.
-  if n[^1].kind == nkFinally: e.fail(n[^1], "`finally` is not done yet")
+  if n[^1].kind == nkFinally:
+    e.finallyStmt(n)
+    return
   inc e.fn.tmps
   let k = $e.fn.tmps
   let (excL, endL) = ("__ntc_Lexc" & k, "__ntc_Ldone" & k)
@@ -1108,29 +1421,18 @@ proc tryStmt(e: var Emitter; n: PNode) =
     e.ln (if i == 1: "if (" else: "else if (") &
       (if conds.len == 0: "1" else: conds.join(" || ")) & ") {"
     inc e.fn.ind
-    let h = Handler(old: e.objVar, exc: exc, loops: e.fn.loops)
-    e.ln h.old & " = PyErr_GetHandledException(); PyErr_SetHandledException(" &
-      exc & ");"
+    let failL = "__ntc_Lhx" & k & "_" & $i
+    let h = e.handling(exc, failL)
     if asVar != nil:
       let name = e.localName(asVar)
       if name notin e.fn.objVars:
         e.fn.decls.add "PyObject *" & name & " = NULL;"
         e.fn.objVars.add name
       e.setObj(name, exc)
-    let failL = "__ntc_Lhx" & k & "_" & $i
-    e.fn.errLabel = failL
-    e.fn.handlers.add h
-    e.fn.touched.add @[]
     e.stmt(b[^1])
-    let inHandler = e.fn.touched.pop()
-    discard e.fn.handlers.pop()
-    e.fn.errLabel = outer
     e.restore(h)
     e.ln "goto " & endL & ";"
-    e.ln failL & ":;"
-    for t in inHandler.deduplicate: e.ln "Py_CLEAR(" & t & ");"
-    e.restore(h)
-    e.ln "goto " & outer & ";"
+    e.handled(h, failL, outer)
     dec e.fn.ind
     e.ln "}"
   e.ln "PyErr_SetRaisedException(" & exc & "); " & exc & " = NULL; goto " &
@@ -1138,12 +1440,135 @@ proc tryStmt(e: var Emitter; n: PNode) =
   e.ln endL & ":;"
 
 proc raiseStmt(e: var Emitter; n: PNode) =
-  e.fail(n, "`raise` is not done yet")
+  ## `raise`: of a class called (`ValueError("...")`), of an exception or a
+  ## class, `from` a cause; bare, the exception being handled again.
+  if n[0].kind == nkEmpty:
+    e.ln "__ntc_reraise(); " & e.failGoto(n)
+    return
+  var x = unwrapArg(n[0])
+  var cause = "NULL"
+  if cyName(x) == "pyFrom":
+    cause = e.obj(x[2])
+    x = unwrapArg(x[1])
+  let inst =
+    case cyName(x)
+    of "pyNew":
+      let cls = e.excClass(x[1].typ, x[1])
+      let args = bracketItems(x[2])
+      if args.len == 0: e.objTmp("PyObject_CallNoArgs(" & cls & ")", n)
+      else:
+        var vals: seq[string]
+        for a in args: vals.add e.pyValue(a)
+        inc e.fn.tmps
+        let v = "__ntc_va" & $e.fn.tmps
+        e.ln "{ PyObject *" & v & "[] = {" & vals.join(", ") & "};"
+        inc e.fn.ind
+        let r = e.objTmp("PyObject_Vectorcall(" & cls & ", " & v & ", " &
+          $vals.len & ", NULL)", n)
+        dec e.fn.ind
+        e.ln "}"
+        r
+    of "pyThrown": e.obj(x[1])
+    else: e.obj(x)
+  e.ln "__ntc_raise(" & inst & ", " & cause & "); " & e.failGoto(n)
+
+proc withStmt(e: var Emitter; mgr: PNode; name: PSym; body: seq[PNode];
+              n: PNode) =
+  ## `with mgr as name:`, as Python's: its `__exit__`, taken first, is
+  ## called as the body ends, with the error that left it (which it may
+  ## swallow), and as `return`, `break` or `continue` leave it.
+  inc e.fn.tmps
+  let k = $e.fn.tmps
+  let (errL, endL) = ("__ntc_Lw" & k, "__ntc_Lwdone" & k)
+  let exit = e.objVar
+  e.push
+  let m = e.obj(mgr)
+  e.ln "__NTC_SET(" & exit & ", PyObject_GetAttr(" & m & ", " &
+    e.konst('n', "__exit__") & "));"
+  e.chk("!" & exit, n)
+  inc e.fn.tmps
+  let v = "__ntc_va" & $e.fn.tmps
+  e.ln "{ PyObject *" & v & "[] = {" & m & "};"
+  inc e.fn.ind
+  let entered = e.objTmp("PyObject_VectorcallMethod(" &
+    e.konst('n', "__enter__") & ", " & v & ", 1, NULL)", n)
+  dec e.fn.ind
+  e.ln "}"
+  if name != nil:
+    let local = e.localName(name)
+    if local notin e.fn.objVars:
+      e.fn.decls.add "PyObject *" & local & " = NULL;"
+      e.fn.objVars.add local
+    e.setObj(local, entered)
+  e.pop
+  let outer = e.fn.errLabel
+  e.fn.errLabel = errL
+  e.fn.touched.add @[]
+  e.fn.unwind.add Unwind(kind: uWith, exit: exit, outer: outer,
+    loops: e.fn.loops)
+  e.ln "{"
+  inc e.fn.ind
+  for b in body: e.stmt(b)
+  dec e.fn.ind
+  e.ln "}"
+  discard e.fn.unwind.pop()
+  let touched = e.fn.touched.pop()
+  e.fn.errLabel = outer
+  e.exitNone(exit, n)
+  e.ln "goto " & endL & ";"
+  e.ln errL & ":;"
+  for t in touched.deduplicate: e.ln "Py_CLEAR(" & t & ");"
+  let exc = e.objVar
+  let old = e.objVar
+  let said = e.cVar("int")
+  e.ln exc & " = PyErr_GetRaisedException();"
+  e.ln old & " = PyErr_GetHandledException(); PyErr_SetHandledException(" &
+    exc & ");"
+  e.ln "{ PyObject *__r = __ntc_exit_exc(" & exit & ", " & exc & "); " & said &
+    " = __r ? PyObject_IsTrue(__r) : -1; Py_XDECREF(__r); }"
+  e.ln "PyErr_SetHandledException(" & old & "); Py_CLEAR(" & old &
+    "); Py_CLEAR(" & exit & ");"
+  e.ln "if (" & said & " < 0) { Py_CLEAR(" & exc & "); goto " & outer & "; }"
+  e.ln "if (" & said & ") { Py_CLEAR(" & exc & "); goto " & endL & "; }"
+  e.ln "PyErr_SetRaisedException(" & exc & "); " & exc & " = NULL; goto " &
+    outer & ";"
+  e.ln endL & ":;"
+
+proc entered(n: PNode): (PNode, PSym) =
+  ## `pyEnter(mgr)`, or `var name = pyEnter(mgr)`: the start of a `with`
+  ## (see `with` in cy.nim), its manager and name.
+  if cyName(n) == "pyEnter": return (n[1], nil)
+  if n.kind in {nkVarSection, nkLetSection} and n.len == 1 and
+      n[0].kind == nkIdentDefs and n[0].len == 3 and n[0][0].kind == nkSym and
+      cyName(n[0][2]) == "pyEnter":
+    return (n[0][2][1], n[0][0].sym)
+  (nil, nil)
+
+proc stmtList(e: var Emitter; n: PNode) =
+  ## Statements in turn; those between a `with`'s `pyEnter` and its
+  ## `pyWithEnd` are its body.
+  var i = 0
+  while i < n.len:
+    let (mgr, name) = entered(n[i])
+    if mgr == nil:
+      e.stmt(n[i])
+      inc i
+      continue
+    var j = i + 1
+    while j < n.len and not (cyName(n[j]) == "pyWithEnd" and
+        n[j][1].kind == nkSym and mgr.kind == nkSym and
+        n[j][1].sym.id == mgr.sym.id):
+      inc j
+    if j == n.len: e.fail(n[i], "a `with` with no end")
+    e.withStmt(mgr, name, n.sons[i + 1 ..< j], n[i])
+    i = j + 1
+
+proc stmtOf(e: var Emitter; n: PNode) = e.stmt(n)
 
 proc stmt(e: var Emitter; n: PNode) =
   ## A statement, whose temporaries are given back as it ends.
   if n.kind in {nkStmtList, nkStmtListExpr}:
-    for c in n: e.stmt(c)
+    e.stmtList(n)
     return
   e.push
   e.stmt0(n)
@@ -1151,8 +1576,7 @@ proc stmt(e: var Emitter; n: PNode) =
 
 proc stmt0(e: var Emitter; n: PNode) =
   case n.kind
-  of nkStmtList, nkStmtListExpr:
-    for c in n: e.stmt(c)
+  of nkStmtList, nkStmtListExpr: e.stmtList(n)
   of nkEmpty, nkCommentStmt, nkPragma, nkTypeSection, nkProcDef, nkFuncDef,
      nkTemplateDef, nkMacroDef, nkIteratorDef, nkConverterDef: discard
   of nkLetSection, nkVarSection:
@@ -1180,7 +1604,7 @@ proc stmt0(e: var Emitter; n: PNode) =
       if n[0].kind in {nkAsgn, nkFastAsgn, nkSinkAsgn}: e.stmt(n[0])
       else: e.assignInto(e.localName(e.fn.resultSym), e.fn.ret, n[0])
     if e.fn.full:
-      for i in countdown(e.fn.handlers.high, 0): e.restore(e.fn.handlers[i])
+      e.leave(0, n)
       e.ln "goto __ntc_Lend;"
     else:
       e.ln(if e.fn.ret.isVoid: "return;" else: "return " & e.localName(e.fn.resultSym) & ";")
@@ -1188,11 +1612,14 @@ proc stmt0(e: var Emitter; n: PNode) =
     e.branches(n, proc (e: var Emitter; b: PNode) = e.stmt(b))
   of nkForStmt:
     inc e.fn.loops
+    e.fn.loopScopes.add e.fn.scopes.len
     e.forStmt(n)
     dec e.fn.loops
+    discard e.fn.loopScopes.pop()
   of nkWhileStmt:
     let (lines, c) = e.capture(proc (e: var Emitter): string = e.condValue(n[0]))
     inc e.fn.loops
+    e.fn.loopScopes.add e.fn.scopes.len
     if lines.len == 0:
       e.ln "while (" & c & ") {"
     else:
@@ -1203,16 +1630,17 @@ proc stmt0(e: var Emitter; n: PNode) =
     e.body(n[1])
     e.ln "}"
     dec e.fn.loops
+    discard e.fn.loopScopes.pop()
   of nkBlockStmt:
     e.ln "{"
     e.body(n[1])
     e.ln "}"
   of nkBreakStmt:
     if n[0].kind != nkEmpty: e.fail(n, "`break` out of a named block is not done yet")
-    e.leaveHandlers()
+    e.leaveLoop(n)
     e.ln "break;"
   of nkContinueStmt:
-    e.leaveHandlers()
+    e.leaveLoop(n)
     e.ln "continue;"
   of nkTryStmt: e.tryStmt(n)
   of nkRaiseStmt: e.raiseStmt(n)
@@ -1244,7 +1672,7 @@ proc signature(e: var Emitter; s: PSym; name: string; names = true): string =
     let p = t.n[i].sym
     params.add e.decl(p.typ, (if names: e.localName(p) else: ""), t.n[i]).strip
   let ret = t.returnType
-  if ret.isVoid and s.itemId.item.int in e.fallible:
+  if ret.isVoid and s.id in e.fallible:
     # (a proc of no result that may raise: 0, or -1 when it did)
     return "int " & name & "(" &
       (if params.len == 0: "void" else: params.join(", ")) & ")"
@@ -1280,18 +1708,18 @@ proc findFallible(e: var Emitter; procs: seq[PSym]) =
   var calls: Table[int, seq[PSym]]
   for s in procs:
     if noRaise(s): continue
-    if touchesPython(s.ast[bodyPos]): e.fallible.incl s.itemId.item.int
+    if touchesPython(s.ast[bodyPos]): e.fallible.incl s.id
     var acc: seq[PSym]
     callees(s.ast[bodyPos], acc)
-    calls[s.itemId.item.int] = acc
+    calls[s.id] = acc
   var changed = true
   while changed:
     changed = false
     for s in procs:
-      let id = s.itemId.item.int
+      let id = s.id
       if id in e.fallible or id notin calls: continue
       for c in calls[id]:
-        if c.itemId.item.int in e.fallible:
+        if c.id in e.fallible:
           e.fallible.incl id
           changed = true
           break
@@ -1332,7 +1760,7 @@ proc emitProc(e: var Emitter; s: PSym) =
   let name = e.procName(s)
   let sig = e.signature(s, name)
   e.protos.add "static " & sig & ";"
-  let fallible = s.itemId.item.int in e.fallible
+  let fallible = s.id in e.fallible
   e.fn.full = fallible or touchesPython(s.ast[bodyPos])
   e.fn.ret = s.typ.returnType
   if not e.fn.ret.isVoid:
@@ -1499,7 +1927,7 @@ proc emitWrapper(e: var Emitter; s: PSym) =
     body.add "  } else if (__ntc_unlikely(" & parse & ")) goto __ntc_Lerr;"
   body.add conv
   let call = name & "(" & args.join(", ") & ")"
-  let fallible = s.itemId.item.int in e.fallible
+  let fallible = s.id in e.fallible
   # (an error of the body has its traceback already)
   if ret.isVoid:
     body.add(if fallible: "  if (" & call & " < 0) return NULL;" else: "  " & call & ";")
@@ -1584,7 +2012,7 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
   e.fn.decls.add "int __ntc_ln = 0;"
   for s in starts:
     if s.kind == skProc:
-      if s.itemId.item.int in e.fallible:
+      if s.id in e.fallible:
         e.chk(e.procName(s) & "() < 0", s.ast)
       else: e.ln e.procName(s) & "();"
     else: e.emitGlobal(s)

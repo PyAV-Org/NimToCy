@@ -69,18 +69,20 @@ backend (6.2k lines in `cgen/`) then reads the Cython back.
    `cy.nim` says what C it is, with a pragma that works like `importcpp`:
 
    ```nim
-   proc add*(a: PyList; x: PyObject) {.c: "PyList_Append(#1, #2)", raises: [Exception].}
-   proc len*(a: PyList): int {.c: "PyList_Size(#1)".}
+   proc add*(a: PyList; x: PyObject) {.capi: "PyList_Append(#1, #2)", raises: [Exception].}
+   proc len*(a: PyList): int {.capi: "PyList_Size(#1)".}
    ```
 
-   `cy.nim` then becomes the one description of the Python API, for the
-   checker and for the backend alike. What doesn't fit a pattern (a fast
+   The pragma is `capi`, not `c`, which a proc or a parameter might be
+   named. `#n` is argument n as an object (a C value boxed), and `$n` its
+   C value. `cy.nim` then becomes the one description of the Python API,
+   for the checker and for the backend alike. What doesn't fit a pattern (a fast
    path, `str()` of a C integer) names a `runtime.h` function.
 
-3. **Back end: `nimc`.** It walks the typed tree and emits C through the
-   existing `Gen` helpers. The `Ty` model (`model.nim`) is built from
-   `PType`, not parsed from `.pxd` text. `pyparse`, `pxdparse` and `pyast`
-   aren't used.
+3. **Back end: `nimc`.** It walks the typed tree and emits C. Its object
+   layer is its own, modelled on `Gen`'s: `Gen`'s helpers are tied to the
+   Python AST, and `nimc` has none. It shares `runtime.h` with the C
+   backend. `pyparse`, `pxdparse` and `pyast` aren't used.
 
 4. **Dynamic values.** Operations on `PyObject`/`PyDyn` (attributes,
    calls, operators) become generic Python calls (`PyObject_GetAttr`,
@@ -196,7 +198,14 @@ Stage 0 lists them and picks one for each.
    either: object variants, and objects that inherit without `ref`.
 2. **Python objects.** `PyObject`, `PyList`, `PyDict`, `PyStr`, and `def`
    procs with their wrappers. Also exceptions, `{.raises.}`, `try`, `with`,
-   f-strings.
+   f-strings. Done so far: objects, literals, dynamic calls (keywords,
+   `*args`, `**kwargs`), `raise` (and `from`), `try` with `except` and
+   `finally`, `with`, f-strings, `{.raises: [].}` and module imports;
+   `nimble test` runs `objects` and `raising` with `nimc`. A proc that
+   may raise says so by its result, as Cython's do. Each object a function
+   holds is declared at its start and released at its end, so an error
+   may leave from anywhere. Still to do: kwargs of a proc's own, `+=` of
+   an object, and the rest of cy.nim's operations.
 3. **Classes.** Layout, fields, static-dispatch procs, methods
    (vtable/override), properties, special methods, GC, `=destroy`.
    Immutable types.
