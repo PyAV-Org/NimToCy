@@ -104,3 +104,7 @@ assert src == [1] and shelf.held() == [9, 0]
 assert shelf.held() is shelf.held() and shelf.heldCopy() is not shelf.held()
 shelf.hold(src)
 assert src == [1, 0] and shelf.held() is src   # Python's call: no copy
+assert list(f.Countdown(3)) == [3, 2, 1]
+assert f.Countdown(4)(2) == 8 and f.Countdown(7) // 2 == 3
+assert format(f.Countdown(1), "x") == "countdown:x"
+assert f.countdownName() == "Countdown"

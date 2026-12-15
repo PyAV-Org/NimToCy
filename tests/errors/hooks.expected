@@ -1,0 +1,4 @@
+hooks.nim(5, 6) Error: `=copy` is Nim's own hook, which has no runtime here; for Python's `__copy__`, name the proc otherwise and give it `{.exportc: "__copy__".}`
+hooks.nim(6, 6) Error: `=sink` is Nim's own hook, which has no runtime here
+hooks.nim(7, 6) Error: `=classGetitem` is not one of Python's special names; write `=class_getitem`, as Python spells it
+hooks.nim(8, 6) Error: `=frobnicate` is not one of Python's special names; for a name of your own, give the proc `{.exportc: "__frobnicate__".}`

@@ -929,8 +929,13 @@ type PyClassOf*[T] = object
 
 template `()`*[T](c: PyClassOf[T]; args: varargs[untyped]): T = pyMade(T)
 # (What a class's attribute or method gives is taken for an instance, as an
-# enum's member or an alternate constructor is: still any Python object.)
-template `.`*[T](c: PyClassOf[T]; field: untyped): T = default(T)
+# enum's member or an alternate constructor is: still any Python object.
+# One of Python's special names, `C.`=qualname``, is any Python object.)
+macro pySpecialName*(field: untyped): bool =
+  newLit(field.kind == nnkIdent and field.strVal.len > 1 and
+    field.strVal[0] == '=')
+template `.`*[T](c: PyClassOf[T]; field: untyped): untyped =
+  when pySpecialName(field): PyDyn() else: default(T)
 template `.()`*[T](c: PyClassOf[T]; field: untyped;
                    args: varargs[untyped]): T = pyMade(T)
 proc `[]`*[T](c: PyClassOf[T]; key: auto): T = discard

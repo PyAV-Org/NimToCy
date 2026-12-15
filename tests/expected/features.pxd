@@ -58,6 +58,9 @@ cdef enum Suit:
 
 ctypedef int (*Tick)(int x) noexcept
 
+cdef class Countdown:
+    cdef int left
+
 cpdef Square newSquare(double side, str name=*)
 cpdef long long sumTo(int n)
 cdef object bump(object x, object flag, object m)

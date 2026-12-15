@@ -304,14 +304,45 @@ proc fail(t: var Translator; n: PNode; msg: string) =
 proc safeName(s: string): string =
   if s in pyKeywords: s & "_" else: s
 
-const pyHooks = ["name", "doc", "mro", "dict", "init", "getattr", "enter", "exit", "new", "set", "eq", "hash", "reduce", "lt", "le", "gt",
-  "ge", "neg", "add", "radd", "sub", "rsub", "mul", "rmul", "truediv",
-  "rtruediv", "float", "int", "setattr", "class_getitem", "weakref",
-  "dlpack", "dlpack_device"]
-  ## `=lt` is Python's `__lt__`, and so on. (`=cinit`, `=destroy`,
-  ## `=repr`, `=bool`, `=del` and the buffer hooks are a class's own, and are
-  ## recognised where a proc is collected: `=del` is `__delitem__` with a key
-  ## and `__del__`, the finalizer, without.)
+const pyBinaryOps = ["add", "sub", "mul", "matmul", "truediv", "floordiv",
+  "mod", "divmod", "pow", "lshift", "rshift", "and", "or", "xor"]
+
+const pyHooks = @[
+  # attributes
+  "name", "qualname", "module", "doc", "dict", "class", "bases", "mro",
+  "slots", "annotations", "file", "all", "version", "wrapped", "self", "func",
+  "traceback", "cause", "context", "weakref",
+  # making an object, and its class
+  "init", "new", "init_subclass", "set_name", "class_getitem",
+  "instancecheck", "subclasscheck",
+  # attributes and descriptors
+  "getattr", "getattribute", "setattr", "delattr", "dir", "get", "set",
+  "delete",
+  # calls, `with`, iteration and containers
+  "call", "enter", "exit", "iter", "next", "reversed", "len", "length_hint",
+  "getitem", "setitem", "delitem", "missing", "contains",
+  "await", "aiter", "anext", "aenter", "aexit",
+  # comparing, hashing, conversions
+  "eq", "ne", "lt", "le", "gt", "ge", "hash", "bool", "repr", "str", "format",
+  "bytes", "fspath", "sizeof", "index", "int", "float", "complex", "round",
+  "trunc", "floor", "ceil", "neg", "pos", "abs", "invert",
+  # pickling
+  "reduce", "reduce_ex", "getstate", "setstate", "getnewargs",
+  "getnewargs_ex",
+  # buffers: Cython's protocol, Python 3.12's, and DLPack
+  "getbuffer", "releasebuffer", "buffer", "release_buffer", "dlpack",
+  "dlpack_device"] & @pyBinaryOps & pyBinaryOps.mapIt("r" & it) &
+  pyBinaryOps.filterIt(it != "divmod").mapIt("i" & it)
+  ## Python's special names: `=lt` is `__lt__`, and so on. (`=cinit`,
+  ## `=destroy` and `=del` are a class's own, and are recognised where a proc
+  ## is collected: `=del` is `__delitem__` with a key and `__del__`, the
+  ## finalizer, without.)
+
+const classHooks = ["cinit", "destroy", "del"]
+  ## `=x` names a class's proc recognises, though they are no `__x__`
+
+const nimHooks = ["copy", "sink", "dup", "wasmoved", "trace", "deepcopy"]
+  ## Nim's own hooks (normalized), which have no runtime here
 
 const cmpOps = ["==", "!=", "<", "<=", ">", ">=", "in", "notin", "is", "isnot",
   "of"]
@@ -433,7 +464,8 @@ const slotOnlyDocs = [
   "__iand__", "__ifloordiv__", "__ilshift__", "__imatmul__", "__imod__",
   "__imul__", "__index__", "__init__", "__int__", "__invert__", "__ior__",
   "__ipow__", "__irshift__", "__isub__", "__iter__", "__itruediv__",
-  "__ixor__", "__le__", "__len__", "__lt__", "__ne__", "__neg__", "__pos__",
+  "__ixor__", "__le__", "__len__", "__lt__", "__ne__", "__neg__", "__next__",
+  "__pos__",
   "__pow__", "__repr__", "__set__", "__setattr__", "__setitem__", "__str__"]
 
 proc docstring(text: string; indent: string): seq[string] =
@@ -1622,8 +1654,8 @@ proc collectProc(t: var Translator; n: PNode; pushed: Table[string, PNode];
         (if info.name == "items" and info.params.len == 1: "__iter__" else: "")
       else:
         case info.name & "/" & $info.params.len
-        of "=repr/1": "__repr__"
-        of "=bool/1": "__bool__"
+        of "__repr__/1": "__repr__"
+        of "__bool__/1": "__bool__"
         of "$/1": "__str__"
         of "len/1": "__len__"
         of "[]/2": "__getitem__"
@@ -1631,8 +1663,8 @@ proc collectProc(t: var Translator; n: PNode; pushed: Table[string, PNode];
         of "=del/2": "__delitem__"
         of "=del/1": "__del__"
         of "contains/2": "__contains__"
-        of "=getbuffer/3": "__getbuffer__"
-        of "=releasebuffer/2": "__releasebuffer__"
+        of "__getbuffer__/3": "__getbuffer__"
+        of "__releasebuffer__/2": "__releasebuffer__"
         else: ""
     if special == "__del__" and not owner.pyclass:
       t.fail(n, "`=del` without a key would be `__del__`, which Cython " &
@@ -6314,6 +6346,34 @@ proc forwardDecls(decls: seq[(TypeInfo, seq[string])]): seq[string] =
       if ti.kind == okClass: result.add "cdef class " & ti.name
       elif not ctypedef: result.add "cdef struct " & ti.name
 
+proc checkHookNames(t: var Translator; n: PNode) =
+  ## `=x` is Python's `__x__` for its special names (`pyHooks`); any other
+  ## is an error, which would otherwise be written as it is, no Python.
+  if n.kind == nkAccQuoted:
+    let joined = n.sons.mapIt(identText(it)).join("")
+    if joined.len > 1 and joined[0] == '=' and joined[1] in Letters:
+      let x = joined[1..^1]
+      if x in pyHooks or x in classHooks: return
+      if norm(x).toLowerAscii in nimHooks:
+        let py = case norm(x).toLowerAscii
+          of "copy": "__copy__"
+          of "deepcopy": "__deepcopy__"
+          else: ""
+        t.fail(n, "`" & joined & "` is Nim's own hook, which has no runtime " &
+          "here" & (if py.len > 0: "; for Python's `" & py & "`, name the " &
+            "proc otherwise and give it `{.exportc: \"" & py & "\".}`"
+          else: ""))
+        return
+      var near = ""
+      for h in pyHooks:
+        if norm(h).toLowerAscii == norm(x).toLowerAscii: near = h
+      t.fail(n, "`" & joined & "` is not one of Python's special names" &
+        (if near.len > 0: "; write `=" & near & "`, as Python spells it"
+         else: "; for a name of your own, give the proc " &
+           "`{.exportc: \"__" & x & "__\".}`"))
+    return
+  for i in 0 ..< n.safeLen: t.checkHookNames(n[i])
+
 proc translate*(module: PNode; filename = "input.nim"; dir = "";
                 searchPaths: seq[string] = @[];
                 defines: seq[string] = @[]): TranslateResult =
@@ -6330,6 +6390,7 @@ proc translate*(module: PNode; filename = "input.nim"; dir = "";
   var t = Translator(filename: filename, dir: dir, searchPaths: searchPaths,
     defines: defines)
   t.pushScope()
+  t.checkHookNames(module)
   t.collect(module)
 
   var pxd: seq[string]

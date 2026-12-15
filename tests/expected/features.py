@@ -983,3 +983,31 @@ def shelved(a: list):
     result.hold(list(a))
     result.hold(mine)
     return result
+
+
+@cython.cclass
+class Countdown:
+    def __init__(self, n: cython.int):
+        self.left = n
+
+    def __iter__(self):
+        return self
+
+    def __next__(self) -> cython.int:
+        if self.left <= 0:
+            raise StopIteration()
+        self.left -= 1
+        return self.left + 1
+
+    def __call__(self, by: cython.int) -> cython.int:
+        return self.left * by
+
+    def __floordiv__(self, other: cython.int) -> cython.int:
+        return self.left // other
+
+    def __format__(self, spec: str):
+        return "countdown:" + spec
+
+
+def countdownName():
+    return Countdown.__qualname__

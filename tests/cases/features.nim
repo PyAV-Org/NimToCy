@@ -749,3 +749,18 @@ proc shelved(a: PyList): Shelf2 {.def.} =
   mine.add 9
   result.hold(a)      # a parameter: copied
   result.hold(mine)   # last read: moved
+
+# Python's special names: `=x` is `__x__`.
+type Countdown* = ref object of RootObj
+  left: cint
+
+proc `=init`(self: Countdown; n: cint) = self.left = n
+proc `=iter`(self: Countdown): Countdown = self
+proc `=next`(self: Countdown): cint =
+  if self.left <= 0: raise StopIteration()
+  self.left -= 1
+  self.left + 1
+proc `=call`(self: Countdown; by: cint): cint = self.left * by
+proc `=floordiv`(self: Countdown; other: cint): cint = self.left div other
+proc `=format`(self: Countdown; spec: PyStr): PyStr = "countdown:" & spec
+proc countdownName(): PyObject {.def.} = Countdown.`=qualname`
