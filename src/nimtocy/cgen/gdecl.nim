@@ -403,11 +403,20 @@ proc genWrapper(g: Gen; fi: FuncInfo) =
     (if n > 0: names.join(", ") else: "NULL") & "};"
   var pre = @["  PyObject *__ntc_a[" & $max(n, 1) & "];",
     "  PyObject *__ntc_va = NULL, *__ntc_vk = NULL;"]
-  g.chk("__ntc_parse(" & cstr(fi.name) & ", __ntc_args, __ntc_nargs, " &
+  let parse = "__ntc_parse(" & cstr(fi.name) & ", __ntc_args, __ntc_nargs, " &
     "__ntc_kwnames, " & namesVar & ", " & $nposonly & ", " & $npos & ", " &
     $nkwonly & ", " & cstr(required) & ", __ntc_a, " &
     (if fi.vararg.len > 0: "&__ntc_va" else: "NULL") & ", " &
-    (if fi.kwarg.len > 0: "&__ntc_vk" else: "NULL") & ") < 0", line)
+    (if fi.kwarg.len > 0: "&__ntc_vk" else: "NULL") & ") < 0"
+  if n > 0 and nkwonly == 0 and fi.vararg.len == 0 and fi.kwarg.len == 0:
+    # the usual call, every argument by position: no parsing
+    var copies: seq[string]
+    for i in 0 ..< n: copies.add "__ntc_a[" & $i & "] = __ntc_args[" & $i & "];"
+    g.ln "if (__ntc_likely(!__ntc_kwnames && __ntc_nargs == " & $n & ")) { " &
+      copies.join(" ") & " }"
+    g.ln "else if (__ntc_unlikely(" & parse & ")) " & g.fail(line)
+  else:
+    g.chk(parse, line)
   var args: seq[string]
   if fi.nested and fi.captures.len > 0: args.add "__NTC_CLOSURE(__ntc_self)"
   if skipSelf: args.add "__ntc_self"
