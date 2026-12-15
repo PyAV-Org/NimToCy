@@ -192,3 +192,16 @@ class Reversed(dict):
 
 if f.__file__.endswith(".abi3t.so"):
     assert f.itemPairs(Reversed({1: "a", 2: "b"}), None) == [(2, "b"), (1, "a")]
+
+
+assert f.digitsOf(0, 0, 0, 0) == "0,0,0,0"
+assert f.digitsOf(-9223372036854775808, 18446744073709551615, -128, 4294967295) == \
+    "-9223372036854775808,18446744073709551615,-128,4294967295"
+assert f.digitsOf(9223372036854775807, 10, 127, 7) == "9223372036854775807,10,127,7"
+assert f.lenOfJoined("ab", "çd€") == 5
+try:
+    f.lenOfJoined("ab", None)
+except TypeError:
+    pass
+else:
+    raise AssertionError

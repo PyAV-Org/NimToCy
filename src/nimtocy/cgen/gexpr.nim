@@ -439,6 +439,9 @@ proc binop(g: Gen; op: string; a, b: Val; line: int; inplace = false): Val =
   if op == "**":
     fn = if inplace: "PyNumber_InPlacePower" else: "PyNumber_Power"
     result = g.objTmp(fn & "(" & oa.c & ", " & ob.c & ", Py_None)", line)
+  elif op == "+" and not inplace and oa.ty.builtin == "str" and
+      ob.ty.builtin == "str":
+    result = g.objTmp("PyUnicode_Concat(" & oa.c & ", " & ob.c & ")", line, strTy)
   else:
     if op notin numOps: fail at & "unknown operator " & op
     fn = numOps[op]
@@ -990,12 +993,27 @@ proc call(g: Gen; e: Expr; want: Ty): Val =
     of enModule: err(e, "a module is called")
   # builtins that C does better
   if f.kind == ekName and e.names.len == 0 and not e.hasStar:
+    if g.isBuiltinName(f, "str") and e.list.len == 1 and
+        e.list[0].kind != ekStarred:
+      # a C integer's digits, written as Cython writes them; anything else's
+      # str() as Python's, which is a str (or a subclass's) every time
+      let v = g.expr(e.list[0])
+      if v.ty.kind == tInt and not v.ty.isUcs4:
+        result = g.objTmp("__NTC_STR_INT(" & cDecl(v.ty) & ", " & v.c & ")", at,
+          strTy)
+        g.release(v)
+        return
+      let o = g.toObj(v, at)
+      result = g.objTmp("PyObject_Str(" & o.c & ")", at, strTy)
+      g.release(o)
+      return
     if g.isBuiltinName(f, "len") and e.list.len == 1:
       let v = g.expr(e.list[0])
       case v.ty.kind
       of tObj:
         let t = g.newTmp(ssizeTy)
-        g.ln t & " = PyObject_Size(" & v.c & ");"
+        g.ln t & " = " & (if v.ty.builtin == "str": "PyUnicode_GetLength("
+          else: "PyObject_Size(") & v.c & ");"
         g.chk(t & " < 0", at)
         g.release(v)
         return Val(c: t, ty: ssizeTy, tmp: t)

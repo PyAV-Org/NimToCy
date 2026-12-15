@@ -69,6 +69,17 @@ typedef PyObject *(*__ntc_fastfn)(PyObject *, PyObject *const *, Py_ssize_t, PyO
 #define __NTC_FROM_INT(T, x) (__NTC_SIGNED(T) ? PyLong_FromLongLong((long long)(x)) \
   : PyLong_FromUnsignedLongLong((unsigned long long)(x)))
 
+/* str() of a C integer: its digits, with no int made for it */
+static PyObject *__ntc_str_ull(unsigned long long u, int neg) {
+  char b[24], *p = b + sizeof b;
+  do { *--p = (char)('0' + u % 10); u /= 10; } while (u);
+  if (neg) *--p = '-';
+  return PyUnicode_FromStringAndSize(p, b + sizeof b - p);
+}
+#define __NTC_STR_INT(T, x) (__NTC_SIGNED(T) && (long long)(x) < 0 \
+  ? __ntc_str_ull(0ULL - (unsigned long long)(long long)(x), 1) \
+  : __ntc_str_ull((unsigned long long)(x), 0))
+
 static int __ntc_as_ll(PyObject *o, size_t size, long long *out, const char *tname) {
   long long v;
   int overflow = 0;

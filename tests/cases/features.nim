@@ -873,3 +873,9 @@ proc itemPairs(d: PyDict; stopAt: PyObject): PyList {.def.} =
 proc growWhileWalking(d: PyDict) {.def.} =
   for k, v in d:
     d[$k & "!"] = v
+
+# $ of C integers, and & of strs
+proc digitsOf(a: int64; b: uint64; c: int8; d: cuint): PyStr {.def.} =
+  $a & "," & $b & "," & $c & "," & $d
+
+proc lenOfJoined(a, b: PyStr): int {.def.} = len(a & b)

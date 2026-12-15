@@ -1133,3 +1133,11 @@ def itemPairs(d: dict, stopAt: object):
 def growWhileWalking(d: dict):
     for k, v in d.items():
         d[str(k) + "!"] = v
+
+
+def digitsOf(a: int64_t, b: uint64_t, c: int8_t, d: cython.uint):
+    return str(a) + "," + str(b) + "," + str(c) + "," + str(d)
+
+
+def lenOfJoined(a: str, b: str) -> cython.Py_ssize_t:
+    return len(a + b)
