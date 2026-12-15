@@ -1,6 +1,88 @@
 ## Statements. (Included by gen.nim.)
 
 proc stmt(g: Gen; s: Stmt)
+
+proc usedNames(body: seq[Stmt]; extra: Expr = nil): HashSet[string] =
+  ## Every name a function's code reads, nested code included.
+  var acc: HashSet[string]
+  proc walkE(e: Expr) =
+    if e == nil: return
+    if e.kind == ekName: acc.incl e.s
+    walkE(e.a); walkE(e.b); walkE(e.c)
+    for x in e.list: walkE(x)
+    for x in e.list2: walkE(x)
+    for gen in e.gens:
+      walkE(gen.target); walkE(gen.iter)
+      for c in gen.ifs: walkE(c)
+    if e.args != nil:
+      for p in e.args.posonly & e.args.args & e.args.kwonly: walkE(p.default)
+  proc walkS(body: seq[Stmt]) =
+    for s in body:
+      for e in [s.target, s.value, s.test, s.iter, s.cause, s.annotation]: walkE(e)
+      for e in s.targets & s.decorators & s.bases & s.kwvalues: walkE(e)
+      walkS(s.body); walkS(s.orelse); walkS(s.finalbody)
+      for h in s.handlers:
+        walkE(h.typ)
+        walkS(h.body)
+      for it in s.items:
+        walkE(it.ctx); walkE(it.vars)
+  walkS(body)
+  walkE(extra)
+  acc
+
+proc appended(body: seq[Stmt]; name: string): bool =
+  ## Whether a function's `str` local `name` is built with `+=`, where its
+  ## pieces can wait to be joined: no loop's test, nested function or
+  ## other scope reads it, and only plain statements bind it.
+  var appends = 0
+  var ok = true
+  proc reads(e: Expr): bool = name in usedNames(@[], e)
+  proc walk(b: seq[Stmt]) =
+    for s in b:
+      case s.kind
+      of skAugAssign:
+        if s.op == "+" and s.target.kind == ekName and s.target.s == name:
+          inc appends
+      of skWhile:
+        if reads(s.test): ok = false
+      of skFor:
+        if reads(s.target): ok = false
+      of skWith:
+        if s.items.anyIt(reads(it.vars)): ok = false
+      of skTry:
+        if s.handlers.anyIt(it.name == name or reads(it.typ)): ok = false
+      of skGlobal, skNonlocal, skDelete:
+        if name in s.names or s.targets.anyIt(reads(it)): ok = false
+      of skFuncDef, skClassDef:
+        if name in usedNames(@[s]): ok = false
+        continue
+      else: discard
+      walk(s.body); walk(s.orelse); walk(s.finalbody)
+      for h in s.handlers: walk(h.body)
+  walk(body)
+  ok and appends > 0
+
+proc isAppend(s: Stmt; name: string): bool =
+  ## `name += x`, where `x` does not read `name`.
+  s.kind == skAugAssign and s.op == "+" and s.target.kind == ekName and
+    s.target.s == name and name notin usedNames(@[], s.value)
+
+proc joinBuilt(g: Gen; s: Stmt) =
+  ## Joins what a built `str` has yet to, before a statement reads it.
+  for name, parts in g.fn.builders:
+    if isAppend(s, name): continue
+    var used: HashSet[string]
+    case s.kind
+    of skIf, skWhile: used = usedNames(@[], s.test)
+    of skFor: used = usedNames(@[], s.iter)
+    of skWith:
+      for it in s.items: used.incl usedNames(@[], it.ctx)
+    of skTry: discard
+    else: used = usedNames(@[s])
+    if name in used:
+      g.chk("__ntc_str_join(&" & g.fn.locals[name].c & ", &" & parts &
+        ") < 0", s.line)
+
 proc classDef(g: Gen; s: Stmt)
 
 proc mkName(s: string; line: int): Expr = Expr(kind: ekName, s: s, line: line)
@@ -272,6 +354,13 @@ proc assign(g: Gen; s: Stmt) =
 
 proc augAssign(g: Gen; s: Stmt) =
   let t = s.target
+  if t.kind == ekName and t.s in g.fn.builders and isAppend(s, t.s):
+    g.release(g.expr(t))   # (unbound: an error)
+    let v = g.toObj(g.expr(s.value), s.line)
+    g.chk("__ntc_str_add(&" & g.fn.locals[t.s].c & ", &" & g.fn.builders[t.s] &
+      ", " & v.c & ") < 0", s.line)
+    g.release(v)
+    return
   var held: seq[Val]
   var keys: seq[pointer]
   proc pin(e: Expr) =
@@ -629,6 +718,7 @@ proc delStmt(g: Gen; s: Stmt) =
     else: err(t, "this cannot be deleted")
 
 proc stmt(g: Gen; s: Stmt) =
+  if g.fn.builders.len > 0: g.joinBuilt(s)
   case s.kind
   of skExpr:
     if s.value.kind in {ekStr, ekConst}: return

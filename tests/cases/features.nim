@@ -803,3 +803,28 @@ proc quietLog(level: cint; args: va_list) {.cdecl, nogil, raises: [].} =
     return
 
 proc logCallback(): LogCallback = quietLog
+
+# A string built with `&=` keeps its pieces until it is read (in C, a list
+# joined once).
+proc built(n: cint; piece: PyStr): PyStr {.def.} =
+  var s = "<"
+  for i in 0 ..< n:
+    s &= piece
+    if len(s) == 4:
+      s &= "|"
+  s &= ">"
+  return s
+
+proc counted(piece: PyStr): PyStr {.def.} =
+  var s = piece
+  s &= piece
+  s &= $len(s)
+  return s
+
+proc builtThenRaised(n: cint): PyStr {.def.} =
+  var s = ""
+  for i in 0 ..< n:
+    s &= "x"
+  if n > 2:
+    raise ValueError(s)
+  return s

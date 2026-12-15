@@ -123,3 +123,12 @@ class Knurled(f.Dial):
     pass
 
 assert f.Dial.kind() == "Dial" and Knurled.kind() == "Knurled"
+
+assert f.built(3, "a") == "<aaa|>" and f.built(0, "a") == "<>"
+assert f.counted("ab") == "abab4"
+try:
+    f.builtThenRaised(3)
+    raise AssertionError("no error")
+except ValueError as e:
+    assert str(e) == "xxx"
+assert f.builtThenRaised(2) == "xx"

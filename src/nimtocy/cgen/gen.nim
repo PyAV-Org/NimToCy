@@ -80,6 +80,8 @@ type
     freeTmps: Table[string, seq[string]]
     tmpKey: Table[string, string]   ## each temporary's declared type
     objTmps: seq[string]
+    builders: Table[string, string]   ## a `str` local that `+=` builds: the
+                                      ## C list of what it has yet to join
     touched: seq[HashSet[string]]
     deferred: seq[Val]
     flushBase: int      ## `flush` leaves the first so many of them

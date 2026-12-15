@@ -627,6 +627,42 @@ static PyObject *__ntc_import_from(PyObject *module, PyObject *name) {
   return NULL;
 }
 
+/* ---- a str built with += ---------------------------------------------- */
+
+/* Joins the pieces a str has waiting (*parts, a list or NULL) into *s. */
+static int __ntc_str_join(PyObject **s, PyObject **parts) {
+  PyObject *sep, *r;
+  if (!*parts) return 0;
+  sep = PyUnicode_FromStringAndSize("", 0);
+  r = sep ? PyUnicode_Join(sep, *parts) : NULL;
+  Py_XDECREF(sep);
+  if (!r) return -1;
+  Py_DECREF(*s);
+  *s = r;
+  Py_CLEAR(*parts);
+  return 0;
+}
+
+/* `*s += x`: a str is kept with the others, to be joined once; anything
+   else is added as Python adds it. */
+static int __ntc_str_add(PyObject **s, PyObject **parts, PyObject *x) {
+  PyObject *r;
+  if (PyUnicode_CheckExact(x) && (*parts || PyUnicode_CheckExact(*s))) {
+    if (!*parts) {
+      *parts = PyList_New(1);
+      if (!*parts) return -1;
+      PyList_SetItem(*parts, 0, Py_NewRef(*s));
+    }
+    return PyList_Append(*parts, x);
+  }
+  if (__ntc_str_join(s, parts) < 0) return -1;
+  r = PyNumber_InPlaceAdd(*s, x);
+  if (!r) return -1;
+  Py_DECREF(*s);
+  *s = r;
+  return 0;
+}
+
 /* ---- another module's C side ---------------------------------------- */
 
 /* Where a class's own fields start in an instance: after its base's, at

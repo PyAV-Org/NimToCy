@@ -237,6 +237,19 @@ proc genFunction(g: Gen; fi: FuncInfo) =
       let l = fn.locals[p.name]
       if not l.ty.isObj and l.ty.kind != tMemView: l.c = "p_" & p.name
   g.declareLocals()
+  # A str (a local typed `str`, or not typed) that the function builds
+  # with `+=` keeps the pieces in a list, joined when it is next read: a
+  # str is never resized in place here, and each `+=` would copy it all.
+  if not fi.isGen:
+    for l in fn.order:
+      if l.isParam or l.ty == nil or l.ty.kind != tObj or
+          l.ty.builtin notin ["str", ""] or fi.captures.anyIt(it.name == l.name) or
+          not appended(fi.node.body, l.name):
+        continue
+      let parts = "__ntc_sb_" & l.name
+      fn.decls.add "PyObject *" & parts & " = NULL;"
+      fn.objTmps.add parts
+      fn.builders[l.name] = parts
   # what the function starts with
   var pre: seq[string]
   var optIndex = 0
@@ -452,34 +465,6 @@ proc docOf(body: seq[Stmt]): string =
   if body.len > 0 and body[0].kind == skExpr and body[0].value.kind == ekStr:
     return body[0].value.s
   ""
-
-proc usedNames(body: seq[Stmt]; extra: Expr = nil): HashSet[string] =
-  ## Every name a function's code reads, nested code included.
-  var acc: HashSet[string]
-  proc walkE(e: Expr) =
-    if e == nil: return
-    if e.kind == ekName: acc.incl e.s
-    walkE(e.a); walkE(e.b); walkE(e.c)
-    for x in e.list: walkE(x)
-    for x in e.list2: walkE(x)
-    for gen in e.gens:
-      walkE(gen.target); walkE(gen.iter)
-      for c in gen.ifs: walkE(c)
-    if e.args != nil:
-      for p in e.args.posonly & e.args.args & e.args.kwonly: walkE(p.default)
-  proc walkS(body: seq[Stmt]) =
-    for s in body:
-      for e in [s.target, s.value, s.test, s.iter, s.cause, s.annotation]: walkE(e)
-      for e in s.targets & s.decorators & s.bases & s.kwvalues: walkE(e)
-      walkS(s.body); walkS(s.orelse); walkS(s.finalbody)
-      for h in s.handlers:
-        walkE(h.typ)
-        walkS(h.body)
-      for it in s.items:
-        walkE(it.ctx); walkE(it.vars)
-  walkS(body)
-  walkE(extra)
-  acc
 
 proc boundNames(node: Stmt): HashSet[string] =
   ## The names a function binds itself: not its enclosing function's.

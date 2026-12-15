@@ -1052,3 +1052,31 @@ def quietLog(level: cython.int, args: va_list) -> cython.void:
 @cython.cfunc
 def logCallback() -> LogCallback:
     return quietLog
+
+
+def built(n: cython.int, piece: str):
+    i: cython.int
+    s = "<"
+    for i in range(n):
+        s += piece
+        if len(s) == 4:
+            s += "|"
+    s += ">"
+    return s
+
+
+def counted(piece: str):
+    s = piece
+    s += piece
+    s += str(len(s))
+    return s
+
+
+def builtThenRaised(n: cython.int):
+    i: cython.int
+    s = ""
+    for i in range(n):
+        s += "x"
+    if n > 2:
+        raise ValueError(s)
+    return s
