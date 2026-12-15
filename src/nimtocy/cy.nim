@@ -286,14 +286,94 @@ macro pyCaught*(n: static[int]; classes: varargs[untyped]): untyped =
 
 proc pyResult*(): PyDyn {.discardable.} = discard
   ## What a call of a Python object gives: a statement may leave it unused.
+
+# A dynamic operation, as the typed tree keeps it for a back end (see
+# docs/nim-to-c.md): the object, the name, and each argument with its type.
+type PyArg* = object   ## an argument of a dynamic call
+proc pyArg*[T](x: T): PyArg = discard
+proc pyArg*[T](x: typedesc[T]): PyArg = discard   ## a class, as a value
+proc pyKwArg*[T](name: static[string]; x: T): PyArg = discard   ## `name = x`
+proc pyKwArg*[T](name: static[string]; x: typedesc[T]): PyArg = discard
+proc pyBox*[T](x: T): PyObject = discard
+  ## a branch of an `if` that is an argument: any object, as to Python
+proc pyGetAttr*[O](o: O; name: static[string]): PyDyn = discard   ## `o.name`
+proc pySetAttr*[O, V](o: O; name: static[string]; value: V) = discard
+  ## `o.name = value`
+proc pyCallMethod*[O](o: O; name: static[string];
+                      args: varargs[PyArg]): PyDyn {.discardable.} = discard
+  ## `o.name(args)`
+proc pyCall*[O](o: O; args: varargs[PyArg]): PyDyn {.discardable.} = discard
+  ## `o(args)`
+
+proc pyDynName(field: NimNode): string =
+  if field.kind == nnkAccQuoted:
+    for c in field: result.add c.strVal
+  else: result = field.strVal
+
+proc pyBoxed(n: NimNode): NimNode =
+  ## `if c: a else: b`, whose branches Python lets differ: each boxed.
+  if n.kind in {nnkIfExpr, nnkIfStmt}:
+    result = n.kind.newTree()
+    for branch in n:
+      let b = branch.copyNimNode
+      for i in 0 ..< branch.len - 1: b.add branch[i]
+      b.add pyBoxed(branch[^1])
+      result.add b
+  elif n.kind in {nnkStmtList, nnkStmtListExpr} and n.len > 0:
+    result = n.copyNimNode
+    for i in 0 ..< n.len - 1: result.add n[i]
+    result.add pyBoxed(n[^1])
+  elif n.kind == nnkPar and n.len == 1 and n[0].kind in {nnkIfExpr, nnkIfStmt}:
+    result = pyBoxed(n[0])
+  elif n.kind in {nnkIfExpr, nnkIfStmt, nnkStmtList, nnkStmtListExpr, nnkPar}:
+    result = n
+  else:
+    result = newCall(bindSym"pyBox", n)
+
+proc pyArgValue(n: NimNode): NimNode =
+  if n.kind in {nnkIfExpr, nnkIfStmt} or (n.kind == nnkPar and n.len == 1 and
+      n[0].kind in {nnkIfExpr, nnkIfStmt}): pyBoxed(n)
+  else: n
+
+proc pyDynArgs(call: NimNode; args: NimNode) =
+  for a in args:
+    if a.kind in {nnkArgList, nnkBracket, nnkHiddenStdConv}:
+      pyDynArgs(call, a)
+    elif a.kind == nnkExprEqExpr:
+      call.add newCall(bindSym"pyKwArg", newLit(pyDynName(a[0])),
+        pyArgValue(a[1]))
+    else: call.add newCall(bindSym"pyArg", pyArgValue(a))
+
+proc pyDynOp(kind: int; o, field, args: NimNode): NimNode =
+  ## 0: `o.field = args[0]`; 1: `o.field`; 2: `o.field(args)`;
+  ## 3: `o(args)` (no field).
+  case kind
+  of 0:
+    var value = args
+    while value.kind in {nnkArgList, nnkBracket} and value.len == 1:
+      value = value[0]
+    result = newCall(bindSym"pySetAttr", o, newLit(pyDynName(field)), value)
+  of 1: result = newCall(bindSym"pyGetAttr", o, newLit(pyDynName(field)))
+  of 2:
+    result = newCall(bindSym"pyCallMethod", o, newLit(pyDynName(field)))
+    pyDynArgs(result, args)
+  else:
+    result = newCall(bindSym"pyCall", o)
+    pyDynArgs(result, args)
+
+macro pyOp*(kind: static[int]; o: untyped; field: untyped;
+            args: varargs[untyped]): untyped =
+  ## The templates' way to `pyDynOp` (`field` is `_` for a call).
+  pyDynOp(kind, o, field, args)
 proc pyMade*[T](cls: typedesc[T]): T {.discardable.} = discard
 
 # A Python exception has any attribute (`e.args`, `e.errno`, ...), as a
 # Python object has.
-template `.`*(e: ref Exception; field: untyped): PyDyn = PyDyn()
-template `.=`*(e: ref Exception; field: untyped; value: typed) = discard
+template `.`*(e: ref Exception; field: untyped): PyDyn = pyOp(1, e, field)
+template `.=`*(e: ref Exception; field: untyped; value: typed) =
+  pyOp(0, e, field, value)
 template `.()`*(e: ref Exception; field: untyped;
-                args: varargs[untyped]): PyObject = pyResult()
+                args: varargs[untyped]): PyObject = pyOp(2, e, field, args)
 
 # --- Python literals and constructors ---------------------------------------
 
@@ -588,10 +668,7 @@ macro pyAttr*(o: typed; field: untyped; gives: static[int];
   ## `p.decode()`). Not of a class's instance, which has what its class
   ## declares: there the call is made again, plainly, for Nim to say what
   ## is wrong with it.
-  result = case gives
-    of 0: nnkDiscardStmt.newTree(newEmptyNode())
-    of 1: newCall(bindSym"PyDyn")
-    else: newCall(bindSym"pyResult")
+  result = pyDynOp(gives, o, field, args)
   if o.kind == nnkHiddenCallConv and o[^1].getType.typeKind == ntyRef:
     var inst = o[^1]   # (as it was written, not as the converter takes it)
     while inst.kind in {nnkHiddenSubConv, nnkHiddenStdConv}: inst = inst[^1]
@@ -648,17 +725,17 @@ macro pyAttr*(o: typed; field: untyped; gives: static[int];
 
 template `.`*(o: PyObject; field: untyped): PyDyn = pyAttr(o, field, 1)
 template `.=`*(o: PyObject; field: untyped; value: typed) =
-  pyAttr(o, field, 0)
+  pyAttr(o, field, 0, value)
 template `.()`*(o: PyObject; field: untyped; args: varargs[untyped]): PyDyn =
   pyAttr(o, field, 2, args)
-template `()`*(o: PyObject; args: varargs[untyped]): PyDyn = pyResult()
+template `()`*(o: PyObject; args: varargs[untyped]): PyDyn = pyOp(3, o, _, args)
   ## a call of a Python object
 template `.()`*(s: string; field: untyped; args: varargs[untyped]): PyDyn =
   ## a `str`'s methods: `s.upper()`
-  pyResult()
+  pyOp(2, s, field, args)
 template `.()`*(s: char; field: untyped; args: varargs[untyped]): PyDyn =
   ## (and those of one of its characters, a `str` to Python: `s[0].upper()`)
-  pyResult()
+  pyOp(2, s, field, args)
 proc `not`*[T: enum](x: T): cint = discard   ## `flags and not FLAG`: C's `~`
 proc pyView*[T](x: auto): ptr UncheckedArray[T] = discard
 proc len*[T](v: ptr UncheckedArray[T]): int = discard
@@ -947,10 +1024,10 @@ proc `[]`*[T](c: PyClassOf[T]; key: auto): T = discard
 # (A class that is any Python object, as one imported from Python is, gives
 # what a call of a Python object does: taken for the class expected of it.)
 template `()`*(c: PyClassOf[PyObject]; args: varargs[untyped]): PyDyn =
-  pyResult()
-template `.`*(c: PyClassOf[PyObject]; field: untyped): PyDyn = PyDyn()
+  pyOp(3, c, _, args)
+template `.`*(c: PyClassOf[PyObject]; field: untyped): PyDyn = pyOp(1, c, field)
 template `.()`*(c: PyClassOf[PyObject]; field: untyped;
-                args: varargs[untyped]): PyDyn = pyResult()
+                args: varargs[untyped]): PyDyn = pyOp(2, c, field, args)
 converter classObject*[T](c: PyClassOf[T]): PyObject = discard
 
 proc pySubMember*(cls: string; self, field, args, value: NimNode;
