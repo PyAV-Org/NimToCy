@@ -188,10 +188,12 @@ Stage 0 lists them and picks one for each.
    (`src/nimc.nim`, `src/nimtocy/nimc/`), with `def` procs over C's
    numbers; `nimble test` runs `cints`, `carrays`, `scalars` and `plain`
    with it. Module variables take their value from the typed declaration
-   Nim keeps on each. Left: other top-level statements (an error for now:
-   a check doesn't keep them typed, so they need the checker to wrap them
-   in a proc), object variants and inheritance, `importc` structs, tuples,
-   and iterators other than system's counting ones and an array's items.
+   Nim keeps on each. A check doesn't keep other top-level statements
+   typed, so for `nimc` the checker puts each in a proc of its own
+   (`nimtocyTop…`), which the module calls when it starts. Left: a
+   statement inside a top-level `when` (an error for now), object
+   variants and inheritance, `importc` structs, tuples, and iterators
+   other than system's counting ones and an array's items.
 2. **Python objects.** `PyObject`, `PyList`, `PyDict`, `PyStr`, and `def`
    procs with their wrappers. Also exceptions, `{.raises.}`, `try`, `with`,
    f-strings.
