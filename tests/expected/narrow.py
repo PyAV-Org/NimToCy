@@ -19,7 +19,7 @@ class Crate:
 
 
 @cython.cfunc
-def _Crate_size(self: Crate | None) -> cython.int:
+def _Crate_size(self: Crate) -> cython.int:
     return self.n
 
 
@@ -52,7 +52,7 @@ def make(*args, **kwargs):
 
 
 @cython.cfunc
-def _Crate_drain(self: Crate | None, other: object) -> object:
+def _Crate_drain(self: Crate, other: object) -> object:
     self.read(1)
     return other.read(1).close()
 
@@ -80,7 +80,7 @@ class Ratio:
 
 
 @cython.cfunc
-def _Ratio_same(self: Ratio | None, other: object) -> c_bool:
+def _Ratio_same(self: Ratio, other: object) -> c_bool:
     if builtins.type(other) is Ratio:
         return self.num == other.num and self.den == other.den
     return False

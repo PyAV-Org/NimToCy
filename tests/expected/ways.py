@@ -23,9 +23,17 @@ class Item:
         else:
             return "none"
 
+    def grown(self, by: cython.int) -> cython.int:
+        return _Item_grown(self, by)
+
     def describe(self, **kwargs):
         name = kwargs.get("name") or "item"
         return f"{name}: {self.size}"
+
+
+@cython.cfunc
+def _Item_grown(self: Item, by: cython.int) -> cython.int:
+    return self.count + by
 
 
 @cython.cfunc
@@ -67,7 +75,7 @@ class Square(Shape):
 
 
 @cython.cfunc
-def _Square_area(self: Square | None) -> cython.int:
+def _Square_area(self: Square) -> cython.int:
     return self.side * self.side
 
 

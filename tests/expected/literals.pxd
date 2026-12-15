@@ -3,3 +3,11 @@
 cdef class Shelf:
     cdef list[str] names
     cdef object extra
+
+cdef void _Shelf_add(Shelf self, str name)
+cdef list _Shelf_known(Shelf self)
+cdef dict _Shelf_lengths(Shelf self)
+cdef object _Shelf_total(Shelf self)
+cdef list _Shelf_mixed(Shelf self)
+cdef dict _Shelf_table(Shelf self)
+cdef str _Shelf_must(Shelf self, str name)

@@ -14,6 +14,9 @@ proc size(self: Item): cint {.def, property.} =
 proc label(self: Item): PyStr {.def, property.} =
   if self.count: "some" else: "none"
 
+proc grown(self: Item; by: cint): cint {.def.} =
+  self.count + by
+
 proc first(self: Item): uint8 =
   self.data[0]
 

@@ -80,7 +80,7 @@ class Wide(Item):
 
 
 @cython.cfunc
-def _Item__missing_(self: Item | None, key: object) -> object:
+def _Item__missing_(self: Item, key: object) -> object:
     return None
 
 
@@ -106,7 +106,7 @@ def sums(w: Wide, ws: list[Wide]) -> cython.int:
 
 
 @cython.cfunc
-def _Item_gathered(self: Item | None) -> list:
+def _Item_gathered(self: Item) -> list:
     firsts = list(self.each(2))
     firsts.extend(self._twice())
     return firsts
@@ -232,7 +232,7 @@ named.item_name = cython.cast(name_func, held_name)
 
 
 @cython.cfunc
-def _Item_names(self: Item | None) -> list[str]:
+def _Item_names(self: Item) -> list[str]:
     if self is None:
         return []
     else:
@@ -247,7 +247,7 @@ Item.label = property(_label)
 
 
 @cython.cfunc
-def _Item_dressed(self: Item | None, other: object) -> object:
+def _Item_dressed(self: Item, other: object) -> object:
     seen: set[str] = set()
     made: Item = self.styled("plain", colour="red", width=2)
     if other is None:
@@ -279,20 +279,20 @@ class Proxy:
 
 
 @cython.cfunc
-def _Proxy_label(self: Proxy | None) -> str:
+def _Proxy_label(self: Proxy) -> str:
     return f"<Proxy {self.rate}Hz {dict(self.inner)!r}>"
 
 
 @cython.cfunc
-def _Wide_label(self: Wide | None) -> str:
+def _Wide_label(self: Wide) -> str:
     return "wide"
 
 
 @cython.cfunc
 def _Proxy_spans(
-    self: Proxy | None,
+    self: Proxy,
     flags: cython.int,
-    ready: bool,
+    ready: object,
     on: c_bool,
 ) -> list[Item | None]:
     span: Span = Span(first=1, count=2)

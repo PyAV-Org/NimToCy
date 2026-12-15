@@ -88,6 +88,11 @@ cdef class Greeter:
 cpdef Square newSquare(double side, str name=*)
 cpdef long long sumTo(int n)
 cdef object bump(object x, object flag, object m)
+cdef list _Stepper_walk(Stepper self)
+cdef int _Cell_downCall(Cell self)
+cdef tuple _Roster_upperNames(Roster self)
+cdef str _Greeter_greeting(Greeter self)
+cdef str _Greeter_greetTwice(Greeter self)
 
 cdef extern from *:
     """

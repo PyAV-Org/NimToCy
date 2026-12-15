@@ -35,4 +35,11 @@ cdef class Kid(Item):
     cdef int extra
     cdef c_bool shown
 
+cdef object _Item__missing_(Item self, object key)
+cdef list _Item_gathered(Item self)
 cdef object scoped(str name, dict[str, tuple[unsigned int, str]] table)
+cdef list[str] _Item_names(Item self)
+cdef object _Item_dressed(Item self, object other)
+cdef str _Proxy_label(Proxy self)
+cdef str _Wide_label(Wide self)
+cdef list[Item | None] _Proxy_spans(Proxy self, int flags, object ready, c_bool on)

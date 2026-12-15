@@ -11,3 +11,6 @@ cdef class Shape:
 
 cdef class Square(Shape):
     cdef int side
+
+cdef int _Item_grown(Item self, int by)
+cdef int _Square_area(Square self)

@@ -5,7 +5,20 @@ it imports them or not.
 
 import cython
 from cython.cimports.ways import Item
+from cython.cimports.ways import _Item_grown
 
 
 def summary(item: Item):
     return f"{item.label} ({item.size}) {item.describe()}"
+
+
+def grownBy(item: Item) -> cython.int:
+    return _Item_grown(item, 2)
+
+
+def grownSpread(item: Item, *args):
+    return item.grown(*args)
+
+
+def grownNamed(item: Item):
+    return item.grown(by=3)

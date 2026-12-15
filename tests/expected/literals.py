@@ -40,36 +40,36 @@ KNOWN = {"a", "b", "c"}
 
 
 @cython.cfunc
-def _Shelf_add(self: Shelf | None, name: str) -> cython.void:
+def _Shelf_add(self: Shelf, name: str) -> cython.void:
     if name not in KNOWN:
         warnings.warn("unknown name")
     self.names.append(name)
 
 
 @cython.cfunc
-def _Shelf_known(self: Shelf | None) -> list:
+def _Shelf_known(self: Shelf) -> list:
     kept = [name for name in self.names if name in KNOWN]
     return kept
 
 
 @cython.cfunc
-def _Shelf_lengths(self: Shelf | None) -> dict:
+def _Shelf_lengths(self: Shelf) -> dict:
     result: dict = {name: len(name) for name in self.names}
     return result
 
 
 @cython.cfunc
-def _Shelf_total(self: Shelf | None) -> object:
+def _Shelf_total(self: Shelf) -> object:
     return sum((len(name) for name in self.names))
 
 
 @cython.cfunc
-def _Shelf_mixed(self: Shelf | None) -> list:
+def _Shelf_mixed(self: Shelf) -> list:
     return [1, "two", self.extra, (3, "four")]
 
 
 @cython.cfunc
-def _Shelf_table(self: Shelf | None) -> dict:
+def _Shelf_table(self: Shelf) -> dict:
     return {"count": len(self.names), "extra": self.extra}
 
 
@@ -80,7 +80,7 @@ def same(a, b):
 
 
 @cython.cfunc
-def _Shelf_must(self: Shelf | None, name: str) -> str:
+def _Shelf_must(self: Shelf, name: str) -> str:
     try:
         return self.names[self.names.index(name)]
     except ValueError:

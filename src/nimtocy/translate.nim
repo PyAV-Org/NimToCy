@@ -139,6 +139,7 @@ type
     doc: string
     extern: Extern
     foreign: bool          ## declared by an imported module
+    module: string         ## foreign: its module, dotted (`av.frame`)
     exported: bool         ## `Name*`: declared in the .pxd
     pyclass: bool          ## `{.pyclass.}`: a plain Python class
     final, anonymous, cpdefEnum, incomplete: bool
@@ -256,6 +257,8 @@ type
       ## Nim overloads across modules: every `f` this module sees, each
       ## under its own Python name (an imported one as `module_f`)
     pxdExports: HashSet[string]        ## `export`ed cimported names
+    twinImports: OrderedTable[string, OrderedSet[string]]
+      ## module -> the cdef functions of its classes' def procs called here
     scopes: seq[Table[string, Sym]]
     fn: FnState
     lines: seq[string]                 ## current .py output buffer
@@ -745,6 +748,25 @@ proc ufcsTarget(t: var Translator; n: PNode; recvType: CyType;
           " takes a " & pyAnn(recvType) & "; import it to call it here")
         return
 
+proc twinOf(t: var Translator; m: Sym; args: openArray[PNode]): string =
+  ## The cdef function a call of the def proc `m` goes to (Nim's static
+  ## dispatch), cimported from its class's module when that is another;
+  ## "" when the call stays Python's: one that spreads `*args` or names
+  ## its arguments, which a cdef function call can't.
+  if m == nil or m.kind != syMethod or m.info == nil or m.info.twin.len == 0:
+    return ""
+  for a in args:
+    if a.kind == nkExprEqExpr or (a.kind == nkPrefix and
+        identText(a[0]) in ["*", "**"]):
+      return ""
+  let owner = t.types.getOrDefault(m.info.owner)
+  if owner == nil or owner.foreign:
+    let ti = if owner != nil: owner
+             else: t.foreignTypes.getOrDefault(m.info.owner)
+    if ti == nil or ti.module.len == 0 or not ti.exported: return ""
+    t.twinImports.mgetOrPut(ti.module, initOrderedSet[string]()).incl m.info.twin
+  m.info.twin
+
 proc anyMember(t: Translator; name: string): Sym =
   ## Member lookup when the receiver type is unknown: unique match wins.
   var found: Sym
@@ -1112,10 +1134,11 @@ proc loadIface(t: var Translator; file: string): Iface =
     result.globals[k] = v
 
 proc useIface(t: var Translator; iface: Iface; alias: string;
-              names: seq[string] = @[]) =
+              names: seq[string] = @[]; module = "") =
   ## Makes an imported module's declarations known: under `alias.` when
   ## given, else (from-imports) the listed names unqualified.
   for k, ti in iface.types:
+    if ti.module.len == 0: ti.module = module
     if k notin t.foreignTypes: t.foreignTypes[k] = ti
   if alias.len > 0:
     t.modules[alias] = iface
@@ -1151,7 +1174,7 @@ proc addImport(t: var Translator; n: PNode; path: seq[string]; alias: string) =
   let file = t.findModule(path)
   if file.len > 0:
     t.noteImport(n, file)
-    t.useIface(t.loadIface(file), local)
+    t.useIface(t.loadIface(file), local, module = path.join("."))
   else: t.cModules[local] = path[0]
   if path.len == 1:
     t.cimportsPxd.add "cimport " & path[0] & asPart
@@ -1263,7 +1286,7 @@ proc collectImport(t: var Translator; n: PNode) =
       if listed.len > 0:
         t.cimportsPxd.add "from " & m & " cimport " & listed.join(", ")
         t.cimportsPy.add pyLine & listed.join(", ")
-      if iface != nil: t.useIface(iface, "", known)
+      if iface != nil: t.useIface(iface, "", known, module = m)
   of nkExportStmt:
     # `export Name`: a cimported name that is part of this module's .pxd
     for it in n:
@@ -1868,7 +1891,7 @@ proc collectProc(t: var Translator; n: PNode; pushed: Table[string, PNode];
       tw.decorators = @["@cython.cfunc"]
       tw.isMethod = false
       tw.owner = ""
-      tw.exported = false
+      tw.exported = owner.exported
       tw.sym = Sym(kind: syProc, outName: tw.name, typ: info.ret,
         params: info.sym.params, flavor: pfCdef, info: tw)
       info.twin = tw.name
@@ -4314,10 +4337,10 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
         # UFCS: `x.f(y)` calls the module-level proc `f(x, y)`.
         return (prefix & g.outName & "(" & t.argList(@[recv] & args, g.params, g) &
           ")", atomPrec)
-    if m != nil and m.kind == syMethod and m.info != nil and
-        m.info.twin.len > 0 and isClass(recvType):
+    let twin = if isClass(recvType): t.twinOf(m, args) else: ""
+    if twin.len > 0:
       # Nim's static dispatch: the cdef function of the proc's body
-      return (m.info.twin & "(" & t.ex(recv) &
+      return (twin & "(" & t.ex(recv) &
         (if args.len > 0: ", " & t.argList(args, m.params, m) else: "") & ")",
         atomPrec)
     let name = if m != nil: m.outName else: safeName(fname)
@@ -4434,9 +4457,10 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
       # `f(x)`: a proc of an imported module whose first parameter takes x
       (prefix, s) = t.ufcsTarget(callee, ty, fname)
   if s != nil and s.kind in {syProc, syMethod}:
-    if s.kind == syMethod and args.len > 0 and s.info != nil and
-        s.info.twin.len > 0 and isClass(t.typeOfExpr(args[0])):
-      return (s.info.twin & "(" & t.ex(args[0]) &
+    let twin = if args.len > 0 and isClass(t.typeOfExpr(args[0])):
+                 t.twinOf(s, args[1..^1]) else: ""
+    if twin.len > 0:
+      return (twin & "(" & t.ex(args[0]) &
         (if args.len > 1: ", " & t.argList(args[1..^1], s.params, s) else: "") &
         ")", atomPrec)
     if s.kind == syMethod and args.len > 0:
@@ -4448,9 +4472,9 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
     # `f(x)` is `x.f()` when `x` is of a known class with a method `f`
     let ti = t.typeInfoOf(t.typeOfExpr(args[0]))
     let m = if ti != nil: t.memberOf(ti, fname) else: nil
-    if m != nil and m.kind == syMethod and m.info != nil and
-        m.info.twin.len > 0:
-      return (m.info.twin & "(" & t.ex(args[0]) &
+    let twin = t.twinOf(m, args[1..^1])
+    if twin.len > 0:
+      return (twin & "(" & t.ex(args[0]) &
         (if args.len > 1: ", " & t.argList(args[1..^1], m.params, m) else: "") &
         ")", atomPrec)
     if m != nil and m.kind == syMethod:
@@ -6869,6 +6893,10 @@ proc translate*(module: PNode; filename = "input.nim"; dir = "";
   proc usesWord(lines: seq[string]; word: string): bool =
     for line in lines:
       if word in line and word in line.split(wordSeps): return true
+  for module, names in t.twinImports:
+    # (the .py's alone: no declaration of the .pxd calls them)
+    t.cimportsPy.add "from cython.cimports." & module & " import " &
+      toSeq(names).join(", ")
   var needed: seq[(string, string)]   # module, spelled names
   for (module, name, asName) in @[("libc.stdbool", "bool", "c_bool"),
                                  ("libc.stdint", "int8_t", "int8_t"),

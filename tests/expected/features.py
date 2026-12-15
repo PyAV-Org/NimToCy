@@ -1293,7 +1293,7 @@ class Walker:
 
 
 @cython.cfunc
-def _Stepper_walk(self: Stepper | None) -> list:
+def _Stepper_walk(self: Stepper) -> list:
     result: list = list()
     result.append(1)
     return result
@@ -1328,7 +1328,7 @@ class Cell:
 
 
 @cython.cfunc
-def _Cell_downCall(self: Cell | None) -> cython.int:
+def _Cell_downCall(self: Cell) -> cython.int:
     return self.y
 
 
@@ -1456,7 +1456,7 @@ def newRoster(names: list):
 
 
 @cython.cfunc
-def _Roster_upperNames(self: Roster | None) -> tuple:
+def _Roster_upperNames(self: Roster) -> tuple:
     return tuple((name.upper() for name in self.names))
 
 
@@ -1484,10 +1484,10 @@ def newGreeter(name: str):
 
 
 @cython.cfunc
-def _Greeter_greeting(self: Greeter | None) -> str:
+def _Greeter_greeting(self: Greeter) -> str:
     return "hello"
 
 
 @cython.cfunc
-def _Greeter_greetTwice(self: Greeter | None) -> str:
+def _Greeter_greetTwice(self: Greeter) -> str:
     return _Greeter_greeting(self) + ", " + _Greeter_greeting(self)
