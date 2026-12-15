@@ -18,6 +18,11 @@
 ##    `.abi3t.so`, and with each such Python every one is imported and the
 ##    `<name>_check.py` scripts are run: the same binary, with and without
 ##    the GIL. On an arm64 Mac, x86-64's compiler checks the C as well.
+## 6. Speed: `tests/bench/guard.nim`, built by the C backend and by Cython
+##    (its abi3 build, with the first such Python that has the GIL and
+##    Cython), is timed in one process; the C backend must be no more than
+##    `$NIMTOCY_BENCH_LIMIT` (1.2) times slower at any case. Set
+##    `NIMTOCY_BENCH=0` to skip it.
 
 import std/[os, osproc, strutils, algorithm, tables]
 import ../src/nimtocy/[parse, translate, check]
@@ -249,6 +254,53 @@ block:
             " && PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 " & cmd)
           check code == 0, python.extractFilename & " " & name
           if code != 0: echo output.indent(8)
+
+      echo "speed"
+      if getEnv("NIMTOCY_BENCH") == "0":
+        echo "  skip  (NIMTOCY_BENCH=0)"
+      else:
+        # a 3.15 with the GIL and the Cython the tests want
+        var bpy, binc = ""
+        for python in pythons:
+          let (output, code) = execCmdEx(quoteShell(python) & " -c \"import " &
+            "sysconfig, Cython; print(sysconfig.get_config_var('Py_GIL_DISABLED')" &
+            " or 0, Cython.__version__, sysconfig.get_paths()['include'])\"")
+          let parts = output.strip.split(' ', 2)
+          if code == 0 and parts.len == 3 and parts[0] == "0" and
+              parts[1] == cythonVersion:
+            bpy = python
+            binc = parts[2]
+            break
+        if bpy.len == 0:
+          echo "  skip  (needs a Python 3.15 with the GIL and Cython ",
+            cythonVersion, ")"
+        else:
+          let bench = getTempDir() / "nimtocy_bench"
+          removeDir(bench)
+          createDir(bench / "c")
+          createDir(bench / "cython")
+          let src = root / "tests/bench/guard.nim"
+          let res = translate(parseNim(readFile(src), src).tree, "guard.nim",
+            dir = src.parentDir)
+          let prog = Program(loader: proc (module: string): string =
+            (if module == "guard": res.pxd else: ""))
+          writeFile(bench / "c/guard.c", compileModule(prog, "guard", res.py,
+            "guard.py"))
+          writeFile(bench / "cython/guard.py", res.py)
+          writeFile(bench / "cython/guard.pxd", res.pxd)
+          let flags = " " & shared & " -O2 -I" & quoteShell(binc) & " -o "
+          let (output, code) = execCmdEx(
+            quoteShell(cc) & flags & quoteShell(bench / "c/guard.abi3t.so") &
+              " " & quoteShell(bench / "c/guard.c") & " && cd " &
+              quoteShell(bench / "cython") & " && " & quoteShell(bpy) &
+              " -m cython -3 guard.py && " & quoteShell(cc) &
+              " -DCYTHON_LIMITED_API=1 -DPy_LIMITED_API=0x030F0000 -w" & flags &
+              "guard.abi3.so guard.c && " & quoteShell(bpy) & " " &
+              quoteShell(root / "tests/bench/guard_run.py") & " " &
+              getEnv("NIMTOCY_BENCH_LIMIT", "1.2") & " " &
+              quoteShell(bench / "c") & " " & quoteShell(bench / "cython"))
+          check code == 0, "the C backend no slower than Cython"
+          echo output.strip(leading = false)
 
 if failures > 0:
   echo failures, " failure(s)"
