@@ -941,9 +941,9 @@ def copiedList(a: list, rows: list[list]):
     a.append(2)
     row = list(rows[0])
     row.append(3)
-    b = list(row)
+    b = row
     b.append(4)
-    result: list = list(a)
+    result: list = a
     return result
 
 
@@ -955,4 +955,31 @@ def copiedBytes(a: bytearray) -> bytearray:
     b = bytearray(a)
     b.append(1)
     result: bytearray = bytearray(a)
+    return result
+
+
+@cython.cclass
+class Shelf2:
+    stock: list
+
+    def __init__(self):
+        self.stock = []
+
+    def hold(self, xs: list):
+        xs.append(0)
+        self.stock = xs
+
+    def held(self):
+        return self.stock
+
+    def heldCopy(self):
+        return list(self.stock)
+
+
+def shelved(a: list):
+    result: Shelf2 = Shelf2()
+    mine = list()
+    mine.append(9)
+    result.hold(list(a))
+    result.hold(mine)
     return result

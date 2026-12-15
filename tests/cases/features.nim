@@ -727,3 +727,25 @@ proc copiedBytes(a: bytearray): bytearray {.def.} =
   var b = a
   b.append(1)
   result = a
+
+# `sink`: the proc takes the value over, and may change it; a caller's
+# last read moves it, any other copies it. `lent`: a location, not a copy.
+type Shelf2 = ref object of RootObj
+  stock: PyList
+
+proc `=init`(self: Shelf2) = self.stock = []
+
+proc hold(self: Shelf2; xs: sink PyList) {.def.} =
+  xs.add 0
+  self.stock = xs
+
+proc held(self: Shelf2): lent PyList {.def.} = self.stock
+
+proc heldCopy(self: Shelf2): PyList {.def.} = self.stock
+
+proc shelved(a: PyList): Shelf2 {.def.} =
+  result = Shelf2()
+  var mine = PyList()
+  mine.add 9
+  result.hold(a)      # a parameter: copied
+  result.hold(mine)   # last read: moved

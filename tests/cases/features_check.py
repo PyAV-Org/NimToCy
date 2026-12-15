@@ -98,3 +98,9 @@ src, rows = [0], [[5]]
 assert f.copiedList(src, rows) == [0, 2] and src == [0] and rows == [[5]]
 assert f.sameList(src) == src and f.sameList(src) is not src
 assert f.copiedBytes(bytearray(b"x")) == bytearray(b"x")
+src = [1]
+shelf = f.shelved(src)
+assert src == [1] and shelf.held() == [9, 0]
+assert shelf.held() is shelf.held() and shelf.heldCopy() is not shelf.held()
+shelf.hold(src)
+assert src == [1, 0] and shelf.held() is src   # Python's call: no copy

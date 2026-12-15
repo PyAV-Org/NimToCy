@@ -44,7 +44,7 @@ iterator `_ twice`(self: Item): Iterator[Item] {.def.} =
 
 proc gathered(self: Item): PyList {.def.} =
   ## Outside a loop, a generator is called for its object.
-  let firsts = PyList(self.each(2))
+  var firsts = PyList(self.each(2))
   firsts.extend(self.`_ twice`())
   return firsts
 

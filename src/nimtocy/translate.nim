@@ -36,6 +36,10 @@ type
     hasRaises: bool        ## procs: `{.raises: [...].}` given
     raises: seq[string]    ## procs: its exceptions, by Python name
     isExtern: bool         ## procs: an imported C function, which raises nothing
+    sinks: seq[bool]       ## procs: which of `params` are `sink`
+    sinkNames: seq[string] ## procs: the `sink` parameters' names, normalized
+    lentRet: bool          ## procs: returns `lent T`, a location, not a copy
+    sink: bool             ## parameters: `sink T`, the proc's own value
     info: ProcInfo         ## procs of this module: for their inferred effects
 
   ParamKind = enum
@@ -46,6 +50,7 @@ type
     typ: CyType
     default: PNode
     kind: ParamKind
+    sink: bool             ## `sink T`: the proc takes the value over
 
   Effect = object
     ## Something in a proc's body that may raise: `names`, or whatever the
@@ -94,6 +99,7 @@ type
     exceptCheck: bool
     decorators: seq[string]  ## Python decorator lines, in order
     autoRet: bool          ## `: auto` -- no annotation
+    lentRet: bool          ## `: lent T` -- returns a location, not a copy
     gcUses: seq[GcUse]     ## recorded while the body was translated
 
   ObjKind = enum okClass, okStruct, okEnum, okAlias
@@ -174,6 +180,8 @@ type
     muted: int                 ## > 0: effects are vouched for
     skip: seq[PNode]           ## nodes whose own effects are not counted
     paramSyms: seq[Sym]        ## the parameters, by index
+    body: PNode                ## the proc's body, for where a value is last read
+    lentRet: bool              ## the proc returns `lent T`
     gcUses: seq[GcUse]
     gcOk: seq[PNode]           ## parameter uses that don't count (`p == nil`)
     gcGuards: seq[(string, int)]
@@ -688,7 +696,15 @@ proc anyMember(t: Translator; name: string): Sym =
 
 proc exprCode(t: var Translator; n: PNode): string
 proc typeOfExpr(t: var Translator; n: PNode): CyType
-proc copied(t: var Translator; value: PNode; rhs: string): string
+proc copied(t: var Translator; value: PNode; rhs: string;
+            dest: CyType = nil): string
+
+proc modified(n: PNode; word: string): PNode =
+  ## `T` of `sink T` or `lent T` (`word`), else nil.
+  if n.kind in {nkCommand, nkPrefix} and n.len == 2 and
+      n[0].kind in {nkIdent, nkAccQuoted} and norm(identText(n[0])) == word:
+    n[1]
+  else: nil
 
 proc typeHead(n: PNode): string =
   ## Normalized head of a type expression: `typedesc` for `typedesc[X]`.
@@ -800,7 +816,8 @@ proc resolveType(t: var Translator; n: PNode): CyType =
     var names: seq[string]
     var varargs = false
     for defs in fp.sons[1..^1]:
-      let pt = t.resolveType(defs[^2])
+      let sunk = modified(defs[^2], "sink")
+      let pt = t.resolveType(if sunk != nil: sunk else: defs[^2])
       for nameNode in defs.sons[0..^3]:
         let pname = identText(nameNode)
         if typeHead(defs[^2]) == "varargs":
@@ -867,7 +884,14 @@ proc resolveType(t: var Translator; n: PNode): CyType =
       "use the class name")
     nil
   else:
-    t.fail(n, "unsupported type expression: " & $n.kind)
+    if modified(n, "sink") != nil:
+      t.fail(n, "`sink T` is a parameter's type: the proc takes the value " &
+        "over")
+    elif modified(n, "lent") != nil:
+      t.fail(n, "`lent T` is a return type: the proc returns a location " &
+        "its first parameter holds")
+    else:
+      t.fail(n, "unsupported type expression: " & $n.kind)
     nil
 
 proc pyGeneric(t: var Translator; n: PNode; c = false): string =
@@ -1498,13 +1522,19 @@ proc collectProc(t: var Translator; n: PNode; pushed: Table[string, PNode];
   elif n[6].kind == nkEmpty:
     return   # forward declaration; the definition is emitted later
   let fp = n[3]
-  if fp[0].kind != nkEmpty and typeHead(fp[0]) == "auto":
+  let lent = if fp[0].kind != nkEmpty: modified(fp[0], "lent") else: nil
+  if lent != nil:
+    info.lentRet = true
+    info.ret = t.resolveType(lent)
+  elif fp[0].kind != nkEmpty and typeHead(fp[0]) == "auto":
     info.autoRet = true
   else:
     info.ret = if fp[0].kind == nkEmpty: nil else: t.resolveType(fp[0])
   var ownerName = ""
   for i, defs in fp.sons[1..^1]:
-    let tn = defs[^2]
+    var tn = defs[^2]
+    let sunk = modified(tn, "sink")
+    if sunk != nil: tn = sunk
     if tn.kind == nkVarTy:
       # `x: var T`: passed by reference, as Nim does to a C function: a
       # pointer, read and written as `x[0]`, that callers fill with
@@ -1561,7 +1591,7 @@ proc collectProc(t: var Translator; n: PNode; pushed: Table[string, PNode];
       pt = t.typeOfExpr(defs[^1])
     for nameNode in defs.sons[0..^3]:
       info.params.add Param(name: identText(nameNode), typ: pt,
-        default: defs[^1], kind: kind)
+        default: defs[^1], kind: kind, sink: sunk != nil)
   # Methods: a first parameter `self: C` (or a typedesc) of a class
   # declared in this module.
   if ownerName.len == 0 and info.params.len > 0 and
@@ -1738,8 +1768,11 @@ proc collectProc(t: var Translator; n: PNode; pushed: Table[string, PNode];
   if info.isSetter: info.decorators.insert("@" & info.name & ".setter", 0)
   let isMethod = owner != nil
   let firstParams = if isMethod and not info.isStatic: 1 else: 0
+  let own = info.params[min(firstParams, info.params.len)..^1]
   info.sym = Sym(kind: syProc, outName: safeName(info.name), typ: info.ret,
-    params: info.params[min(firstParams, info.params.len)..^1].mapIt(it.typ),
+    params: own.mapIt(it.typ), sinks: own.mapIt(it.sink),
+    sinkNames: own.filterIt(it.sink).mapIt(norm(it.name)),
+    lentRet: info.lentRet,
     flavor: info.flavor, discardable: "discardable" in pr,
     exported: info.exported, isIter: info.isIter, hasRaises: info.hasRaises,
     raises: info.raises, isExtern: info.extern != nil, info: info)
@@ -2439,12 +2472,47 @@ proc compileTimeCall(t: var Translator; n: PNode): string =
 proc checkAssignable(t: var Translator; target: PNode)
 
 
+proc isPyKind(ty: CyType; name: string): bool =
+  ## `ty` is the Python type `name`, typed (`list[T]`) or not.
+  ty != nil and ty.kind == tkPy and
+    (ty.pyName == name or ty.pyName.startsWith(name & "["))
+
+proc copyKind(ty: CyType): string =
+  ## "list" or "bytearray" for a type Nim holds by value, as a `seq`: what
+  ## a copy of one is made with. "" for any other.
+  let ty = stripConst(ty)
+  if ty == nil: ""
+  elif isPyKind(ty, "list"): "list"
+  elif ty.kind in {tkPy, tkNamed} and ty.pyName == "bytearray": "bytearray"
+  else: ""
+
+proc heldByValue(ty: CyType): bool =
+  ## Whether a value of `ty` is the variable's own: a C scalar, struct or
+  ## array, or a list (Nim's `seq`), not a pointer, class instance or other
+  ## Python object.
+  if copyKind(ty).len > 0: return true
+  var s = stripConst(ty)
+  while s != nil and s.kind == tkNamed and s.base != nil:
+    s = stripConst(s.base)   # `type PP = ptr T`
+  s != nil and s.kind in {tkPrim, tkNamed, tkArray}
+
 proc argList(t: var Translator; args: openArray[PNode];
-             params: seq[CyType] = @[]): string =
+             params: seq[CyType] = @[]; callee: Sym = nil;
+             skipped = 0): string =
+  ## A call's arguments. `callee` says which parameters are `sink` (the
+  ## first `skipped` of its parameters are not among `args`): a value given
+  ## to one is the callee's own, a copy unless the caller's last read moves
+  ## it.
   var parts: seq[string]
   for i, a in args:
     if a.kind == nkExprEqExpr:
-      parts.add identText(a[0]) & "=" & t.ex(a[1])
+      let sunk = callee != nil and norm(identText(a[0])) in callee.sinkNames
+      parts.add identText(a[0]) & "=" &
+        (if sunk: t.copied(a[1], t.ex(a[1])) else: t.ex(a[1]))
+    elif callee != nil and i + skipped in 0 ..< callee.sinks.len and
+        callee.sinks[i + skipped]:
+      let exp = if i < params.len: params[i] else: nil
+      parts.add t.copied(a, t.ex(a, exp), exp)
     else:
       let exp = if i < params.len: params[i] else: nil
       if exp != nil and exp.byRef:
@@ -3867,7 +3935,8 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
     for kv in n.sons[1..^1]:
       let f = t.memberOf(ti, identText(kv[0]))
       let fname = if f != nil: f.outName else: identText(kv[0])
-      parts.add fname & "=" & t.copied(kv[1], t.ex(kv[1], if f != nil: f.typ else: nil))
+      let ft = if f != nil: f.typ else: nil
+      parts.add fname & "=" & t.copied(kv[1], t.ex(kv[1], ft), ft)
     if ti.kind == okClass and parts.len > 0:
       t.fail(n, "field initialisers on a cdef class are unsupported; " &
         "assign the fields after construction")
@@ -4053,18 +4122,24 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
         if ti != nil and ti.kind in {okEnum, okAlias}:
           return ("cython.cast(" & t.typeExpr(callee) & ", " & t.ex(args[0]) &
             ")", atomPrec)
+      var target: Sym = nil
       if identText(recv) in t.modules:
         let g = t.modules[identText(recv)].globals.getOrDefault(norm(fname))
-        if g != nil and g.kind == syProc: params = g.params
-      return (identText(recv) & "." & fname & "(" & t.argList(args, params) &
+        if g != nil and g.kind == syProc:
+          params = g.params
+          target = g
+      return (identText(recv) & "." & fname & "(" &
+        t.argList(args, params, target) &
         ")", atomPrec)
     case norm(fname)
     of "len":
       if args.len == 0: return ("len(" & t.ex(recv) & ")", atomPrec)
     of "add":
-      if t.typeOfExpr(recv) == listType:
-        return (t.exPrec(recv, atomPrec) & ".append(" & t.argList(args) & ")",
-          atomPrec)
+      if copyKind(t.typeOfExpr(recv)) == "list" and args.len == 1 and
+          args[0].kind != nkExprEqExpr:
+        t.checkAssignable(recv)
+        return (t.exPrec(recv, atomPrec) & ".append(" &
+          t.copied(args[0], t.ex(args[0])) & ")", atomPrec)
     of "contains":
       if args.len == 1: return (t.ex(args[0]) & " in " & t.exPrec(recv, 5), 4)
     of "isnil": return t.nilCompare(recv, false)
@@ -4072,6 +4147,20 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
       if args.len == 0: return t.expr(recv)
     else: discard
     let recvType = t.typeOfExpr(recv)
+    if copyKind(recvType).len > 0:
+      # Python's methods that change a list (or a bytearray) in place: as
+      # in Nim, a value held by a parameter or a `let` is not changed.
+      case norm(fname)
+      of "append", "extend", "insert", "pop", "remove", "clear", "sort",
+          "reverse":
+        t.checkAssignable(recv)
+        if norm(fname) in ["append", "insert"] and args.len > 0 and
+            args[^1].kind != nkExprEqExpr:
+          # the item stored is the list's own: `add`'s `sink T`
+          let lead = if args.len > 1: t.argList(args[0..^2]) & ", " else: ""
+          return (t.exPrec(recv, atomPrec) & "." & fname & "(" & lead &
+            t.copied(args[^1], t.ex(args[^1])) & ")", atomPrec)
+      else: discard
     let ti = t.typeInfoOf(recvType)
     let m = if ti != nil: t.memberOf(ti, fname) else: nil
     if (m == nil or m.kind != syMethod) and recvType != nil and
@@ -4079,12 +4168,12 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
       let (prefix, g) = t.ufcsTarget(callee[1], recvType, fname)
       if g != nil:
         # UFCS: `x.f(y)` calls the module-level proc `f(x, y)`.
-        return (prefix & g.outName & "(" & t.argList(@[recv] & args, g.params) &
+        return (prefix & g.outName & "(" & t.argList(@[recv] & args, g.params, g) &
           ")", atomPrec)
     let name = if m != nil: m.outName else: safeName(fname)
     let params = if m != nil: m.params else: @[]
     return (t.exPrec(recv, atomPrec) & "." & name & "(" &
-      t.argList(args, params) & ")", atomPrec)
+      t.argList(args, params, m) & ")", atomPrec)
 
   if callee.kind notin {nkIdent, nkAccQuoted}:
     if callee.kind in {nkPtrTy, nkBracketExpr} and args.len == 1:
@@ -4192,8 +4281,8 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
   if s != nil and s.kind in {syProc, syMethod}:
     if s.kind == syMethod and args.len > 0:
       return (t.exPrec(args[0], atomPrec) & "." & s.outName & "(" &
-        t.argList(args[1..^1], s.params) & ")", atomPrec)
-    return (prefix & s.outName & "(" & t.argList(args, s.params) & ")",
+        t.argList(args[1..^1], s.params, s) & ")", atomPrec)
+    return (prefix & s.outName & "(" & t.argList(args, s.params, s) & ")",
       atomPrec)
   if s == nil and args.len > 0:
     # `f(x)` is `x.f()` when `x` is of a known class with a method `f`
@@ -4201,12 +4290,16 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
     let m = if ti != nil: t.memberOf(ti, fname) else: nil
     if m != nil and m.kind == syMethod:
       return (t.exPrec(args[0], atomPrec) & "." & m.outName & "(" &
-        t.argList(args[1..^1], m.params) & ")", atomPrec)
+        t.argList(args[1..^1], m.params, m) & ")", atomPrec)
 
   if t.looksLikeType(callee):
     let ty = t.resolveType(callee)
     if args.len == 0 or ty.kind in {tkPy, tkClass}:
-      return (ty.pyName & "(" & t.argList(args) & ")", atomPrec)
+      # a class's `=init` says which of its parameters are `sink`
+      let ti = if ty.kind == tkClass: t.typeInfoOf(ty) else: nil
+      let init = if ti != nil: t.memberOf(ti, "__init__") else: nil
+      return (ty.pyName & "(" & t.argList(args,
+        if init != nil: init.params else: @[], init) & ")", atomPrec)
     if ty.kind in {tkPrim, tkNamed, tkPtr, tkConst} and args.len == 1:
       return ("cython.cast(" & pyAnn(ty) & ", " & t.ex(args[0]) & ")", atomPrec)
     return (pyAnn(ty) & "(" & t.argList(args) & ")", atomPrec)
@@ -4256,11 +4349,6 @@ proc spellable(t: Translator; ty: CyType): bool =
   of tkFunc: false
   else: true
 
-proc isPyKind(ty: CyType; name: string): bool =
-  ## `ty` is the Python type `name`, typed (`list[T]`) or not.
-  ty != nil and ty.kind == tkPy and
-    (ty.pyName == name or ty.pyName.startsWith(name & "["))
-
 proc isPySequence(ty: CyType): bool =
   ## A Python sequence, which `pairs` enumerates.
   for name in ["list", "tuple", "str", "bytes", "bytearray"]:
@@ -4283,41 +4371,256 @@ proc itemOfList(t: var Translator; n: PNode): CyType =
        stripConst(st.elem).pyName == "bytearray"):
     return st.elem
 
-proc copied(t: var Translator; value: PNode; rhs: string): string =
+proc pathTo(root, target: PNode; path: var seq[PNode]): bool =
+  ## The nodes from `root` down to `target` (itself, not an equal one).
+  path.add root
+  if root == target: return true
+  for i in 0 ..< root.safeLen:
+    if pathTo(root[i], target, path): return true
+  discard path.pop()
+
+proc reads(n: PNode; k: string): bool =
+  ## Whether `n` names the variable `k` (normalized) anywhere, not counting
+  ## a field's name (`x.k`, `T(k: v)`) or a keyword argument's (`f(k = v)`).
+  case n.kind
+  of nkIdent, nkAccQuoted: norm(identText(n)) == k
+  of nkCharLit..nkTripleStrLit, nkEmpty, nkNilLit: false
+  of nkDotExpr: reads(n[0], k)
+  of nkExprColonExpr, nkExprEqExpr: n.len == 2 and reads(n[1], k)
+  else:
+    for i in 0 ..< n.safeLen:
+      if reads(n[i], k): return true
+    false
+
+proc declares(n: PNode; k: string): bool =
+  ## Whether `n` declares a variable `k`: a `var`/`let` or a loop's.
+  case n.kind
+  of nkIdentDefs, nkVarTuple:
+    for i in 0 ..< n.len - 2:
+      let d = nameDef(n[i])
+      if norm(d.name) == k: return true
+    false
+  of nkForStmt:
+    for i in 0 ..< n.len - 2:
+      if n[i].kind in {nkIdent, nkAccQuoted} and norm(identText(n[i])) == k:
+        return true
+    declares(n[^1], k)
+  of nkCharLit..nkTripleStrLit, nkEmpty, nkNilLit, nkIdent, nkAccQuoted: false
+  else:
+    for i in 0 ..< n.safeLen:
+      if declares(n[i], k): return true
+    false
+
+proc ownedSym(t: Translator; n: PNode): Sym =
+  ## The variable `n` names when the proc owns its value: a local (not a
+  ## loop's variable, which is an item of what it loops over) or a `sink`
+  ## parameter. Else nil.
+  if n.kind notin {nkIdent, nkAccQuoted} or not t.fn.active: return nil
+  let k = norm(identText(n))
+  for i in countdown(t.scopes.high, max(t.fn.paramDepth - 1, 0)):
+    if k in t.scopes[i]:
+      let s = t.scopes[i][k]
+      if s.kind == syVar and s.immutable != "a loop variable" or
+          s.kind == syParam and s.sink:
+        return s
+      return nil
+  nil
+
+proc lastRead(t: var Translator; n: PNode; s: Sym): bool =
+  ## Whether `n`, a read of the variable `s` the proc owns, is its last: as
+  ## in Nim, where a value is not read again it is moved, not copied. Not
+  ## so in a loop that the variable outlives, nor of a variable a closure
+  ## or a `defer` reads.
+  let body = t.fn.body
+  if body == nil: return false
+  var path: seq[PNode]
+  if not pathTo(body, n, path): return false
+  let k = norm(identText(n))
+  proc captured(n: PNode; k: string): bool =
+    if n.kind in {nkLambda, nkDo, nkProcDef, nkFuncDef, nkIteratorDef,
+        nkMethodDef, nkConverterDef, nkDefer}:
+      return reads(n, k)
+    for i in 0 ..< n.safeLen:
+      if captured(n[i], k): return true
+  if captured(body, k): return false
+  for i in countdown(path.high - 1, 0):
+    if path[i].kind in {nkWhileStmt, nkForStmt}:
+      if s.kind == syParam or not declares(path[i][^1], k): return false
+      break
+  # `var a = a` in the body itself: what follows reads the new `a`
+  if path.len == 4 and body.kind == nkStmtList and
+      path[1].kind in {nkVarSection, nkLetSection} and
+      path[2].kind == nkIdentDefs and path[2][^1] == n and declares(path[2], k):
+    return true
+  # read again after `n`, in the order of the source
+  var seen = false
+  proc later(x: PNode): bool =
+    if x == n:
+      seen = true
+      return false
+    case x.kind
+    of nkIdent, nkAccQuoted: return seen and norm(identText(x)) == k
+    of nkCharLit..nkTripleStrLit, nkEmpty, nkNilLit: return false
+    of nkDotExpr: return later(x[0])
+    of nkExprColonExpr, nkExprEqExpr:
+      return x.len == 2 and later(x[1])
+    else:
+      for i in 0 ..< x.safeLen:
+        if later(x[i]): return true
+  not later(body)
+
+proc fresh(t: var Translator; n: PNode): bool =
+  ## Whether `n` makes a value nothing else holds, or reads only literals
+  ## and variables: evaluating it cannot reach another value.
+  case n.kind
+  of nkCharLit..nkTripleStrLit, nkNilLit, nkIdent, nkAccQuoted: true
+  of nkBracket, nkCurly, nkTableConstr, nkPar, nkTupleConstr, nkExprColonExpr:
+    for it in n:
+      if not t.fresh(it): return false
+    true
+  of nkCall:
+    n.len == 1 and t.looksLikeType(n[0])   # `PyList()`
+  of nkPrefix:
+    identText(n[0]) == "@" and t.fresh(n[1])
+  else: false
+
+proc replacedNext(t: var Translator; value: PNode): bool =
+  ## `let b = self.xs` with `self.xs = []` next: the location is given
+  ## another value before anything can read it, so a copy is never seen.
+  ## (Nim would copy it; `move` says so.)
+  let body = t.fn.body
+  if body == nil: return false
+  var path: seq[PNode]
+  if not pathTo(body, value, path) or path.len < 3: return false
+  var stmt, list: PNode
+  if path[^2].kind == nkIdentDefs and path[^2][^1] == value and
+      path.len >= 4 and path[^3].kind in {nkVarSection, nkLetSection}:
+    stmt = path[^3]
+    list = path[^4]
+  elif path[^2].kind == nkAsgn and path[^2][1] == value:
+    stmt = path[^2]
+    list = path[^3]
+  else: return false
+  if list.kind != nkStmtList: return false
+  var i = 0
+  while i < list.len and list[i] != stmt: inc i
+  inc i
+  while i < list.len and list[i].kind == nkCommentStmt: inc i
+  if i >= list.len: return false
+  let next = list[i]
+  next.kind == nkAsgn and renderTree(next[0]) == renderTree(value) and
+    t.fresh(next[1])
+
+proc lentCall(t: var Translator; n: PNode): Sym =
+  ## The proc a call (or a property's `x.p`) names when it returns `lent`.
+  if n.kind in nkCallKinds and n.len > 0:
+    let s = t.calleeSym(n)
+    if s != nil and s.lentRet: return s
+  elif n.kind == nkDotExpr and not t.isFieldOf(n[0], identText(n[1])):
+    let s = t.calleeSym(newTree(nkCall, n))
+    if s != nil and s.lentRet: return s
+  nil
+
+proc lentSource(n: PNode): PNode =
+  ## What a `lent` call borrows from: its first argument.
+  if n.kind == nkDotExpr: n[0]
+  elif n[0].kind == nkDotExpr: n[0][0]
+  elif n.len > 1: n[1]
+  else: nil
+
+proc copied(t: var Translator; value: PNode; rhs: string;
+            dest: CyType = nil): string =
   ## `rhs`, the translation of `value`, as a value of its own. Nim's `seq`
   ## is a value, which `var b = a` and `b = a` copy, where Python would
   ## share one list: so a `list` or `bytearray` read from a variable, a
-  ## field or an item is copied. A new one (a literal, a call's) is not.
+  ## field, an item or a `lent` call is copied, unless Nim would move it:
+  ## the proc's own variable, read for the last time. A new one (a literal,
+  ## a call's) is not copied, nor one stored as a `PyObject` (`dest`), a
+  ## reference.
+  if dest != nil and copyKind(dest).len == 0: return rhs
   var ty = stripConst(t.typeOfExpr(value))
   if ty == nil: ty = stripConst(t.itemOfList(value))
   if ty == nil or ty.orNone: return rhs
-  let kind =
-    if isPyKind(ty, "list"): "list"
-    elif ty.kind in {tkPy, tkNamed} and ty.pyName == "bytearray": "bytearray"
-    else: ""
+  let kind = copyKind(ty)
   if kind.len == 0: return rhs
   var located = false
   case value.kind
   of nkIdent, nkAccQuoted:
     let s = t.lookup(identText(value))
     located = s != nil and s.kind in {syVar, syParam, syConst, syField}
+    if located and t.ownedSym(value) != nil and
+        t.lastRead(value, t.ownedSym(value)):
+      return rhs   # moved
   of nkDotExpr:
-    located = t.isFieldOf(value[0], identText(value[1]))
+    located = t.isFieldOf(value[0], identText(value[1])) or
+      t.lentCall(value) != nil
   of nkBracketExpr:
     located = true
+  of nkCall, nkCommand:
+    located = t.lentCall(value) != nil
   else: discard
+  if located and t.replacedNext(value): return rhs
   if located: kind & "(" & rhs & ")" else: rhs
 
-proc returned(t: var Translator; value: PNode; rhs: string): string =
-  ## `rhs`, the translation of a returned `value`, copied as `copied` does,
-  ## except of the proc's own variable, which is not seen again.
-  if value.kind in {nkIdent, nkAccQuoted}:
-    let k = norm(identText(value))
-    for i in countdown(t.scopes.high, max(t.fn.paramDepth - 1, 0)):
-      if k in t.scopes[i]:
-        if t.scopes[i][k].kind == syVar: return rhs
+proc checkBorrow(t: var Translator; e: PNode) =
+  ## What a `lent` proc returns is a location its caller reads, not a copy:
+  ## as in Nim, one reached from the first parameter or a global, or
+  ## through a reference (a class instance, a Python object, a pointer).
+  let first = if t.fn.paramSyms.len > 0: t.fn.paramSyms[0] else: nil
+  var n = e
+  while true:
+    case n.kind
+    of nkPar:
+      if n.len != 1: break
+      n = n[0]
+    of nkDotExpr:
+      if t.isFieldOf(n[0], identText(n[1])):
+        if not heldByValue(t.typeOfExpr(n[0])):
+          return   # through a reference
+        n = n[0]
+      elif t.lentCall(n) != nil: n = lentSource(n)
+      else:
+        let ti = t.typeInfoOf(t.typeOfExpr(n[0]))
+        if ti == nil: return   # an attribute of a Python object
         break
-  t.copied(value, rhs)
+    of nkBracketExpr:
+      if n.len == 2 and n[1].kind == nkInfix and
+          identText(n[1][0]) in ["..", "..<", "..^"]:
+        break   # a slice is a new value
+      if n.len == 1: return   # `p[]`: through a pointer
+      if not heldByValue(t.typeOfExpr(n[0])): return
+      n = n[0]
+    of nkCall, nkCommand:
+      if t.lentCall(n) == nil or lentSource(n) == nil: break
+      n = lentSource(n)
+    of nkIdent, nkAccQuoted:
+      let s = t.lookup(identText(n))
+      if s == nil or s == first: return
+      if s.kind == syParam:
+        t.fail(e, "`" & identText(n) & "` is not the first parameter: a " &
+          "`lent` result is a location reached from the first one (or " &
+          "a global, or through a class instance)")
+        return
+      if s.kind == syVar and t.ownedSym(n) != nil or
+          s.immutable == "a loop variable":
+        t.fail(e, "`" & identText(n) & "` escapes its stack frame: a " &
+          "`lent` result is a location the caller can still read, not a " &
+          "local variable")
+      return
+    else: break
+  t.fail(e, "`" & renderTree(e) & "` has no address: a `lent` result is " &
+    "a location (a field or an item of the first parameter), not a new " &
+    "value; return `T` for a copy")
+
+proc returned(t: var Translator; value: PNode; rhs: string): string =
+  ## `rhs`, the translation of a returned `value`: a `lent` proc's as it is
+  ## (a location), any other's copied as `copied` does, except of the
+  ## proc's own variable, which is not seen again.
+  if t.fn.lentRet:
+    t.checkBorrow(value)
+    return rhs
+  if t.ownedSym(value) != nil: return rhs
+  t.copied(value, rhs, t.fn.ret)
 
 proc varSection(t: var Translator; n: PNode; ind: int) =
   ## Typed locals are C declarations (hoisted); untyped ones are plain
@@ -4378,7 +4681,7 @@ proc varSection(t: var Translator; n: PNode; ind: int) =
         typ = inferred
       for nameNode in d.sons[0..^3]:
         let nd = nameDef(nameNode)
-        let rhs = if value.kind != nkEmpty: t.copied(value, t.ex(value, typ))
+        let rhs = if value.kind != nkEmpty: t.copied(value, t.ex(value, typ), typ)
                   else: ""
         if t.fn.active:
           var outName: string
@@ -4772,14 +5075,6 @@ proc checkDiscard(t: var Translator; n: PNode) =
     t.fail(n, "this value (" & pyAnn(ty) & ") is thrown away; use it, or " &
       "write `discard` in front of it")
 
-proc heldByValue(ty: CyType): bool =
-  ## Whether a value of `ty` is the variable's own: a C scalar, struct or
-  ## array, not a pointer, class instance or Python object.
-  var s = stripConst(ty)
-  while s != nil and s.kind == tkNamed and s.base != nil:
-    s = stripConst(s.base)   # `type PP = ptr T`
-  s != nil and s.kind in {tkPrim, tkNamed, tkArray}
-
 proc checkAssignable(t: var Translator; target: PNode) =
   ## As in Nim, a parameter is immutable: neither it nor a field or item of
   ## one held by value may be assigned. (Through a pointer, class instance
@@ -4791,6 +5086,8 @@ proc checkAssignable(t: var Translator; target: PNode) =
       let s = t.lookup(identText(n))
       if s != nil and s.kind == syParam and s.typ != nil and s.typ.byRef:
         return   # a `var` parameter: the caller's variable
+      if s != nil and s.kind == syParam and s.sink:
+        return   # a `sink` parameter: the proc's own value
       if s != nil and (s.kind == syParam or s.immutable.len > 0):
         let name = identText(n)
         let what = if s.kind == syParam: "parameter " & name
@@ -4843,6 +5140,9 @@ proc callStmt(t: var Translator; n: PNode; ind: int) =
       t.emit(ind, "global " & names.join(", "))
       return
     of "del":
+      for it in n.sons[1..^1]:
+        # `del xs[i]` changes `xs`; `del x` only unbinds a name
+        if it.kind == nkBracketExpr: t.checkAssignable(it)
       t.emit(ind, "del " & n.sons[1..^1].mapIt(t.ex(it)).join(", "))
       return
     of "yieldfrom":
@@ -4883,8 +5183,11 @@ proc callStmt(t: var Translator; n: PNode; ind: int) =
     if args.len == 2 and t.typeOfExpr(args[0]) == strType:
       t.checkAssignable(args[0])   # a Nim string is a value
       t.emit(ind, t.ex(args[0]) & " += " & t.ex(args[1]))
-    elif args.len == 2 and t.typeOfExpr(args[0]) == listType:
-      t.emit(ind, t.exPrec(args[0], atomPrec) & ".append(" & t.ex(args[1]) & ")")
+    elif args.len == 2 and copyKind(t.typeOfExpr(args[0])) == "list":
+      # Nim's `add` takes a `sink` item, and changes the list
+      t.checkAssignable(args[0])
+      t.emit(ind, t.exPrec(args[0], atomPrec) & ".append(" &
+        t.copied(args[1], t.ex(args[1])) & ")")
     else:
       t.emit(ind, t.ex(n))
   of "doassert", "assert":
@@ -5254,8 +5557,11 @@ proc plainStmt(t: var Translator; n: PNode; ind: int) =
         of "or": "|="
         else: "^="
       t.emit(ind, lhs & " " & op & " " & t.ex(rhs[2]))
+    elif t.fn.lentRet and n[0].kind == nkIdent and norm(identText(n[0])) == "result":
+      t.checkBorrow(rhs)   # what a `lent` proc returns: a location
+      t.emit(ind, lhs & " = " & t.ex(rhs, lt))
     else:
-      t.emit(ind, lhs & " = " & t.copied(rhs, t.ex(rhs, lt)))
+      t.emit(ind, lhs & " = " & t.copied(rhs, t.ex(rhs, lt), lt))
   of nkInfix:
     let op = identText(n[0])
     if op in augOps:
@@ -5643,14 +5949,16 @@ proc paramCode(t: var Translator; info: ProcInfo; p: Param; i: int): string =
 proc emitProc(t: var Translator; info: ProcInfo; ind: int) =
   let n = info.node
   var body = n[6]
-  t.fn = FnState(active: true, ret: info.ret)
+  t.fn = FnState(active: true, ret: info.ret, body: body,
+    lentRet: info.lentRet)
   t.pushScope()
   t.fn.paramDepth = t.scopes.len
   var params: seq[string]
   inc t.fn.muted   # default values are not the body's effects
   for i, p in info.params:
     if p.kind in {pkNormal, pkVarargs, pkKwargs}:
-      let s = Sym(kind: syParam, outName: safeName(p.name), typ: p.typ)
+      let s = Sym(kind: syParam, outName: safeName(p.name), typ: p.typ,
+        sink: p.sink)
       t.scopes[^1][norm(p.name)] = s
       while t.fn.paramSyms.len < i: t.fn.paramSyms.add nil
       t.fn.paramSyms.add s

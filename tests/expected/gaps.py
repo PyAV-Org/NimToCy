@@ -28,7 +28,7 @@ class Item:
 
     def gathered(self):
         """Outside a loop, a generator is called for its object."""
-        firsts: list = list(self.each(2))
+        firsts = list(self.each(2))
         firsts.extend(self._twice())
         return firsts
 
