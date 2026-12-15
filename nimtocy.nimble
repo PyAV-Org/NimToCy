@@ -11,7 +11,7 @@ bin           = @["nimtocy"]
 # Dependencies
 
 # The `nim` package provides the compiler's own parser (`compiler/parser`).
-requires "nim >= 2.2.0"
+requires "nim >= 2.4.0 & < 2.5.0"
 
 task test, "Run the golden-file tests":
   exec "nim r --hints:off tests/tester.nim"

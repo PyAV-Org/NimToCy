@@ -7,7 +7,7 @@ Write Cython in Nim syntax. NimToCy parses a `.nim` file with the real Nim compi
 
 It is real Nim syntax with Nim's semantics: where Nim and Python differ, NimToCy follows Nim or rejects the code. That covers immutable `let`s and parameters, lists that are values as `seq`s are, `sink` and `lent`, block scope, `^1` indexing, typed C pointers, and checked `{.raises.}` effects, which become `noexcept`. C integer arithmetic is Nim's with `-d:danger`: C's own, unchecked, so it overflows as C's does, and `div` and `mod` truncate (`cython.cdiv`, `cython.cmod`), where a divisor of 0 is undefined behavior, not an exception. On Python's ints, `div` and `mod` are still `//` and `%`, which floor. There is no Nim runtime. Memory is Python's: reference counted and collected by Python's GC, not Nim's ARC/ORC, and a `ref object` is a Cython extension type. Nim's own checker can check the source too (`--check`).
 
-**Requirements:** Nim 2.2 or later, with its compiler sources (see [Layout](#layout)), and Cython 3 to compile the output.
+**Requirements:** Nim 2.4, with its compiler sources (see [Layout](#layout)), and Cython 3 to compile the output.
 
 ```sh
 nimble build
@@ -435,4 +435,4 @@ tests/cgen/                the backend's parsers against Python's own `ast` (`ni
 
 `nimble test` checks the golden files and error messages, and runs the Nim checker over every example and case. If a Python with Cython is available (`NIMTOCY_PYTHON=/path/to/python`, default `python3`), it also compiles every generated module. For cases that have a `_check.py`, it builds an extension module and runs the check against it. It also compiles every generated module with the C backend; with a C compiler and a Python 3.15 or later (`NIMTOCY_PYTHON_ABI3T`, else `python3.15t` and `python3.15`), it builds the test cases as `.abi3t.so` once and runs the checks with each of those Pythons. Last, it times `tests/bench/guard.nim` built by the C backend and by Cython's abi3 build, in one process, with the first of those Pythons that has the GIL and Cython. It fails if the C backend is more than 1.2 times slower at any case (`NIMTOCY_BENCH_LIMIT` changes the limit; `NIMTOCY_BENCH=0` skips it).
 
-The compiler's parser comes from the Nim sources. `config.nims` uses the running compiler's tree if it is complete. Otherwise (Homebrew ships it without `dist/`) it falls back to the nimble `nim` package (`nimble install nim`).
+The compiler's parser comes from the Nim sources. `config.nims` uses the running compiler's tree if it is complete. Otherwise (Homebrew ships it without `dist/`) it falls back to the nimble `nim` package of the same version (`nimble install nim@2.4.4`).
