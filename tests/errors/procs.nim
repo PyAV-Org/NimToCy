@@ -59,3 +59,8 @@ method reset(self: Opened) {.cpdef, final.} = discard
 type Closed {.final.} = ref object of RootObj
 method reset(self: Closed) {.cpdef, final.} = discard
 method rewind(self: Opened) {.final.} = discard
+
+# a first parameter `typedesc[C]` makes a static method: no pragma for it
+type Kept = ref object of RootObj
+proc make(_: typedesc[Kept]): Kept {.def, staticmethod.} = Kept()
+proc `=new`(cls: typedesc[Kept]): Kept {.def, classmethod.} = Kept()

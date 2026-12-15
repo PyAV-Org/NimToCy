@@ -651,7 +651,6 @@ class Knob:
         else:
             raise KeyError(name)
 
-    @classmethod
     def __class_getitem__(cls, item: object):
         return item
 
@@ -1015,6 +1014,10 @@ def countdownName():
 
 @cython.cclass
 class Dial:
+    @classmethod
+    def kind(cls):
+        return cls.__name__
+
     @staticmethod
     def fresh(turns: cython.int):
         """A dial turned `turns` times.

@@ -13,3 +13,5 @@ procs.nim(34, 1) Error: `depth=` sets a property; declare the {.property.} `dept
 procs.nim(36, 1) Error: class Twice already has `[]` (__getitem__), at line 35; Python has one __getitem__ per class, so merge them into one proc
 procs.nim(41, 1) Error: `toText` overrides `to_text` of Shape2; spell it as the base does, the name Python sees
 procs.nim(58, 1) Error: a cpdef method can be {.final.} only in a {.final.} class, as Cython requires; mark Opened {.final.}, or make the method cdef
+procs.nim(65, 1) Error: a proc whose first parameter is `typedesc[C]` is a static method already: drop {.staticmethod.}
+procs.nim(66, 1) Error: `=new` takes its class without {.classmethod.}, as Python's `__new__` does

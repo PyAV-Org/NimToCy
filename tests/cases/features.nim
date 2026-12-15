@@ -525,7 +525,7 @@ proc `=setattr`(self: Knob; name: PyStr; value: PyObject) =
   else:
     raise newException(KeyError, name)
 
-proc `=class_getitem`(cls: typedesc[Knob]; item: PyObject): PyObject {.classmethod.} =
+proc `=class_getitem`(cls: typedesc[Knob]; item: PyObject): PyObject =
   return item
 
 proc knobOf(level: int): Knob {.def.} =
@@ -765,12 +765,17 @@ proc `=floordiv`(self: Countdown; other: cint): cint = self.left div other
 proc `=format`(self: Countdown; spec: PyStr): PyStr = "countdown:" & spec
 proc countdownName(): PyObject {.def.} = Countdown.`=qualname`
 
+# A first parameter `typedesc[C]` makes a static method; {.classmethod.} one
+# given the class it is called on.
+proc kind(cls: typedesc[Dial]): PyObject {.def, classmethod.} =
+  return cls.`=name`
+
 # doctest finds the examples of a static method, and of an extension type's
 # property (in the module's `__test__`)
 type Dial* = ref object of RootObj
   turns: cint
 
-proc fresh(cls: typedesc[Dial]; turns: cint): Dial {.def, staticmethod.} =
+proc fresh(cls: typedesc[Dial]; turns: cint): Dial {.def.} =
   ## A dial turned `turns` times.
   ##
   ## >>> Dial.fresh(2).turned

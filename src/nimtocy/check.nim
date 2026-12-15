@@ -861,7 +861,7 @@ proc callbackEdits(mods: var seq[Module]) =
     for i in 0 ..< n.safeLen: collect(n[i])
   for m in mods: collect(m.tree)
   const own = ["def", "cpdef", "cdecl", "importc", "property", "setter",
-    "inline", "compileTime", "staticmethod", "classmethod"]
+    "inline", "compileTime", "classmethod"]
   for m in mods.mitems:
     for n in m.tree:
       if n.kind notin {nkProcDef, nkFuncDef} or

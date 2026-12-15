@@ -92,8 +92,9 @@ template nogil*() {.pragma.}
   ## `nogil` pragma; it is declared here). Works with `{.push.}`.
 
 template property*() {.pragma.}      ## `@property` (the setter is `name=`)
-template staticmethod*() {.pragma.}  ## `@staticmethod` (`_: typedesc[C]`)
-template classmethod*() {.pragma.}   ## `@classmethod` (`cls: typedesc[C]`)
+template classmethod*() {.pragma.}
+  ## `@classmethod`: `cls: typedesc[C]` is the class it is called on. (Without
+  ## it, a first parameter `typedesc[C]` makes a static method.)
 template pyclass*() {.pragma.}       ## a plain Python class
 template noGcClear*() {.pragma.}     ## `@cython.no_gc_clear`: see the README
 template bases*(b: untyped) {.pragma.}         ## Python class bases

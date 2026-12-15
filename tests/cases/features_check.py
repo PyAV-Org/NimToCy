@@ -118,3 +118,8 @@ assert sorted(k.split(" (line ")[0] for k in f.__test__) == [
     "Dial.fresh", "Dial.turned.__get__"]
 r = doctest.testmod(f)
 assert r.failed == 0 and r.attempted == 3, r
+
+class Knurled(f.Dial):
+    pass
+
+assert f.Dial.kind() == "Dial" and Knurled.kind() == "Knurled"

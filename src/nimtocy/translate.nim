@@ -1540,7 +1540,9 @@ proc collectProc(t: var Translator; n: PNode; pushed: Table[string, PNode];
   info.withGil = "withgil" in pr
   info.varargs = "varargs" in pr
   info.isProperty = "property" in pr
-  info.isStatic = "staticmethod" in pr
+  if "staticmethod" in pr:
+    t.fail(n, "a proc whose first parameter is `typedesc[C]` is a static " &
+      "method already: drop {.staticmethod.}")
   info.isClassMethod = "classmethod" in pr
   if "exceptval" in pr: info.exceptval = pr["exceptval"]
   if "exceptvalcheck" in pr:
@@ -1602,10 +1604,14 @@ proc collectProc(t: var Translator; n: PNode; pushed: Table[string, PNode];
     of "Posonly": kind = pkPosOnly
     of "typedesc":
       if i == 0 and tn.kind == nkBracketExpr:
+        # Nim's proc of a type (`C.f(x)`), which has no value when the
+        # program runs, is a static method. Python's class method, given
+        # the class it is called on (maybe a subclass), is marked, but for
+        # those Python makes so itself; `__new__` takes the class too.
         ownerName = identText(tn[1])
-        if not (info.isStatic or info.isClassMethod):
-          t.fail(defs, "a typedesc parameter needs {.staticmethod.} or " &
-            "{.classmethod.}")
+        if info.name in ["__init_subclass__", "__class_getitem__", "__new__"]:
+          info.isClassMethod = true
+        info.isStatic = not info.isClassMethod
         for nameNode in defs.sons[0..^3]:
           let pname = identText(nameNode)
           if info.isClassMethod:
@@ -1730,6 +1736,7 @@ proc collectProc(t: var Translator; n: PNode; pushed: Table[string, PNode];
     if info.extern == nil: info.decorators.add "@cython.cfunc"
   of pfCpdef: info.decorators.add "@cython.ccall"
   of pfDef: discard
+  if info.isStatic: info.decorators.add "@staticmethod"
   # `{.raises: [].}`: nothing escapes, which Cython spells `noexcept` (a
   # Python function always reports its exceptions).
   if owner != nil and (if n.kind == nkMethodDef: "base" notin pr
@@ -1789,8 +1796,11 @@ proc collectProc(t: var Translator; n: PNode; pushed: Table[string, PNode];
     of "cdivision": info.decorators.add "@cython.cdivision(True)"
     of "binding": info.decorators.add "@cython.binding(True)"
     of "property": info.decorators.add "@property"
-    of "staticmethod": info.decorators.add "@staticmethod"
-    of "classmethod": info.decorators.add "@classmethod"
+    of "classmethod":
+      if info.name == "__new__":
+        t.fail(n, "`=new` takes its class without {.classmethod.}, as " &
+          "Python's `__new__` does")
+      info.decorators.add "@classmethod"
     of "decorator":
       if p.kind == nkExprColonExpr: info.decorators.add "@" & t.exprCode(p[1])
     else: discard
