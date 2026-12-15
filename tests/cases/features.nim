@@ -1156,3 +1156,16 @@ proc newGreeter(name: PyStr): Greeter {.def.} =
 proc greeting(self: Greeter): PyStr {.def.} = "hello"
 proc greetTwice(self: Greeter): PyStr {.def.} =
   self.greeting() & ", " & self.greeting()
+
+# A property's getter dispatches statically too; its setter is Python's.
+type Gauge* = ref object of RootObj
+  raw: cint
+
+proc level(self: Gauge): cint {.def, property.} = self.raw
+proc `level=`(self: Gauge; v: cint) {.def.} = self.raw = v
+
+proc newGauge(): Gauge {.def.} = Gauge()
+
+proc bumped(g: Gauge): cint {.def.} =
+  g.level = g.level + 5
+  g.level

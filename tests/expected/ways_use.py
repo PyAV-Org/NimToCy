@@ -5,11 +5,11 @@ it imports them or not.
 
 import cython
 from cython.cimports.ways import Item
-from cython.cimports.ways import _Item_grown
+from cython.cimports.ways import _Item_label, _Item_size, _Item_grown
 
 
 def summary(item: Item):
-    return f"{item.label} ({item.size}) {item.describe()}"
+    return f"{_Item_label(item)} ({_Item_size(item)}) {item.describe()}"
 
 
 def grownBy(item: Item) -> cython.int:

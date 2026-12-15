@@ -257,6 +257,8 @@ type
       ## Nim overloads across modules: every `f` this module sees, each
       ## under its own Python name (an imported one as `module_f`)
     pxdExports: HashSet[string]        ## `export`ed cimported names
+    targets: HashSet[pointer]
+      ## the nodes assigned to: a property there is its setter's
     twinImports: OrderedTable[string, OrderedSet[string]]
       ## module -> the cdef functions of its classes' def procs called here
     scopes: seq[Table[string, Sym]]
@@ -313,17 +315,17 @@ const
 proc norm(s: string): string = nimIdentNormalize(s)
 
 proc staticDef(info: ProcInfo; owner: TypeInfo): bool =
-  ## Whether `info`, a proc of the class `owner`, is a `def` that Nim's
-  ## calls dispatch statically, to a cdef function of its body: not a
-  ## property, iterator, static or class method, special method, or one
+  ## Whether `info`, a proc of the class `owner`, is a `def` (or a
+  ## property's getter or setter) that Nim's calls dispatch statically, to
+  ## a cdef function of its body: not an iterator, static or class method,
+  ## special method, or one
   ## that takes `*args` or keyword-only arguments, which Cython's cdef
   ## functions can't.
   owner != nil and not owner.pyclass and not owner.foreign and
     info.flavor == pfDef and info.extern == nil and
-    not (info.isProperty or info.isSetter or info.isIter or info.isStatic or
-         info.isClassMethod) and
+    not (info.isIter or info.isStatic or info.isClassMethod) and
     not (info.name.startsWith("__") and info.name.endsWith("__")) and
-    info.decorators.len == 0 and
+    info.decorators.allIt(it in ["@property", "@" & info.name & ".setter"]) and
     info.params.allIt(it.kind == pkNormal)
 
 proc fail(t: var Translator; n: PNode; msg: string) =
@@ -1886,7 +1888,10 @@ proc collectProc(t: var Translator; n: PNode; pushed: Table[string, PNode];
       tw[] = info[]
       tw.twin = ""
       tw.isTwin = true
-      tw.name = "_" & owner.name & "_" & info.name
+      tw.isProperty = false
+      tw.isSetter = false
+      tw.name = "_" & owner.name & "_" & info.name &
+        (if info.isSetter: "_setter" else: "")
       tw.flavor = pfCdef
       tw.decorators = @["@cython.cfunc"]
       tw.isMethod = false
@@ -3570,7 +3575,11 @@ proc defResult(t: var Translator; n: PNode): bool =
     else: nil
   s != nil and s.kind in {syProc, syMethod} and s.flavor == pfDef and
     not s.isExtern and
-    not (n.kind in nkCallKinds and s.info != nil and s.info.twin.len > 0)
+    not (s.info != nil and s.info.twin.len > 0 and isClass(t.typeOfExpr(
+      if n.kind == nkDotExpr: n[0]
+      elif n[0].kind == nkDotExpr: n[0][0]
+      elif n.len > 1: n[1]
+      else: newNode(nkEmpty))))
     # (a call that goes to the proc's cdef function, of its C result)
 
 proc cValue(t: var Translator; n: PNode): bool =
@@ -4029,6 +4038,11 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
       let (prefix, g) = t.ufcsTarget(n[1], recvType, field)
       if g != nil:
         return (prefix & g.outName & "(" & t.ex(n[0]) & ")", atomPrec)
+    if m != nil and m.info != nil and m.info.isProperty and
+        isClass(recvType) and cast[pointer](n) notin t.targets:
+      # a property read: its getter's cdef function, as a call's
+      let twin = t.twinOf(m, [])
+      if twin.len > 0: return (twin & "(" & t.ex(n[0]) & ")", atomPrec)
     let name = if m != nil: m.outName else: safeName(field)
     (t.exPrec(n[0], atomPrec) & "." & name, atomPrec)
   of nkBracketExpr:
@@ -5301,6 +5315,7 @@ proc checkAssignable(t: var Translator; target: PNode) =
   ## As in Nim, a parameter is immutable: neither it nor a field or item of
   ## one held by value may be assigned. (Through a pointer, class instance
   ## or Python object, the field is not the parameter's own.)
+  t.targets.incl cast[pointer](target)   # assigned: no getter's call
   var n = target
   while true:
     case n.kind
@@ -5765,6 +5780,14 @@ proc plainStmt(t: var Translator; n: PNode; ind: int) =
     if n[0].kind in {nkPar, nkTupleConstr} and t.pyValue(n[1]):
       t.note(n, @["Exception"], "unpacking a Python value")
     t.fn.gcOk.add n[0]   # assigned, not read
+    if setter != nil and setter.info != nil and
+        isClass(t.typeOfExpr(n[0][0])):
+      # Nim's static dispatch: the setter's cdef function
+      let twin = t.twinOf(setter, [n[1]])
+      if twin.len > 0:
+        t.emit(ind, twin & "(" & t.ex(n[0][0]) & ", " &
+          t.argList([n[1]], setter.params, setter) & ")")
+        return
     let lhs = t.ex(n[0])
     let rhs = n[1]
     if rhs.kind in nkCallKinds and rhs.len == 3 and rhs[0].kind == nkIdent and
@@ -6761,7 +6784,9 @@ proc checkStaticOverrides(t: var Translator) =
   ## base. (Checked once every class, an imported base's too, is known.)
   for info in t.procs:
     let owner = if info.isMethod: t.types.getOrDefault(info.owner) else: nil
-    if owner == nil or info.twin.len == 0 or owner.base.len == 0: continue
+    if owner == nil or info.twin.len == 0 or owner.base.len == 0 or
+        info.isSetter:
+      continue   # (a setter's getter says it)
     let base = if owner.base in t.types: t.types[owner.base]
                else: t.foreignTypes.getOrDefault(owner.base)
     if base == nil: continue
@@ -6770,10 +6795,18 @@ proc checkStaticOverrides(t: var Translator) =
         (m.info.twin.len > 0 or m.info.isTwin or
          (m.info.flavor == pfDef and not m.info.isProperty and
           not m.info.isIter)):
-      t.fail(info.node, "proc " & info.name & " of class " & owner.name &
-        " has the name of a proc of a base class, " & base.name &
-        ", which Nim's calls through the base would run instead; declare " &
-        "both with `method` to override it, or rename one")
+      if info.isProperty:
+        # (Cython has no cdef properties: one can't be a `method`)
+        t.fail(info.node, "property " & info.name & " of class " &
+          owner.name & " has the name of a property of a base class, " &
+          base.name & ", which Nim's reads through the base would run " &
+          "instead; have " & base.name & "'s call a `method` that " &
+          owner.name & " overrides, or rename one")
+      else:
+        t.fail(info.node, "proc " & info.name & " of class " & owner.name &
+          " has the name of a proc of a base class, " & base.name &
+          ", which Nim's calls through the base would run instead; " &
+          "declare both with `method` to override it, or rename one")
 
 proc translate*(module: PNode; filename = "input.nim"; dir = "";
                 searchPaths: seq[string] = @[];

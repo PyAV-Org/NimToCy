@@ -372,3 +372,15 @@ g = LoudGreeter()
 assert g.greeting() == "HEY"
 assert g.greetTwice() == "hello, hello", g.greetTwice()
 assert f.newGreeter("bo").greeting() == "hello"
+
+
+class FixedGauge(f.Gauge):
+    @property
+    def level(self):
+        return 100
+
+
+gg = FixedGauge()
+assert gg.level == 100
+assert f.bumped(gg) == 5, f.bumped(gg)
+assert f.bumped(f.newGauge()) == 5

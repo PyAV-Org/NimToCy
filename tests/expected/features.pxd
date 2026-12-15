@@ -85,14 +85,21 @@ cdef class Roster:
 cdef class Greeter:
     cdef str name
 
+cdef class Gauge:
+    cdef int raw
+
 cpdef Square newSquare(double side, str name=*)
 cpdef long long sumTo(int n)
 cdef object bump(object x, object flag, object m)
+cdef int _Dial_turned(Dial self)
 cdef list _Stepper_walk(Stepper self)
+cdef int _Cell_down(Cell self)
 cdef int _Cell_downCall(Cell self)
 cdef tuple _Roster_upperNames(Roster self)
 cdef str _Greeter_greeting(Greeter self)
 cdef str _Greeter_greetTwice(Greeter self)
+cdef int _Gauge_level(Gauge self)
+cdef void _Gauge_level_setter(Gauge self, int v)
 
 cdef extern from *:
     """

@@ -10,25 +10,35 @@ from cython.cimports.libc.stdint import uint8_t
 @cython.cclass
 class Item:
     def __repr__(self):
-        return f"<Item {self.label} of {self.size}>"
+        return f"<Item {_Item_label(self)} of {_Item_size(self)}>"
 
     @property
     def size(self) -> cython.int:
-        return self.count
+        return _Item_size(self)
 
     @property
     def label(self):
-        if self.count:
-            return "some"
-        else:
-            return "none"
+        return _Item_label(self)
 
     def grown(self, by: cython.int) -> cython.int:
         return _Item_grown(self, by)
 
     def describe(self, **kwargs):
         name = kwargs.get("name") or "item"
-        return f"{name}: {self.size}"
+        return f"{name}: {_Item_size(self)}"
+
+
+@cython.cfunc
+def _Item_size(self: Item) -> cython.int:
+    return self.count
+
+
+@cython.cfunc
+def _Item_label(self: Item) -> str:
+    if self.count:
+        return "some"
+    else:
+        return "none"
 
 
 @cython.cfunc

@@ -325,7 +325,7 @@ class Widget:
 
         :type: int
         """
-        return 0
+        return _Widget_traitCount(self)
 
     @property
     def pinnedBy(self):
@@ -333,7 +333,7 @@ class Widget:
 
         :type: str, never empty
         """
-        return "someone"
+        return _Widget_pinnedBy(self)
 
     def drain(self) -> cython.Py_ssize_t:
         return _Widget_drain(self)
@@ -365,12 +365,22 @@ class Gadget(Widget):
 
 
 @cython.cfunc
+def _Widget_traitCount(self: Widget | None) -> cython.Py_ssize_t:
+    return 0
+
+
+@cython.cfunc
+def _Widget_pinnedBy(self: Widget | None) -> str:
+    return "someone"
+
+
+@cython.cfunc
 def _Widget_drain(self: Widget | None) -> cython.Py_ssize_t:
     result: cython.Py_ssize_t = 0
     n: cython.Py_ssize_t
-    while (who := self.pinnedBy) != "":
+    while (who := _Widget_pinnedBy(self)) != "":
         result += len(who)
-        if (n := self.traitCount) > 3:
+        if (n := _Widget_traitCount(self)) > 3:
             break
     return result
 
@@ -386,7 +396,7 @@ def assign(prop: object, target: Widget, value: object):
 
 @cython.cfunc
 def _Widget_add(self: Widget | None, n: cython.Py_ssize_t) -> cython.Py_ssize_t:
-    return self.traitCount + n
+    return _Widget_traitCount(self) + n
 
 
 @cython.cfunc
@@ -1076,7 +1086,12 @@ class Dial:
 
         :type: int
         """
-        return self.turns
+        return _Dial_turned(self)
+
+
+@cython.cfunc
+def _Dial_turned(self: Dial) -> cython.int:
+    return self.turns
 
 
 @cython.cfunc
@@ -1321,10 +1336,15 @@ def truncated64(a: int64_t, b: int64_t):
 class Cell:
     @property
     def down(self) -> cython.int:
-        return self.y
+        return _Cell_down(self)
 
     def downCall(self) -> cython.int:
         return _Cell_downCall(self)
+
+
+@cython.cfunc
+def _Cell_down(self: Cell) -> cython.int:
+    return self.y
 
 
 @cython.cfunc
@@ -1335,7 +1355,7 @@ def _Cell_downCall(self: Cell) -> cython.int:
 def divOfObjects(c: Cell, shape: object):
     height = shape[0]
     height = height * 2 // 3
-    return (c.down // 16, cython.cdiv(_Cell_downCall(c), 16), height, shape[0] * 2 // 3)
+    return (cython.cdiv(_Cell_down(c), 16), cython.cdiv(_Cell_downCall(c), 16), height, shape[0] * 2 // 3)
 
 
 def newCell(y: cython.int):
@@ -1491,3 +1511,33 @@ def _Greeter_greeting(self: Greeter) -> str:
 @cython.cfunc
 def _Greeter_greetTwice(self: Greeter) -> str:
     return _Greeter_greeting(self) + ", " + _Greeter_greeting(self)
+
+
+@cython.cclass
+class Gauge:
+    @property
+    def level(self) -> cython.int:
+        return _Gauge_level(self)
+
+    @level.setter
+    def level(self, v: cython.int):
+        _Gauge_level_setter(self, v)
+
+
+@cython.cfunc
+def _Gauge_level(self: Gauge) -> cython.int:
+    return self.raw
+
+
+@cython.cfunc
+def _Gauge_level_setter(self: Gauge, v: cython.int) -> cython.void:
+    self.raw = v
+
+
+def newGauge():
+    return Gauge()
+
+
+def bumped(g: Gauge) -> cython.int:
+    _Gauge_level_setter(g, _Gauge_level(g) + 5)
+    return _Gauge_level(g)

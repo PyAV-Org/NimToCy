@@ -1,0 +1,2 @@
+overrides.nim(11, 1) Error: proc close of class Sub has the name of a proc of a base class, Base, which Nim's calls through the base would run instead; declare both with `method` to override it, or rename one
+overrides.nim(12, 1) Error: property label of class Sub has the name of a property of a base class, Base, which Nim's reads through the base would run instead; have Base's call a `method` that Sub overrides, or rename one
