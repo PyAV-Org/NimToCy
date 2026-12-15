@@ -1294,3 +1294,12 @@ def newCell(y: cython.int):
     result: Cell = Cell()
     result.y = y
     return result
+
+
+def floatPlusObjects(xs: list) -> cython.double:
+    result: cython.double = 0.5
+    for x in xs:
+        result += x
+        result -= x * 0.5
+        result *= 1.0
+    return result

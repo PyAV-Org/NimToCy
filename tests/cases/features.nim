@@ -1009,3 +1009,11 @@ proc divOfObjects(c: Cell; shape: PyObject): PyTuple {.def.} =
 proc newCell(y: cint): Cell {.def.} =
   result = Cell()
   result.y = y
+
+# a C float and an object: C's arithmetic when the object is a float
+proc floatPlusObjects(xs: PyList): float {.def.} =
+  result = 0.5
+  for x in xs:
+    result += x
+    result -= x * 0.5
+    result *= 1.0

@@ -325,3 +325,21 @@ assert f.truncated64(-(2**40) - 1, 2**20) == (-(2**20), -1)
 
 
 assert f.divOfObjects(f.newCell(40), (9,)) == (2, 2, 6, 6)
+
+
+class Loud(float):
+    def __radd__(self, other):
+        return 100.0
+
+    def __rsub__(self, other):
+        return other - float(self)
+
+
+assert f.floatPlusObjects([1.0, 2, 4.0]) == 0.5 + 0.5 + 1 + 2.0
+assert f.floatPlusObjects([Loud(3.0)]) == 100.0 - 1.5
+try:
+    f.floatPlusObjects(["x"])
+except TypeError:
+    pass
+else:
+    raise AssertionError

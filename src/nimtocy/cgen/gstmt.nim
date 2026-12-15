@@ -396,8 +396,21 @@ proc augAssign(g: Gen; s: Stmt) =
     if t.b.kind != ekSlice: pin(t.b)
   let cur = g.expr(t)
   let v = g.expr(s.value)
+  # A C double and an object that is a float: C's arithmetic, as Python's
+  # float's is, with no float made for the double
+  let fast = t.kind == ekName and g.findLocal(t.s) != nil and
+    cur.ty.kind == tFloat and s.op in ["+", "-", "*"] and v.ty.isObj and
+    v.ty.cls == nil and v.ty.builtin in ["", "float"]
+  if fast:
+    g.ln "if (PyFloat_CheckExact(" & v.c & ")) {"
+    g.ln "  " & cur.c & " = " & cur.c & " " & s.op & " PyFloat_AsDouble(" &
+      v.c & ");"
+    if v.owned and v.tmp.len > 0:
+      g.ln "  Py_DECREF(" & v.tmp & "); " & v.tmp & " = NULL;"
+    g.ln "} else {"
   let r = g.binop(s.op, cur, v, s.line, inplace = true)
   g.assignTo(t, r, s.line)
+  if fast: g.ln "}"
   for k in keys: g.pinned.del k
   for i in countdown(held.high, 0): g.release(held[i])
 
