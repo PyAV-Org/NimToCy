@@ -29,7 +29,7 @@ def evens(limit: cython.int):
     if limit <= 0:
         return
     for i in range(limit):
-        if i % 2 == 0:
+        if cython.cmod(i, 2) == 0:
             yield i
 
 

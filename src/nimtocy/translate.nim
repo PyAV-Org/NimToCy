@@ -1793,7 +1793,9 @@ proc collectProc(t: var Translator; n: PNode; pushed: Table[string, PNode];
           "class, as Cython requires; mark " & owner.name &
           " {.final.}, or make the method cdef")
       info.decorators.add "@cython.final"
-    of "cdivision": info.decorators.add "@cython.cdivision(True)"
+    of "cdivision":
+      t.fail(n, "`{.cdivision.}` is gone: `div` and `mod` are C's " &
+        "already, as Nim's are")
     of "binding": info.decorators.add "@cython.binding(True)"
     of "property": info.decorators.add "@property"
     of "classmethod":
@@ -4088,6 +4090,10 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
     let rt = t.typeOfExpr(n[2])
     if op == "+" and (isText(n[1], lt) or isText(n[2], rt)):
       t.fail(n, "strings are concatenated with `&`, not `+`")
+    if op in ["div", "mod"] and not t.pyValue(n[1]) and not t.pyValue(n[2]):
+      # Nim's: C's `/` and `%`, which truncate, and check nothing
+      return ("cython." & (if op == "div": "cdiv(" else: "cmod(") &
+        t.exPrec(n[1], 0, rt) & ", " & t.exPrec(n[2], 0, lt) & ")", atomPrec)
     # Nim's `shl`/`shr` bind like `*`; Python's shifts bind looser than `+`.
     let need = if op in ["shl", "shr"]: 10 else: prec
     let l = t.exPrec(n[1], need, rt)

@@ -316,3 +316,9 @@ assert list(f.Walker().walk(f.Stepper(), f.Stepper())) == [1, 1]
 
 assert f.namedLike(b"abc") is True
 assert f.namedLike(b"x") is False
+
+
+assert f.truncated(-7, 2) == (-3, -1)
+assert f.truncated(7, -2) == (-3, 1)
+assert f.truncated(-7, -2) == (3, -1)
+assert f.truncated64(-(2**40) - 1, 2**20) == (-(2**20), -1)

@@ -102,7 +102,6 @@ template annotation*(doc: string) {.pragma.}   ## class attribute annotation
 template decorator*(d: untyped) {.pragma.}     ## any other `@decorator`
 template exceptval*(v: untyped) {.pragma.}     ## `except v`
 template exceptvalCheck*(v: untyped) {.pragma.} ## `except? v`
-template cdivision*() {.pragma.}     ## `@cython.cdivision(True)`
 template binding*() {.pragma.}       ## `@cython.binding(True)`
 template anonymous*() {.pragma.}     ## anonymous extern enum
 template incompleteEnum*() {.pragma.} ## extern enum with no listed values

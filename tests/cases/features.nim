@@ -988,3 +988,7 @@ proc sameName(p: ptr Const[cchar]; value: PyObject): bool =
   p != nil and p == value and value == p
 
 proc namedLike(value: PyObject): bool {.def.} = sameName("abc", value)
+
+# `div` and `mod` of C integers are Nim's: C's, which truncate
+proc truncated(a, b: cint): PyTuple {.def.} = (a div b, a mod b)
+proc truncated64(a, b: int64): PyTuple {.def.} = (a div b, a mod b)

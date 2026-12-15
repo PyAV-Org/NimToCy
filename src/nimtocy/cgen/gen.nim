@@ -59,7 +59,7 @@ type
     ty: Ty              ## how C calls it
     params: seq[PInfo]
     vararg, kwarg: string
-    isGen, isStatic, isClassMethod, isProperty, nogil, cdivision: bool
+    isGen, isStatic, isClassMethod, isProperty, nogil: bool
     inline, nested: bool
     setterOf: string
     others: seq[Expr]   ## decorators that are applied as Python does
@@ -95,7 +95,7 @@ type
     isGen: bool
     resumes: int
     nogil: int          ## > 0: the GIL is released
-    nogilFn, cdivision: bool
+    nogilFn: bool
     ind: int
     dry: bool
     parent: Fn

@@ -1,0 +1,1 @@
+cdivision.nim(1, 1) Error: `{.cdivision.}` is gone: `div` and `mod` are C's already, as Nim's are

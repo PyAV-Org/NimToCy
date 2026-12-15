@@ -58,9 +58,6 @@ proc newFuncInfo(g: Gen; node: Stmt; cls: ClassInfo = nil;
         else:
           excVal = g.constC(d.list[0])
           exc = if check: xCheck else: xValue
-      of "cdivision":
-        fi.cdivision = d.list.len == 0 or
-          (d.list[0].kind == ekConst and d.list[0].s == "True")
       else: discard
     elif d.kind == ekName and d.s == "property" and cls != nil:
       fi.isProperty = true
@@ -204,7 +201,7 @@ proc genFunction(g: Gen; fi: FuncInfo) =
   let outer = g.fn
   let fn = Fn(kind: scFunc, info: fi, qual: fi.qual, ret: fi.ty.base,
     exc: fi.ty.exc, excVal: fi.ty.excVal, cls: fi.cls, parent: outer,
-    isGen: fi.isGen, nogilFn: fi.nogil, cdivision: fi.cdivision,
+    isGen: fi.isGen, nogilFn: fi.nogil,
     pyclassVar: fi.pyclass, errLabel: "__ntc_Lerr", ind: 1)
   g.fn = fn
   for cap in fi.captures:

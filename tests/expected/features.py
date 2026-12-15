@@ -140,7 +140,7 @@ def safeDiv(a: cython.int, b: cython.int) -> cython.int:
     try:
         if b == 0:
             raise ValueError("division by zero")
-        result = a // b
+        result = cython.cdiv(a, b)
     except ValueError as e:
         result = -1
     finally:
@@ -665,9 +665,9 @@ def knobOf(level: cython.Py_ssize_t):
 
 @cython.cfunc
 def checkedHalf(n: cython.int) -> cython.int:
-    if n % 2 != 0:
+    if cython.cmod(n, 2) != 0:
         raise ValueError("odd")
-    return n // 2
+    return cython.cdiv(n, 2)
 
 
 @cython.cfunc
@@ -1004,7 +1004,7 @@ class Countdown:
         return self.left * by
 
     def __floordiv__(self, other: cython.int) -> cython.int:
-        return self.left // other
+        return cython.cdiv(self.left, other)
 
     def __format__(self, spec: str):
         return "countdown:" + spec
@@ -1263,3 +1263,11 @@ def sameName(p: cython.pointer[cython.const[cython.char]], value: object) -> c_b
 
 def namedLike(value: object) -> c_bool:
     return sameName("abc", value)
+
+
+def truncated(a: cython.int, b: cython.int):
+    return (cython.cdiv(a, b), cython.cmod(a, b))
+
+
+def truncated64(a: int64_t, b: int64_t):
+    return (cython.cdiv(a, b), cython.cmod(a, b))

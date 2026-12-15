@@ -369,7 +369,7 @@ const
     ">": "Py_GT", ">=": "Py_GE"}.toTable
 
 proc zeroCheck(g: Gen; b: Val; line: int; msg: string) =
-  if g.fn.cdivision or (b.litKind in {'i', 'f'} and b.lit.strip(chars = {'0', '.'}).len > 0):
+  if (b.litKind in {'i', 'f'} and b.lit.strip(chars = {'0', '.'}).len > 0):
     return
   g.ln "if (__ntc_unlikely(" & b.c & " == 0)) { __ntc_zero_div(" & cstr(msg) &
     "); " & g.fail(line)[2 .. ^1]
@@ -379,8 +379,10 @@ proc intWithC(g: Gen; o, c: Val): bool =
   o.ty.isObj and o.ty.cls == nil and o.ty.builtin in ["", "int"] and
     c.ty.kind == tInt and not c.ty.isUcs4 and (not c.ty.unsigned or c.ty.rank < 8)
 
-proc binop(g: Gen; op: string; a, b: Val; line: int; inplace = false): Val =
-  ## `a op b`. Gives back what `a` and `b` held.
+proc binop(g: Gen; op: string; a, b: Val; line: int; inplace = false;
+           cdiv = false): Val =
+  ## `a op b`. Gives back what `a` and `b` held. With `cdiv`, `//` and `%`
+  ## of numbers are C's: they truncate, and check nothing.
   let at = "(" & $line & ", 0) Error: "
   if a.ty.isNum and b.ty.isNum and op != "@":
     var ty = promote(a.ty, b.ty)
@@ -393,18 +395,18 @@ proc binop(g: Gen; op: string; a, b: Val; line: int; inplace = false): Val =
       if ty.kind != tFloat: ty = doubleTy
       c = "((" & cDecl(ty) & ")" & a.c & " / (" & cDecl(ty) & ")" & b.c & ")"
     of "//":
-      g.zeroCheck(b, line, "integer division or modulo by zero")
+      if not cdiv: g.zeroCheck(b, line, "integer division or modulo by zero")
       if ty.kind == tFloat: c = "floor(" & a.c & " / " & b.c & ")"
-      elif ty.unsigned or g.fn.cdivision:
+      elif ty.unsigned or cdiv:
         c = "((" & cDecl(ty) & ")" & a.c & " / (" & cDecl(ty) & ")" & b.c & ")"
       else:
         c = "((" & cDecl(ty) & ")__ntc_fdiv(" & a.c & ", " & b.c & "))"
     of "%":
-      g.zeroCheck(b, line, "integer division or modulo by zero")
+      if not cdiv: g.zeroCheck(b, line, "integer division or modulo by zero")
       if ty.kind == tFloat:
-        c = if g.fn.cdivision: "fmod(" & a.c & ", " & b.c & ")"
+        c = if cdiv: "fmod(" & a.c & ", " & b.c & ")"
             else: "__ntc_dmod(" & a.c & ", " & b.c & ")"
-      elif ty.unsigned or g.fn.cdivision:
+      elif ty.unsigned or cdiv:
         c = "((" & cDecl(ty) & ")" & a.c & " % (" & cDecl(ty) & ")" & b.c & ")"
       else:
         c = "((" & cDecl(ty) & ")__ntc_fmod(" & a.c & ", " & b.c & "))"
@@ -1049,6 +1051,14 @@ proc call(g: Gen; e: Expr; want: Ty): Val =
         g.later(v)
         return Val(c: "sizeof(" & v.c & ")", ty: sizeTy)
       return Val(c: "sizeof(" & v.c & ")", ty: sizeTy, tmp: v.tmp)
+    of "cdiv", "cmod":
+      # C's `/` and `%`: they truncate, and check nothing
+      if e.list.len != 2: err(e, "cython." & f.s & " takes two values")
+      let a = g.expr(e.list[0])
+      let b = g.expr(e.list[1])
+      if not (a.ty.isNum and b.ty.isNum):
+        err(e, "cython." & f.s & " of a Python object")
+      return g.binop(if f.s == "cdiv": "//" else: "%", a, b, at, cdiv = true)
     of "declare":
       if e.list.len == 2:
         let ty = g.annTy(e.list[0])
