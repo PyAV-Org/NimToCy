@@ -76,6 +76,9 @@ cdef class Stepper:
 cdef class Walker:
     cdef int n
 
+cdef class Cell:
+    cdef int y
+
 cpdef Square newSquare(double side, str name=*)
 cpdef long long sumTo(int n)
 cdef object bump(object x, object flag, object m)

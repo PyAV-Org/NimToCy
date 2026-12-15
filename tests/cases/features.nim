@@ -992,3 +992,20 @@ proc namedLike(value: PyObject): bool {.def.} = sameName("abc", value)
 # `div` and `mod` of C integers are Nim's: C's, which truncate
 proc truncated(a, b: cint): PyTuple {.def.} = (a div b, a mod b)
 proc truncated64(a, b: int64): PyTuple {.def.} = (a div b, a mod b)
+
+# A def proc's result, a def property, and arithmetic of an object with a
+# literal are objects to Cython: `div` of them is Python's.
+type Cell* {.final.} = ref object of RootObj
+  y: cint
+
+proc down(self: Cell): cint {.def, property.} = self.y
+proc downCall(self: Cell): cint {.def.} = self.y
+
+proc divOfObjects(c: Cell; shape: PyObject): PyTuple {.def.} =
+  var height = shape[0]
+  height = height * 2 div 3
+  (c.down div 16, c.downCall() div 16, height, shape[0] * 2 div 3)
+
+proc newCell(y: cint): Cell {.def.} =
+  result = Cell()
+  result.y = y

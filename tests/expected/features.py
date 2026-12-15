@@ -1271,3 +1271,26 @@ def truncated(a: cython.int, b: cython.int):
 
 def truncated64(a: int64_t, b: int64_t):
     return (cython.cdiv(a, b), cython.cmod(a, b))
+
+
+@cython.final
+@cython.cclass
+class Cell:
+    @property
+    def down(self) -> cython.int:
+        return self.y
+
+    def downCall(self) -> cython.int:
+        return self.y
+
+
+def divOfObjects(c: Cell, shape: object):
+    height = shape[0]
+    height = height * 2 // 3
+    return (c.down // 16, c.downCall() // 16, height, shape[0] * 2 // 3)
+
+
+def newCell(y: cython.int):
+    result: Cell = Cell()
+    result.y = y
+    return result

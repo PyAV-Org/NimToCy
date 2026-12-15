@@ -359,6 +359,7 @@ proc noteIter(t: var Translator; iter: PNode)
 proc noteSym(t: var Translator; n: PNode; s: Sym; why: string)
 proc setterOf(t: var Translator; target: PNode): Sym
 proc surelyPython(t: var Translator; n: PNode): bool
+proc cValue(t: var Translator; n: PNode): bool
 proc noteConvert(t: var Translator; n: PNode; expected: CyType)
 
 const floatConsts = [("Inf", "INFINITY"), ("NegInf", "(-INFINITY)"),
@@ -3488,6 +3489,30 @@ proc noteConvert(t: var Translator; n: PNode; expected: CyType) =
   if t.surelyPython(n):
     t.note(n, @["Exception"], "taking a Python value as " & pyAnn(et))
 
+proc defResult(t: var Translator; n: PNode): bool =
+  ## Whether `n` is what a def proc returns, or a def property: a Python
+  ## object to Cython, whatever the proc declares.
+  let s =
+    if n.kind in nkCallKinds: t.calleeSym(n)
+    elif n.kind == nkDotExpr: t.calleeSym(newTree(nkCall, n))
+    else: nil
+  s != nil and s.kind in {syProc, syMethod} and s.flavor == pfDef and
+    not s.isExtern
+
+proc cValue(t: var Translator; n: PNode): bool =
+  ## Whether Cython takes `n` for a C number. (What this module types as a
+  ## C number may still be an object there: `x * 2` of an object `x`.)
+  case n.kind
+  of nkCharLit..nkUInt64Lit, nkFloatLit..nkFloat128Lit: true
+  of nkPar: n.len == 1 and t.cValue(n[0])
+  of nkPrefix: identText(n[0]) in ["-", "+", "not"] and t.cValue(n[1])
+  of nkInfix:
+    if identText(n[0]) in ["+", "-", "*", "div", "mod", "shl", "shr", "and",
+        "or", "xor"]:
+      t.cValue(n[1]) and t.cValue(n[2])
+    else: not t.pyValue(n)
+  else: not t.defResult(n) and not t.pyValue(n)
+
 proc surelyPython(t: var Translator; n: PNode): bool =
   ## Whether `n` is surely a Python object: typed as one, an untyped local,
   ## a name imported from Python, or what a call into Python returns.
@@ -4087,7 +4112,7 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
     let rt = t.typeOfExpr(n[2])
     if op == "+" and (isText(n[1], lt) or isText(n[2], rt)):
       t.fail(n, "strings are concatenated with `&`, not `+`")
-    if op in ["div", "mod"] and not t.pyValue(n[1]) and not t.pyValue(n[2]):
+    if op in ["div", "mod"] and t.cValue(n[1]) and t.cValue(n[2]):
       # Nim's: C's `/` and `%`, which truncate, and check nothing
       return ("cython." & (if op == "div": "cdiv(" else: "cmod(") &
         t.exPrec(n[1], 0, rt) & ", " & t.exPrec(n[2], 0, lt) & ")", atomPrec)

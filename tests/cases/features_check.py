@@ -322,3 +322,6 @@ assert f.truncated(-7, 2) == (-3, -1)
 assert f.truncated(7, -2) == (-3, 1)
 assert f.truncated(-7, -2) == (3, -1)
 assert f.truncated64(-(2**40) - 1, 2**20) == (-(2**20), -1)
+
+
+assert f.divOfObjects(f.newCell(40), (9,)) == (2, 2, 6, 6)
