@@ -15,41 +15,76 @@ class Shelf:
         self.extra = extra
 
     def add(self, name: str):
-        if name not in KNOWN:
-            warnings.warn("unknown name")
-        self.names.append(name)
+        _Shelf_add(self, name)
 
     def known(self):
-        kept = [name for name in self.names if name in KNOWN]
-        return kept
+        return _Shelf_known(self)
 
     def lengths(self):
-        result: dict = {name: len(name) for name in self.names}
-        return result
+        return _Shelf_lengths(self)
 
     def total(self):
-        return sum((len(name) for name in self.names))
+        return _Shelf_total(self)
 
     def mixed(self):
-        return [1, "two", self.extra, (3, "four")]
+        return _Shelf_mixed(self)
 
     def table(self):
-        return {"count": len(self.names), "extra": self.extra}
+        return _Shelf_table(self)
 
     def must(self, name: str):
-        try:
-            return self.names[self.names.index(name)]
-        except ValueError:
-            raise KeyError(name) from None
+        return _Shelf_must(self, name)
 
 
 KNOWN = {"a", "b", "c"}
+
+
+@cython.cfunc
+def _Shelf_add(self: Shelf | None, name: str) -> cython.void:
+    if name not in KNOWN:
+        warnings.warn("unknown name")
+    self.names.append(name)
+
+
+@cython.cfunc
+def _Shelf_known(self: Shelf | None) -> list:
+    kept = [name for name in self.names if name in KNOWN]
+    return kept
+
+
+@cython.cfunc
+def _Shelf_lengths(self: Shelf | None) -> dict:
+    result: dict = {name: len(name) for name in self.names}
+    return result
+
+
+@cython.cfunc
+def _Shelf_total(self: Shelf | None) -> object:
+    return sum((len(name) for name in self.names))
+
+
+@cython.cfunc
+def _Shelf_mixed(self: Shelf | None) -> list:
+    return [1, "two", self.extra, (3, "four")]
+
+
+@cython.cfunc
+def _Shelf_table(self: Shelf | None) -> dict:
+    return {"count": len(self.names), "extra": self.extra}
 
 
 def same(a, b):
     if a is None:
         return b is None
     return a is b and a is not None
+
+
+@cython.cfunc
+def _Shelf_must(self: Shelf | None, name: str) -> str:
+    try:
+        return self.names[self.names.index(name)]
+    except ValueError:
+        raise KeyError(name) from None
 
 
 def grid(n: cython.int):

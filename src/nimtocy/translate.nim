@@ -75,6 +75,9 @@ type
     escapes: bool
 
   ProcInfo = ref object
+    twin: string             ## a `def` proc of a class: the cdef function
+                             ## Nim's calls go to (static dispatch)
+    isTwin: bool             ## that cdef function itself
     hasRaises: bool          ## `{.raises: [...].}` given
     raisesFrom: string       ## the overridden method it inherits them from
     raises: seq[string]      ## its exceptions, by Python name
@@ -305,6 +308,20 @@ const
 # helpers
 
 proc norm(s: string): string = nimIdentNormalize(s)
+
+proc staticDef(info: ProcInfo; owner: TypeInfo): bool =
+  ## Whether `info`, a proc of the class `owner`, is a `def` that Nim's
+  ## calls dispatch statically, to a cdef function of its body: not a
+  ## property, iterator, static or class method, special method, or one
+  ## that takes `*args` or keyword-only arguments, which Cython's cdef
+  ## functions can't.
+  owner != nil and not owner.pyclass and not owner.foreign and
+    info.flavor == pfDef and info.extern == nil and
+    not (info.isProperty or info.isSetter or info.isIter or info.isStatic or
+         info.isClassMethod) and
+    not (info.name.startsWith("__") and info.name.endsWith("__")) and
+    info.decorators.len == 0 and
+    info.params.allIt(it.kind == pkNormal)
 
 proc fail(t: var Translator; n: PNode; msg: string) =
   let (line, col) = if n != nil: (lineOf(n), colOf(n)) else: (0, 0)
@@ -1496,7 +1513,8 @@ proc shownName(info: ProcInfo): string =
   var written = info.nimName
   if written == info.name and isDunder(written) and written[2..^3] in pyHooks:
     written = "=" & written[2..^3]   # `=eq` reads back as `__eq__`
-  if written == info.name or (info.isSetter and written == info.name & "="):
+  if written == info.name or (info.isSetter and written == info.name & "=") or
+      info.isTwin:
     "`" & written & "`"
   elif isDunder(info.name): "`" & written & "` (" & info.name & ")"
   else: "`" & written & "` (exported as " & info.name & ")"
@@ -1838,6 +1856,23 @@ proc collectProc(t: var Translator; n: PNode; pushed: Table[string, PNode];
     info.sym.kind = syMethod
     if not nested and not t.uniqueMember(n, owner, info): return
     if not nested: owner.methods.add info   # a closure is no member
+    if staticDef(info, owner) and not nested:
+      # The body is a cdef function, which Nim's calls of the proc go to; the
+      # Python method calls it.
+      let tw = ProcInfo()
+      tw[] = info[]
+      tw.twin = ""
+      tw.isTwin = true
+      tw.name = "_" & owner.name & "_" & info.name
+      tw.flavor = pfCdef
+      tw.decorators = @["@cython.cfunc"]
+      tw.isMethod = false
+      tw.owner = ""
+      tw.exported = false
+      tw.sym = Sym(kind: syProc, outName: tw.name, typ: info.ret,
+        params: info.sym.params, flavor: pfCdef, info: tw)
+      info.twin = tw.name
+      t.procs.add tw
   elif not nested:
     let k = norm(identText(n[0]))
     let prev = t.globals.getOrDefault(k)
@@ -3511,7 +3546,9 @@ proc defResult(t: var Translator; n: PNode): bool =
     elif n.kind == nkDotExpr: t.calleeSym(newTree(nkCall, n))
     else: nil
   s != nil and s.kind in {syProc, syMethod} and s.flavor == pfDef and
-    not s.isExtern
+    not s.isExtern and
+    not (n.kind in nkCallKinds and s.info != nil and s.info.twin.len > 0)
+    # (a call that goes to the proc's cdef function, of its C result)
 
 proc cValue(t: var Translator; n: PNode): bool =
   ## Whether Cython takes `n` for a C number. (What this module types as a
@@ -4277,6 +4314,12 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
         # UFCS: `x.f(y)` calls the module-level proc `f(x, y)`.
         return (prefix & g.outName & "(" & t.argList(@[recv] & args, g.params, g) &
           ")", atomPrec)
+    if m != nil and m.kind == syMethod and m.info != nil and
+        m.info.twin.len > 0 and isClass(recvType):
+      # Nim's static dispatch: the cdef function of the proc's body
+      return (m.info.twin & "(" & t.ex(recv) &
+        (if args.len > 0: ", " & t.argList(args, m.params, m) else: "") & ")",
+        atomPrec)
     let name = if m != nil: m.outName else: safeName(fname)
     let params = if m != nil: m.params else: @[]
     return (t.exPrec(recv, atomPrec) & "." & name & "(" &
@@ -4391,6 +4434,11 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
       # `f(x)`: a proc of an imported module whose first parameter takes x
       (prefix, s) = t.ufcsTarget(callee, ty, fname)
   if s != nil and s.kind in {syProc, syMethod}:
+    if s.kind == syMethod and args.len > 0 and s.info != nil and
+        s.info.twin.len > 0 and isClass(t.typeOfExpr(args[0])):
+      return (s.info.twin & "(" & t.ex(args[0]) &
+        (if args.len > 1: ", " & t.argList(args[1..^1], s.params, s) else: "") &
+        ")", atomPrec)
     if s.kind == syMethod and args.len > 0:
       return (t.exPrec(args[0], atomPrec) & "." & s.outName & "(" &
         t.argList(args[1..^1], s.params, s) & ")", atomPrec)
@@ -4400,6 +4448,11 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
     # `f(x)` is `x.f()` when `x` is of a known class with a method `f`
     let ti = t.typeInfoOf(t.typeOfExpr(args[0]))
     let m = if ti != nil: t.memberOf(ti, fname) else: nil
+    if m != nil and m.kind == syMethod and m.info != nil and
+        m.info.twin.len > 0:
+      return (m.info.twin & "(" & t.ex(args[0]) &
+        (if args.len > 1: ", " & t.argList(args[1..^1], m.params, m) else: "") &
+        ")", atomPrec)
     if m != nil and m.kind == syMethod:
       return (t.exPrec(args[0], atomPrec) & "." & m.outName & "(" &
         t.argList(args[1..^1], m.params, m) & ")", atomPrec)
@@ -6134,9 +6187,17 @@ proc emitProc(t: var Translator; info: ProcInfo; ind: int) =
     not t.fn.usesResult and not info.isIter
   let saved = move t.lines
   t.lines = @[]
-  t.stmtSeq(stmts, ind + 1, tail = implicitReturn)
-  if t.fn.usesResult and (stmts.len == 0 or lastStmt(n[6]).kind != nkReturnStmt):
-    t.emit(ind + 1, "return result")
+  if info.twin.len > 0:
+    # Python's method: the cdef function of its body, which Nim calls
+    t.fn.usesResult = false
+    let call = info.twin & "(" &
+      info.params.mapIt(safeName(it.name)).join(", ") & ")"
+    t.emit(ind + 1, (if info.ret == nil and not info.autoRet: call
+                     else: "return " & call))
+  else:
+    t.stmtSeq(stmts, ind + 1, tail = implicitReturn)
+    if t.fn.usesResult and (stmts.len == 0 or lastStmt(n[6]).kind != nkReturnStmt):
+      t.emit(ind + 1, "return result")
   var bodyLines = move t.lines
   t.lines = saved
 
@@ -6166,6 +6227,7 @@ proc emitProc(t: var Translator; info: ProcInfo; ind: int) =
   if doc.len > 0 and info.name in slotOnlyDocs and owner != nil and
       not owner.pyclass:
     t.slotDocs = true   # see `slotDocsPragma`
+  if info.isTwin: doc = ""   # (the Python method's)
   if doc.len > 0:
     # A documented property says what it returns: `:type:`, from its return
     # type, unless the comment already has one.
@@ -6669,6 +6731,26 @@ proc stmtSeq(t: var Translator; n: seq[PNode]; ind: int; tail: bool) =
     if tail and last == n.len - 1: t.tailStmt(s, ind) else: t.stmt(s, ind)
     i = last + 1
 
+proc checkStaticOverrides(t: var Translator) =
+  ## Nim dispatches a proc by the type its caller declares: a subclass's
+  ## proc of the name of a base class's would never be reached through the
+  ## base. (Checked once every class, an imported base's too, is known.)
+  for info in t.procs:
+    let owner = if info.isMethod: t.types.getOrDefault(info.owner) else: nil
+    if owner == nil or info.twin.len == 0 or owner.base.len == 0: continue
+    let base = if owner.base in t.types: t.types[owner.base]
+               else: t.foreignTypes.getOrDefault(owner.base)
+    if base == nil: continue
+    let m = t.memberOf(base, info.name)
+    if m != nil and m.kind == syMethod and m.info != nil and
+        (m.info.twin.len > 0 or m.info.isTwin or
+         (m.info.flavor == pfDef and not m.info.isProperty and
+          not m.info.isIter)):
+      t.fail(info.node, "proc " & info.name & " of class " & owner.name &
+        " has the name of a proc of a base class, " & base.name &
+        ", which Nim's calls through the base would run instead; declare " &
+        "both with `method` to override it, or rename one")
+
 proc translate*(module: PNode; filename = "input.nim"; dir = "";
                 searchPaths: seq[string] = @[];
                 defines: seq[string] = @[]): TranslateResult =
@@ -6688,6 +6770,7 @@ proc translate*(module: PNode; filename = "input.nim"; dir = "";
   t.fuseLoops(module)
   t.checkHookNames(module)
   t.collect(module)
+  t.checkStaticOverrides()
 
   var pxd: seq[string]
   for inc in t.includes: pxd.add "include " & strLit(inc & ".pxd")

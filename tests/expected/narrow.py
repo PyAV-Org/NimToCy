@@ -12,11 +12,15 @@ class Crate:
         self.n = n
 
     def size(self) -> cython.int:
-        return self.n
+        return _Crate_size(self)
 
     def drain(self, other: object):
-        self.read(1)
-        return other.read(1).close()
+        return _Crate_drain(self, other)
+
+
+@cython.cfunc
+def _Crate_size(self: Crate | None) -> cython.int:
+    return self.n
 
 
 def order(v: object) -> cython.int:
@@ -47,6 +51,12 @@ def make(*args, **kwargs):
     return Crate(*args, **kwargs)
 
 
+@cython.cfunc
+def _Crate_drain(self: Crate | None, other: object) -> object:
+    self.read(1)
+    return other.read(1).close()
+
+
 def between(a: cython.int, /, b: cython.int) -> cython.int:
     return a + b
 
@@ -66,6 +76,11 @@ def rounded(text: str):
 class Ratio:
     def same(self, other: object) -> c_bool:
         """The type of `other` is `Ratio` itself, which has no subclass."""
-        if builtins.type(other) is Ratio:
-            return self.num == other.num and self.den == other.den
-        return False
+        return _Ratio_same(self, other)
+
+
+@cython.cfunc
+def _Ratio_same(self: Ratio | None, other: object) -> c_bool:
+    if builtins.type(other) is Ratio:
+        return self.num == other.num and self.den == other.den
+    return False

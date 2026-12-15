@@ -1143,3 +1143,16 @@ proc found(keys: PyList; table: PyDict): PyList {.def.} =
 var squaresOfFive = PyList()
 for i in 0 ..< 5:
   squaresOfFive.add i * i
+
+# A proc of a class dispatches statically, as Nim's do: a Python subclass's
+# method of that name is Python's to call, not Nim's.
+type Greeter* = ref object of RootObj
+  name: PyStr
+
+proc newGreeter(name: PyStr): Greeter {.def.} =
+  result = Greeter()
+  result.name = name
+
+proc greeting(self: Greeter): PyStr {.def.} = "hello"
+proc greetTwice(self: Greeter): PyStr {.def.} =
+  self.greeting() & ", " & self.greeting()

@@ -13,7 +13,7 @@ class Item:
         self.n = n
 
     def _missing_(self, key: object):
-        return None
+        return _Item__missing_(self, key)
 
     def each(self, upto: cython.int):
         """What yields any object yields an instance, a number."""
@@ -28,9 +28,7 @@ class Item:
 
     def gathered(self):
         """Outside a loop, a generator is called for its object."""
-        firsts = list(self.each(2))
-        firsts.extend(self._twice())
-        return firsts
+        return _Item_gathered(self)
 
     def relayed(self):
         """A loop that only hands on what a generator yields is `yield from`."""
@@ -55,10 +53,7 @@ class Item:
             return again
 
     def names(self):
-        if self is None:
-            return []
-        else:
-            return time.tzname
+        return _Item_names(self)
 
     def _nested(self, x: object):
         if isinstance(x, list):
@@ -75,21 +70,18 @@ class Item:
         return self
 
     def dressed(self, other: object):
-        seen: set[str] = set()
-        made: Item = self.styled("plain", colour="red", width=2)
-        if other is None:
-            if len(seen) > 0:
-                return made
-            else:
-                return None
-        else:
-            return cython.cast(Item, other).styled("other")
+        return _Item_dressed(self, other)
 
 
 @cython.cclass
 class Wide(Item):
     def label(self):
-        return "wide"
+        return _Wide_label(self)
+
+
+@cython.cfunc
+def _Item__missing_(self: Item | None, key: object) -> object:
+    return None
 
 
 @cython.cfunc
@@ -111,6 +103,13 @@ def total(items: list[Item]) -> cython.int:
 def sums(w: Wide, ws: list[Wide]) -> cython.int:
     """A `Wide` is an `Item`: alone, or in a list of them."""
     return weigh(w) + total(ws)
+
+
+@cython.cfunc
+def _Item_gathered(self: Item | None) -> list:
+    firsts = list(self.each(2))
+    firsts.extend(self._twice())
+    return firsts
 
 
 def lazy(n: cython.int):
@@ -232,11 +231,32 @@ named = cython.declare(Named)
 named.item_name = cython.cast(name_func, held_name)
 
 
+@cython.cfunc
+def _Item_names(self: Item | None) -> list[str]:
+    if self is None:
+        return []
+    else:
+        return time.tzname
+
+
 def _label(obj: object):
     return "item"
 
 
 Item.label = property(_label)
+
+
+@cython.cfunc
+def _Item_dressed(self: Item | None, other: object) -> object:
+    seen: set[str] = set()
+    made: Item = self.styled("plain", colour="red", width=2)
+    if other is None:
+        if len(seen) > 0:
+            return made
+        else:
+            return None
+    else:
+        return cython.cast(Item, other).styled("other")
 
 
 def recast(item: object, other: object) -> cython.int:
@@ -252,20 +272,40 @@ class Proxy:
         return getattr(self.inner, name)
 
     def label(self):
-        return f"<Proxy {self.rate}Hz {dict(self.inner)!r}>"
+        return _Proxy_label(self)
 
     def spans(self, flags: cython.int, ready: bool, on: c_bool):
-        span: Span = Span(first=1, count=2)
-        total: cython.int = 0
-        i: uint8_t
-        for i in range(span.count):
-            total += cython.cast(cython.int, i)
-        if flags & 4 != 0 and not on:
-            return [None]
-        if total == 0 or not ready:
-            return []
-        named = self.inner.owner.label()
-        return [None, None]
+        return _Proxy_spans(self, flags, ready, on)
+
+
+@cython.cfunc
+def _Proxy_label(self: Proxy | None) -> str:
+    return f"<Proxy {self.rate}Hz {dict(self.inner)!r}>"
+
+
+@cython.cfunc
+def _Wide_label(self: Wide | None) -> str:
+    return "wide"
+
+
+@cython.cfunc
+def _Proxy_spans(
+    self: Proxy | None,
+    flags: cython.int,
+    ready: bool,
+    on: c_bool,
+) -> list[Item | None]:
+    span: Span = Span(first=1, count=2)
+    total: cython.int = 0
+    i: uint8_t
+    for i in range(span.count):
+        total += cython.cast(cython.int, i)
+    if flags & 4 != 0 and not on:
+        return [None]
+    if total == 0 or not ready:
+        return []
+    named = self.inner.owner.label()
+    return [None, None]
 
 
 @cython.cfunc

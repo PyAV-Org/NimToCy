@@ -361,3 +361,14 @@ assert f.maybeSquares(3) == [0, 1, 4]
 assert f.newRoster(["a", "b"]).upperNames() == ("A", "B")
 assert f.found(["a", "b", "c"], {"a": 1, "c": 3}) == [1, 3]
 assert f.squaresOfFive == [0, 1, 4, 9, 16]
+
+
+class LoudGreeter(f.Greeter):
+    def greeting(self):
+        return "HEY"
+
+
+g = LoudGreeter()
+assert g.greeting() == "HEY"
+assert g.greetTwice() == "hello, hello", g.greetTwice()
+assert f.newGreeter("bo").greeting() == "hello"

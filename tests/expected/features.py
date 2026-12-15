@@ -317,8 +317,7 @@ class Widget:
             self.traits = self.traits | 2
 
     def dirtied(self) -> c_bool:
-        self.touch()
-        return isDirty(self)
+        return _Widget_dirtied(self)
 
     @property
     def traitCount(self) -> cython.Py_ssize_t:
@@ -337,24 +336,24 @@ class Widget:
         return "someone"
 
     def drain(self) -> cython.Py_ssize_t:
-        result: cython.Py_ssize_t = 0
-        n: cython.Py_ssize_t
-        while (who := self.pinnedBy) != "":
-            result += len(who)
-            if (n := self.traitCount) > 3:
-                break
-        return result
+        return _Widget_drain(self)
 
     def add(self, n: cython.Py_ssize_t) -> cython.Py_ssize_t:
-        return self.traitCount + n
+        return _Widget_add(self, n)
 
     def addTwice(self, n: cython.Py_ssize_t) -> cython.Py_ssize_t:
-        return self.add(self.add(n))
+        return _Widget_addTwice(self, n)
 
 
 @cython.cfunc
 def isDirty(self: Widget | None) -> c_bool:
     return (self.traits & 4) != 0
+
+
+@cython.cfunc
+def _Widget_dirtied(self: Widget | None) -> c_bool:
+    self.touch()
+    return isDirty(self)
 
 
 @cython.cclass
@@ -366,12 +365,33 @@ class Gadget(Widget):
 
 
 @cython.cfunc
+def _Widget_drain(self: Widget | None) -> cython.Py_ssize_t:
+    result: cython.Py_ssize_t = 0
+    n: cython.Py_ssize_t
+    while (who := self.pinnedBy) != "":
+        result += len(who)
+        if (n := self.traitCount) > 3:
+            break
+    return result
+
+
+@cython.cfunc
 def blankWidget() -> Widget:
     return Widget.__new__(Widget)
 
 
 def assign(prop: object, target: Widget, value: object):
     prop.__set__(target, value)
+
+
+@cython.cfunc
+def _Widget_add(self: Widget | None, n: cython.Py_ssize_t) -> cython.Py_ssize_t:
+    return self.traitCount + n
+
+
+@cython.cfunc
+def _Widget_addTwice(self: Widget | None, n: cython.Py_ssize_t) -> cython.Py_ssize_t:
+    return _Widget_add(self, _Widget_add(self, n))
 
 
 maskBit = cython.declare(cython.int, 4)
@@ -968,22 +988,37 @@ class Shelf2:
         self.stock = []
 
     def hold(self, xs: list):
-        xs.append(0)
-        self.stock = xs
+        _Shelf2_hold(self, xs)
 
     def held(self):
-        return self.stock
+        return _Shelf2_held(self)
 
     def heldCopy(self):
-        return list(self.stock)
+        return _Shelf2_heldCopy(self)
+
+
+@cython.cfunc
+def _Shelf2_hold(self: Shelf2 | None, xs: list) -> cython.void:
+    xs.append(0)
+    self.stock = xs
+
+
+@cython.cfunc
+def _Shelf2_held(self: Shelf2 | None) -> list:
+    return self.stock
+
+
+@cython.cfunc
+def _Shelf2_heldCopy(self: Shelf2 | None) -> list:
+    return list(self.stock)
 
 
 def shelved(a: list):
     result: Shelf2 = Shelf2()
     mine = list()
     mine.append(9)
-    result.hold(list(a))
-    result.hold(mine)
+    _Shelf2_hold(result, list(a))
+    _Shelf2_hold(result, mine)
     return result
 
 
@@ -1242,9 +1277,7 @@ def viewLen(o: object) -> cython.Py_ssize_t:
 @cython.cclass
 class Stepper:
     def walk(self):
-        result: list = list()
-        result.append(1)
-        return result
+        return _Stepper_walk(self)
 
 
 @cython.cclass
@@ -1257,6 +1290,13 @@ class Walker:
         for s in self.steppers(*args):
             for x in s.walk():
                 yield x
+
+
+@cython.cfunc
+def _Stepper_walk(self: Stepper | None) -> list:
+    result: list = list()
+    result.append(1)
+    return result
 
 
 @cython.cfunc
@@ -1284,13 +1324,18 @@ class Cell:
         return self.y
 
     def downCall(self) -> cython.int:
-        return self.y
+        return _Cell_downCall(self)
+
+
+@cython.cfunc
+def _Cell_downCall(self: Cell | None) -> cython.int:
+    return self.y
 
 
 def divOfObjects(c: Cell, shape: object):
     height = shape[0]
     height = height * 2 // 3
-    return (c.down // 16, c.downCall() // 16, height, shape[0] * 2 // 3)
+    return (c.down // 16, cython.cdiv(_Cell_downCall(c), 16), height, shape[0] * 2 // 3)
 
 
 def newCell(y: cython.int):
@@ -1401,7 +1446,7 @@ def maybeSquares(n: cython.Py_ssize_t):
 @cython.cclass
 class Roster:
     def upperNames(self):
-        return tuple((name.upper() for name in self.names))
+        return _Roster_upperNames(self)
 
 
 def newRoster(names: list):
@@ -1410,9 +1455,39 @@ def newRoster(names: list):
     return result
 
 
+@cython.cfunc
+def _Roster_upperNames(self: Roster | None) -> tuple:
+    return tuple((name.upper() for name in self.names))
+
+
 def found(keys: list, table: dict):
     hits = [hit for key in keys if (hit := table.get(key)) is not None]
     return hits
 
 
 squaresOfFive = [i * i for i in range(5)]
+
+
+@cython.cclass
+class Greeter:
+    def greeting(self):
+        return _Greeter_greeting(self)
+
+    def greetTwice(self):
+        return _Greeter_greetTwice(self)
+
+
+def newGreeter(name: str):
+    result: Greeter = Greeter()
+    result.name = name
+    return result
+
+
+@cython.cfunc
+def _Greeter_greeting(self: Greeter | None) -> str:
+    return "hello"
+
+
+@cython.cfunc
+def _Greeter_greetTwice(self: Greeter | None) -> str:
+    return _Greeter_greeting(self) + ", " + _Greeter_greeting(self)

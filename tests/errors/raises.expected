@@ -19,6 +19,7 @@ raises.nim(92, 11) Error: `setLevel` may raise Exception here (property setter l
 raises.nim(96, 38) Error: `raiseArg` may raise ValueError here (a call of parse, which may raise ValueError), which its {.raises: [KeyError].} does not allow; catch it with try/except, or list it
 raises.nim(100, 1) Error: an override may raise only what the method it overrides allows, {.raises: [KeyError].}; ValueError is not among them
 raises.nim(105, 17) Error: `pyName` may raise Exception here (taking a Python value as cython.int), which its {.raises: [].} does not allow; catch it with try/except, or list it
+raises.nim(110, 1) Error: proc area of class Holder2 has the name of a proc of a base class, Holder, which Nim's calls through the base would run instead; declare both with `method` to override it, or rename one
 raises.nim(110, 42) Error: `area` may raise ValueError here (raising ValueError), which its {.raises: [].} (inherited from Holder.area) does not allow; catch it with try/except, or list it
 raises.nim(113, 11) Error: `bumpLevel` may raise Exception here (property setter level, which may raise Exception), which its {.raises: [].} does not allow; catch it with try/except, or list it
 raises.nim(118, 62) Error: `keyed` may raise KeyError, which the function-pointer type it is taken as, {.raises: [ValueError].}, does not allow

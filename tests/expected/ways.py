@@ -63,7 +63,12 @@ class Square(Shape):
         self.side = side
 
     def area(self) -> cython.int:
-        return self.side * self.side
+        return _Square_area(self)
+
+
+@cython.cfunc
+def _Square_area(self: Square | None) -> cython.int:
+    return self.side * self.side
 
 
 def areaOf(shape: Shape):
