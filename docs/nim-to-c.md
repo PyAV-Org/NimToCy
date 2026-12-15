@@ -1,6 +1,7 @@
 # Nim to C: design
 
-Status: proposal, 2026-12-15. Nothing here is built yet.
+Status: proposal, 2026-12-15. Stage 0 (the spike) is done: see
+[Stage 0 findings](#stage-0-findings). Nothing else is built yet.
 
 ## Goal
 
@@ -104,7 +105,8 @@ backend (6.2k lines in `cgen/`) then reads the Cython back.
 
 Each of these is a decision for you.
 
-1. **Procs on a class dispatch statically.** A Nim caller of `p.norm()`
+1. **Procs on a class dispatch statically.** *(Built, for both
+   backends, in the translator: 3e27510 and after.)* A Nim caller of `p.norm()`
    runs Point's `norm`, even when `p` is a Python subclass that overrides
    it. Python callers still look it up by name. That's Nim's rule; `method`
    keeps dynamic dispatch. This is the `defCalls` speedup: no method lookup,
@@ -176,11 +178,11 @@ Stage 0 lists them and picks one for each.
 
 ## Stages
 
-0. **Spike: sem in process.** Run the compiler's semantic pass from
-   NimToCy on `tests/cases/cints.nim` plus `cy.nim`, and print the typed
-   tree. Measure the time it adds. List the checker's rewrites and decide
-   (a) or (b) for each. Prototype the `{.c: ...}` pragma on ten `cy.nim`
-   procs.
+0. **Spike: sem in process.** Done; see the findings. What it leaves
+   before Stage 1, **`cy.nim` for a back end**: distinct types for its
+   aliases; dynamic templates that keep their operations; the `{.c: ...}`
+   pragma, with errors and references, on the procs Stages 1 and 2 use.
+   `--check` must pass as before.
 1. **C-only code.** Module init, procs on C scalars, pointers, arrays,
    structs and enums, and `importc`. Target: `cints`, `carrays`.
 2. **Python objects.** `PyObject`, `PyList`, `PyDict`, `PyStr`, and `def`
@@ -195,12 +197,84 @@ Stage 0 lists them and picks one for each.
 6. **Switch.** PyAV's 3.15 abi3t wheel uses `nimc`. The current C backend
    (`--c`) is retired once `nimc` covers what it does.
 
+## Stage 0 findings
+
+`tools/semspike.nim` runs `sem` in process, with the arguments of the
+`nim check` that `--check` runs, and prints each proc of a module with the
+proc each call resolved to and its type. It needs `-d:nimcore`, and two
+things `nim check` does: the `nimcheck` define, and a `prefixDir` where
+Nim's `config/` and `lib/` are.
+
+**It works.** Every case's typed tree matches the source, with no errors
+where `nim check` has none:
+
+| Module | `sem` | Procs |
+|---|---|---|
+| `tests/cases/cints.nim` | 0.41 s | all |
+| `tests/cases/features.nim` | 0.66 s, 53 MB | 249 |
+| PyAV `av/frame.nim` | 6.3 s (`nim check`: 6.1 s) | 697 |
+
+**Compile time is the cost.** PyAV's FFmpeg bindings dominate: one
+`--check` of all of PyAV (49 modules, one module graph) takes 9.3 s,
+where translating it takes 1.2 s. A `nimc` build would take about 10 s,
+unless the bindings' typed modules are cached between runs (Nim's IC, or
+our own). One module graph per run is required; one per module would
+cost 6 s each.
+
+**`cy.nim`'s stand-ins lose what a back end needs.** Of its 505
+declarations, 330 are typed procs with a `discard` body: those are already
+option (b), declarations a pragma can give C. But the dynamic operations
+are templates whose expansion drops the operation: `s.upper()` is
+`pyResult()`, with no receiver and no name, and `o.x` is a `pyAttr` macro.
+These must expand to calls that keep the receiver, the name and the
+arguments (`pyCallMethod(s, "upper")`) before anything can read them.
+
+**Some of `cy.nim`'s types are aliases.** `PyStr = string`,
+`Const[T] = T`, `Py_ssize_t = int`, `PyDictOf[K, V] = PyDict`: the typed
+tree can't tell a Python `str` from a Nim `string`. Each must become a
+distinct type (with converters where Nim code relies on the alias).
+
+**The `{.c: "..."}` pragma works,** prototyped on ten procs (`len`,
+`contains`, `[]`, `[]=`, `$`, `==` and `+` of `PyObject`, `add` of
+`PyList`, `keys` and `values` of `PyDict`): a custom pragma
+(`template c*(pattern: string) {.pragma.}`) is on the proc symbol of each
+typed call, and `#1`, `#2` expand to its typed arguments. It needs three
+more things:
+
+- **Parameter types, not `auto`.** `o == 3` passes `3: int` where C wants
+  an object: the back end boxes an argument by the parameter's type, so a
+  Python-facing parameter must say `PyObject`.
+- **How an error is reported.** By the result's type: NULL for an object,
+  -1 for an integer, `-1 && PyErr_Occurred()` where -1 is a value;
+  `{.raises: [].}` for none.
+- **Whose reference the result is.** New, unless the pragma says
+  `borrowed` (`PyList_GetItemRef` is new; `PyTuple_GetItem` borrowed).
+
+**The checker's rewrites,** each (a) `nimc` reads it, or (b) it becomes
+declarations in `cy.nim`:
+
+| Rewrite (`check.nim`) | What it does | Choice |
+|---|---|---|
+| `rewritePyImports` | `import py/math` is `let math = pyImport("math")` | (b): a typed `pyImport` call |
+| `renameEdits` | a module-level name that clashes gets a suffix | (b): keeps working; `nimc` maps names back by the symbol |
+| `fstringEdits` | names in an f-string are named first, for `codeReordering` | (a): `nimc` reads the f-string's typed parts |
+| `genericDotEdits` | `x.name(args)` in a generic proc is `pyDotOf(x, name, args)` | (a), as a dynamic method call |
+| `scopeEdits` | `pyAssignOne` declares a name Python's scope keeps | (a): an assignment to the proc's local |
+| `callbackEdits` | a proc passed as a value gets `{.cdecl.}` | (b): what C sees already |
+| `kwargsEdits` | a call with `**kwargs` names is `pyKwCall([...], call)` | (a): keyword arguments of a vectorcall |
+| `sharedMembers` | a member two classes share is a proc of `PyDyn` | (a): a dynamic attribute or method call |
+| `unpackEdits` | an object unpacked is `pyUnpack[S](x)`, a tuple | (a): Python's unpacking |
+| `classesAsValues` | `PyDyn` converters to each class; `CPyClass` for a class as a value | (b) for the converters (a type check); (a) for `CPyClass` |
+| `layOut` | one file per cycle, types first, forward declarations | (b): it orders, `nimc` needn't know |
+| templates `.`, `.=`, `.()`, `()` of `PyObject` | dynamic attributes and calls | (a), once they keep their arguments (above) |
+
 ## Open questions
 
-- **Compiler as a library.** Which Nim versions do we support (2.2,
-  2.4)? The compiler API isn't stable between them.
-- **Compile time.** `sem` over `cy.nim` for each module, or once per run
-  with a shared module graph?
+- **Compiler as a library.** Nim 2.4 only (decided): NimToCy requires it,
+  and `config.nims` takes the compiler sources of the running `nim`'s
+  version. The spike builds against it.
+- **Compile time.** One module graph per run (see the findings); caching
+  the bindings' typed modules is the open part.
 - **Nim's own transforms.** Should `nimc` use Nim's lambda lifting and
   closure-iterator passes? They assume Nim's runtime, so the plan above
   writes its own, reusing the current generator code.
