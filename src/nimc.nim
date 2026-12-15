@@ -49,7 +49,7 @@ proc main() =
           stderr.writeLine "proc ", s.name.s, ":\n", renderTree(s.ast[bodyPos]).indent(2)
     try:
       let c = emitModule(typed.conf, m, typed.symbols(m), name,
-        f.extractFilename, res.lines, typed.parsed(f))
+        f.extractFilename, res.lines, typed.parsed(f), typed.sources)
       writeFile(outdir / name & ".c", c)
     except NimcError as e:
       stderr.writeLine e.msg

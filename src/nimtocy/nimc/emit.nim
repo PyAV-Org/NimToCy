@@ -68,6 +68,7 @@ type
     fallible: HashSet[int]          ## the procs that may raise, by id
     lines: Table[string, seq[(string, int)]]
       ## where each line of a file Nim read is from (see `checkFiles`)
+    sources: Table[string, seq[string]]   ## the text of those files
     fn: Fn
 
 proc srcLine(e: Emitter; info: TLineInfo): int =
@@ -213,6 +214,19 @@ proc isPy(t: PType): bool =
   let s = t.skipTypes({tyGenericInst, tyAlias, tySink, tyVar, tyLent, tyOwned})
   if s.kind == tyVarargs: return isPy(s.elementType)
   s.kind in {tyString, tyRef, tyNil}
+
+proc isClass(t: PType): bool =
+  ## A class of the program's (`ref object`), whose procs are its methods,
+  ## not one of Python's that cy.nim declares.
+  let s = t.skipTypes({tyGenericInst, tyAlias, tySink, tyVar, tyLent, tyOwned})
+  if s.kind != tyRef: return false
+  var o = s.elementType
+  if o != nil: o = o.skipTypes({tyGenericInst, tyAlias})
+  let sym = if s.sym != nil: s.sym elif o != nil: o.sym else: nil
+  if sym == nil: return false
+  var m = sym.owner
+  while m != nil and m.kind != skModule: m = m.owner
+  m != nil and m.name.s notin ["cy", "cytypes"]   # (cy.nim's own types)
 
 proc isMarker(t: PType): bool =
   ## `KwOnly` and `PosOnly`, which mark where a `def` proc's parameters
@@ -938,6 +952,18 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
     else: e.chk("PyErr_Occurred()", n)
     t
 
+proc dotCalled(e: Emitter; n: PNode): bool =
+  ## Whether the call was written `x.f(...)`: a `.` before its name, in the
+  ## text Nim read. (Nim keeps no mark of it on the call it resolves.)
+  let info = n[0].info
+  let path = toFullPath(e.conf, info.fileIndex)
+  let line = info.line.int
+  if path notin e.sources or line notin 1 .. e.sources[path].len: return false
+  let text = e.sources[path][line - 1]
+  var c = info.col.int - 1
+  while c >= 0 and text[c] in {' ', '\t'}: dec c
+  c >= 0 and text[c] == '.'
+
 proc expr(e: var Emitter; n: PNode): string =
   case n.kind
   of nkSym:
@@ -980,6 +1006,13 @@ proc expr(e: var Emitter; n: PNode): string =
     if s.kind == skConverter:
       if n.len != 2: e.fail(n, "a converter of " & $(n.len - 1) & " arguments")
       return e.convert(n[1], n.typ, n)
+    if e.dotCalled(n) and n.len >= 2 and isPy(n[1].typ) and
+        not isClass(n[1].typ):
+      # (`x.f()` of a Python object is its method, as the translator writes
+      # it, though Nim takes the module's `f`)
+      var args: seq[DynArg]
+      for i in 2 ..< n.len: args.add DynArg(kind: 'p', value: e.obj(n[i]))
+      return e.dynCall("", e.obj(n[1]), s.name.s, args, n)
     e.callProc(n, s)
   of nkConv, nkHiddenStdConv, nkHiddenSubConv, nkCast:
     let src = n[1]
@@ -1182,9 +1215,59 @@ proc branches(e: var Emitter; n: PNode; each: proc (e: var Emitter; b: PNode)) =
     dec e.fn.ind
     e.ln "}"
 
+proc ownedLocal(e: var Emitter; s: PSym): string =
+  ## An object variable of the function, declared first (see `objVar`).
+  result = e.localName(s)
+  if result notin e.fn.objVars:
+    e.fn.decls.add "PyObject *" & result & " = NULL;"
+    e.fn.objVars.add result
+
+proc pyLoop(e: var Emitter; src: PNode; vars: seq[PSym]; body, n: PNode) =
+  ## A `for` over a Python object, as Python's: an iterator, and each item
+  ## it gives, unpacked into several names (each converted to its type).
+  for v in vars:
+    if vars.len == 1 and not isPy(v.typ):
+      e.fail(n, "a `for` over a `str`'s characters is not done yet")
+  let iter = e.objVar
+  e.push
+  e.ln "__NTC_SET(" & iter & ", PyObject_GetIter(" & e.obj(src) & "));"
+  e.pop
+  e.chk("!" & iter, n)
+  var holders: seq[string]
+  for v in vars:
+    holders.add(if isPy(v.typ): e.ownedLocal(v) else: e.objVar)
+  let k = e.tmp
+  e.ln "for (;;) {"
+  inc e.fn.ind
+  e.ln "PyObject *" & k & " = PyIter_Next(" & iter & ");"
+  e.ln "if (!" & k & ") {"
+  e.chk("PyErr_Occurred()", n)
+  e.ln "  break;"
+  e.ln "}"
+  if vars.len == 1:
+    e.ln "__NTC_SET(" & holders[0] & ", " & k & ");"
+  else:
+    let u = e.tmp
+    e.ln "{ PyObject *" & u & "[" & $vars.len & "]; int __r = __ntc_unpack(" & k &
+      ", " & $vars.len & ", " & u & "); Py_DECREF(" & k & ");"
+    e.ln "  if (__r < 0) " & e.failGoto(n)
+    for i, h in holders: e.ln "  __NTC_SET(" & h & ", " & u & "[" & $i & "]);"
+    e.ln "}"
+  for i, v in vars:
+    if not isPy(v.typ):
+      e.ln e.decl(v.typ, e.localName(v), n) & ";"
+      e.ln e.unbox(v.typ, holders[i], e.localName(v), e.failGoto(n), n)
+  dec e.fn.ind
+  e.body(body)
+  e.ln "}"
+  e.ln "Py_CLEAR(" & iter & ");"
+
 proc pairsLoop(e: var Emitter; n: PNode) =
   ## `for i, x in a`, over an array: its indexes and items.
   let call = n[2]
+  if isPy(call[1].typ):
+    e.pyLoop(call[1], @[n[0].sym, n[1].sym], n[3], n)
+    return
   let a = call[1].typ.skipTypes(abstractVar + {tyGenericInst, tyAlias})
   if a.kind != tyArray: e.fail(n, "a `for` over a `" & typeToString(a) & "` is not done yet")
   let len = toInt64(lengthOrd(e.conf, a))
@@ -1208,7 +1291,19 @@ proc pairsLoop(e: var Emitter; n: PNode) =
   e.ln "}"
 
 proc forStmt(e: var Emitter; n: PNode) =
-  ## A `for` over system's iterators of numbers and of an array's items.
+  ## A `for` over system's iterators of numbers and of an array's items, or
+  ## over a Python object (`items`, `pairs` and cy.nim's `pyEach` of one:
+  ## each item, unpacked into the names).
+  block:
+    let call = n[^2]
+    var vars: seq[PSym]
+    for i in 0 ..< n.len - 2:
+      if n[i].kind == nkSym: vars.add n[i].sym
+    if vars.len == n.len - 2 and call.kind in nkCallKinds and call.len == 2 and
+        call[0].kind == nkSym and isPy(call[1].typ) and
+        call[0].sym.name.s in ["items", "mitems", "pairs", "pyEach"]:
+      e.pyLoop(call[1], vars, n[^1], n)
+      return
   if n.len == 4 and n[0].kind == nkSym and n[1].kind == nkSym and
       n[2].kind in nkCallKinds and n[2][0].kind == nkSym and
       n[2][0].sym.name.s in ["pairs", "mpairs"]:
@@ -1240,27 +1335,7 @@ proc forStmt(e: var Emitter; n: PNode) =
     e.ln "  " & e.decl(v.typ, name, n) & " = " & e.castTo(v.typ, k, n) & ";"
   of "items", "mitems":
     if isPy(call[1].typ):
-      # Python's iteration: an iterator, and each item it gives
-      let iter = e.objVar
-      e.push
-      e.ln "__NTC_SET(" & iter & ", PyObject_GetIter(" & e.obj(call[1]) & "));"
-      e.pop
-      e.chk("!" & iter, n)
-      if name notin e.fn.objVars:
-        e.fn.decls.add "PyObject *" & name & " = NULL;"
-        e.fn.objVars.add name
-      e.ln "for (;;) {"
-      inc e.fn.ind
-      e.ln "PyObject *" & k & " = PyIter_Next(" & iter & ");"
-      e.ln "if (!" & k & ") {"
-      e.chk("PyErr_Occurred()", n)
-      e.ln "  break;"
-      e.ln "}"
-      e.ln "__NTC_SET(" & name & ", " & k & ");"
-      dec e.fn.ind
-      e.body(n[2])
-      e.ln "}"
-      e.ln "Py_CLEAR(" & iter & ");"
+      e.pyLoop(call[1], @[v], n[2], n)
       return
     let a = call[1].typ.skipTypes(abstractVar + {tyGenericInst, tyAlias})
     if a.kind != tyArray: e.fail(n, "a `for` over a `" & typeToString(a) & "` is not done yet")
@@ -2077,11 +2152,12 @@ proc topLevel*(conf: ConfigRef; n: PNode; inWhen = false): PNode =
 proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
                  modName, file: string;
                  lines: Table[string, seq[(string, int)]];
-                 source: PNode): string =
+                 source: PNode;
+                 sources: Table[string, seq[string]]): string =
   ## The C of `module`, whose top-level symbols are `symbols`. `lines` maps
   ## the lines of the checker's copies to the source's.
   var e = Emitter(conf: conf, module: module, modName: modName, file: file,
-    lines: lines)
+    lines: lines, sources: sources)
   let stray = topLevel(conf, source)
   if stray != nil:
     e.fail(stray, "a statement in a top-level `when` is not done yet")

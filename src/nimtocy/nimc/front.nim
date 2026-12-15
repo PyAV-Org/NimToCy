@@ -2,7 +2,7 @@
 ## that `--check` prepares (see check.nim), so that what it typed stays in
 ## memory for the back end.
 
-import std/[os, parseopt]
+import std/[os, parseopt, strutils, tables]
 import compiler/[ast, commands, condsyms, idents, lineinfos,
   modulegraphs, options, pathutils, pipelines, cmdlinehelper, syntaxes,
   msgs]
@@ -13,6 +13,8 @@ type
     ## What a run of the semantic pass leaves.
     graph*: ModuleGraph
     conf*: ConfigRef
+    sources*: Table[string, seq[string]]
+      ## the lines of the checker's copies, which are gone when it ends
 
 proc nimRoot(nim: string): string =
   ## The Nim whose `lib/` and `config/` to use: the `nim` binary's, as
@@ -56,6 +58,10 @@ proc runner*(typed: Typed): CheckRunner =
     compilePipelineProject(graph)
     typed.graph = graph
     typed.conf = conf
+    for info in conf.m.fileInfos:
+      let path = info.fullPath.string
+      if "nimtocy-check-" in path and fileExists(path):
+        typed.sources[path] = readFile(path).splitLines
     # (what Nim says after the check, as the back end asks it things)
     conf.writelnHook = proc (s: string) = stderr.writeLine s
     (output, if conf.errorCounter > 0: 1 else: 0)

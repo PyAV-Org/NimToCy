@@ -201,15 +201,19 @@ Stage 0 lists them and picks one for each.
    f-strings. Done so far: objects, literals, dynamic calls (keywords,
    `*args`, `**kwargs`), `raise` (and `from`), `try` with `except` and
    `finally`, `with`, f-strings, `{.raises: [].}` and module imports;
-   `nimble test` runs `objects`, `raising` and `calls` with `nimc`. A
+   `nimble test` runs `objects`, `raising`, `calls` and `comprehensions`
+   with `nimc`. A
    `def` proc takes keywords, keyword-only parameters, `*args` and
    `**kwargs` as Python does. A proc that
    may raise says so by its result, as Cython's do. Each object a function
    holds is declared at its start and released at its end, so an error
    may leave from anywhere. Python's builtins that have no one C call
-   are called as builtins (`{.capiBuiltin: "sorted"}`). Still to do:
-   comprehensions, `{x=}` and formats made of values in f-strings, and
-   the operations of `str`, `bytes` and slices that cy.nim declares.
+   are called as builtins (`{.capiBuiltin: "sorted"}`). `x.f()` of a
+   Python object is its method, as the translator writes it, even where
+   Nim resolves it to the module's `f`: Nim keeps no mark of the dot, so
+   `nimc` reads it in the checker's text. Still to do: `{x=}` and formats
+   made of values in f-strings, a `for` over a `str`'s characters, and the
+   operations of `bytes` and slices that cy.nim declares.
 3. **Classes.** Layout, fields, static-dispatch procs, methods
    (vtable/override), properties, special methods, GC, `=destroy`.
    Immutable types.
