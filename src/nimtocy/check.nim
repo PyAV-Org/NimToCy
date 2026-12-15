@@ -14,7 +14,8 @@ const cySource = staticRead("cy.nim")
 const cytypesSource = staticRead("cytypes.nim")
 
 const stubNames = ["cpython", "cpython/buffer", "cpython/bytes", "cpython/exc",
-  "cpython/pycapsule", "cpython/pyref", "cpython/unicode", "libc/errno",
+  "cpython/memoryview", "cpython/pycapsule", "cpython/pyref", "cpython/unicode",
+  "libc/errno",
   "libc/math", "libc/stddef", "libc/stdint", "libc/stdio", "libc/stdlib",
   "libc/string"]
   ## Cython's own modules have no `.nim` file: the checker gets these.

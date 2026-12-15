@@ -947,3 +947,10 @@ proc indexOf(xs: PyList; x: PyObject): PyObject {.def.} = xs.index(x)
 
 when not defined(nimcheck):
   proc noSuchMethod(xs: PyList): PyObject {.def.} = xs.frobnicate()
+
+# Cython's cpython.memoryview
+from cpython/memoryview import PyMemoryView_FromObject, PyMemoryView_Check
+
+proc viewOf(o: PyObject): PyObject {.def.} =
+  result = PyMemoryView_FromObject(o)
+  assert PyMemoryView_Check(result)
