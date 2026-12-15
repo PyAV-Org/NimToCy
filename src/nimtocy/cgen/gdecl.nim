@@ -772,6 +772,16 @@ proc classStructs(g: Gen; cls: ClassInfo): string =
   lines.add "};"
   lines.join("\n")
 
+proc needsGc(cls: ClassInfo): bool =
+  ## Whether the class, or a base, holds Python objects (a memoryview holds
+  ## one too): only such a class is the garbage collector's, as in Cython.
+  var c = cls
+  while c != nil:
+    for f in c.fields.values:
+      if (f.ty.isObj and f.name != "__weakref__") or f.ty.kind == tMemView:
+        return true
+    c = c.base
+
 proc genClass(g: Gen; cls: ClassInfo; node: Stmt) =
   let mang = cls.mang
   let T = tyVar(cls)
@@ -832,17 +842,24 @@ proc genClass(g: Gen; cls: ClassInfo; node: Stmt) =
   lines.add "  return o;"
   lines.add "}"
   slots.add "{Py_tp_new, __ntc_new_" & mang & "}"
-  # tp_traverse, tp_clear, tp_dealloc
+  # tp_traverse, tp_clear, tp_dealloc (the first two for a class that
+  # holds objects)
+  let gc = needsGc(cls)
   lines.add "static int __ntc_trav_" & mang & "(PyObject *o, visitproc visit, void *arg) {"
   lines.add pdecl & " (void)" & p & ";"
   if cls.base == nil: lines.add "  Py_VISIT(Py_TYPE(o));"
   else:
-    lines.add "  { int e = " & baseCall("Py_tp_traverse", "__ntc_trav_", "traverseproc", "o, visit, arg") & "; if (e) return e; }"
+    if cls.base.defined:
+      lines.add "  { int e = __ntc_trav_" & cls.base.mang & "(o, visit, arg); if (e) return e; }"
+    else:
+      # (a base that holds no objects has none)
+      lines.add "  { traverseproc tr = (traverseproc)PyType_GetSlot((PyTypeObject *)" &
+        tyVar(cls.base) & ", Py_tp_traverse); if (tr) { int e = tr(o, visit, arg); if (e) return e; } else Py_VISIT(Py_TYPE(o)); }"
   for f in cls.fields.values:
     if f.ty.isObj and f.name != "__weakref__": lines.add "  Py_VISIT(" & p & "->" & f.c & ");"
   lines.add "  return 0;"
   lines.add "}"
-  slots.add "{Py_tp_traverse, __ntc_trav_" & mang & "}"
+  if gc: slots.add "{Py_tp_traverse, __ntc_trav_" & mang & "}"
   lines.add "static int __ntc_clear_" & mang & "(PyObject *o) {"
   lines.add pdecl & " (void)" & p & ";"
   if not cls.noGcClear:
@@ -856,10 +873,10 @@ proc genClass(g: Gen; cls: ClassInfo; node: Stmt) =
         tyVar(cls.base) & ", Py_tp_clear); if (c) c(o); }"
   lines.add "  return 0;"
   lines.add "}"
-  slots.add "{Py_tp_clear, __ntc_clear_" & mang & "}"
+  if gc: slots.add "{Py_tp_clear, __ntc_clear_" & mang & "}"
   lines.add "static void __ntc_dealloc_" & mang & "(PyObject *o) {"
   lines.add pdecl & " (void)" & p & ";"
-  lines.add "  PyObject_GC_UnTrack(o);"
+  if gc: lines.add "  PyObject_GC_UnTrack(o);"
   if "__weakref__" in cls.fields:
     lines.add "  if (" & p & "->f___weakref__) PyObject_ClearWeakRefs(o);"
   if has("__dealloc__"):
@@ -1134,7 +1151,7 @@ proc genClass(g: Gen; cls: ClassInfo; node: Stmt) =
   lines.add "  {0, NULL}\n};"
   lines.add "static PyType_Spec __ntc_spec_" & mang & " = {" &
     cstr(g.modName & "." & cls.name) & ", -(int)sizeof(struct __ntc_o_" & mang &
-    "), 0, Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC" &
+    "), 0, Py_TPFLAGS_DEFAULT" & (if needsGc(cls): " | Py_TPFLAGS_HAVE_GC" else: "") &
     (if cls.final: "" else: " | Py_TPFLAGS_BASETYPE") & ", __ntc_slots_" & mang & "};"
   g.top.add lines.join("\n")
 

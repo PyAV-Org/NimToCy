@@ -824,7 +824,14 @@ proc returnStmt(g: Gen; s: Stmt) =
       g.release(v)
     else:
       let v = g.coerce(g.expr(s.value, g.fn.ret), g.fn.ret, s.line)
-      if g.fn.ret.isObj: g.storeObj("__ntc_r", v)
+      let l = if s.value.kind == ekName: g.findLocal(s.value.s) else: nil
+      if g.fn.ret.isObj and l != nil and v.c == l.c and not v.owned and
+          not l.isParam and l.c.startsWith("v_") and g.fn.cleanups.len == 0 and
+          (not l.nullable or s.value.s in g.fn.bound):
+        # `return x` of a local that is done with: its reference is the
+        # result's (nothing runs after it that could read it)
+        g.ln "__NTC_SET(__ntc_r, " & l.c & "); " & l.c & " = NULL;"
+      elif g.fn.ret.isObj: g.storeObj("__ntc_r", v)
       else:
         g.ln "__ntc_r = " & v.c & ";"
         g.release(v)

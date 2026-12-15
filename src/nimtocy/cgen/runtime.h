@@ -804,6 +804,24 @@ static int __ntc_truth(PyObject *o) {
   if (o == Py_False || o == Py_None) return 0;
   return PyObject_IsTrue(o);
 }
+/* the truth of what is declared a str, list, tuple or dict: its length,
+   when it is exactly one */
+static int __ntc_truth_str(PyObject *o) {
+  if (__ntc_likely(PyUnicode_CheckExact(o))) return PyUnicode_GetLength(o) != 0;
+  return __ntc_truth(o);
+}
+static int __ntc_truth_list(PyObject *o) {
+  if (__ntc_likely(PyList_CheckExact(o))) return PyList_Size(o) != 0;
+  return __ntc_truth(o);
+}
+static int __ntc_truth_tuple(PyObject *o) {
+  if (__ntc_likely(PyTuple_CheckExact(o))) return PyTuple_Size(o) != 0;
+  return __ntc_truth(o);
+}
+static int __ntc_truth_dict(PyObject *o) {
+  if (__ntc_likely(PyDict_CheckExact(o))) return PyDict_Size(o) != 0;
+  return __ntc_truth(o);
+}
 
 /* a op b as a truth value; -1 if it raised */
 /* o + c and o - c (or c - o, c_first) of an object and a C integer, as

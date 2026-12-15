@@ -4,7 +4,7 @@ it imports them or not.
 """
 
 import cython
-from cython.cimports.ways import Item
+from cython.cimports.ways import Item, Plain
 from cython.cimports.ways import _Item_label, _Item_size, _Item_grown, _Item_spanned
 
 
@@ -34,3 +34,22 @@ def spannedLast(item: Item) -> cython.int:
 
 def steppedExtra(item: Item) -> cython.int:
     return item.stepped(extra=1)
+
+
+@cython.cclass
+class Holder(Plain):
+    def __init__(self, n: cython.int = 0):
+        self.n = n
+        self.held = None
+
+
+def holdItself(h: Holder):
+    h.held = h
+
+
+def heldOf(h: Holder):
+    return h.held
+
+
+def plainN(p: Plain) -> cython.int:
+    return p.n

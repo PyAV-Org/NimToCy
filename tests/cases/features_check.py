@@ -394,3 +394,15 @@ assert f.base3Seen(f.Sub3(4)) == (1, [])
 assert f.base3Seen(f.Sub3(4, name="x")) == (1, ["name"])
 assert f.base3Seen(f.Sub3()) == (0, [])
 assert f.quiet3Made(f.QuietSub3(2)) and f.quiet3Made(f.QuietSub3())
+
+o = f.Outer4()
+assert f.innerCount(o) == -1
+f.setInner4(o, f.newInner4(7))
+assert f.innerCount(o) == -1
+f.setInner4(o, f.newInner4(7, "x"))
+assert f.innerCount(o) == 7
+
+assert f.strOr("") == "empty" and f.strOr("a") == "a"
+assert not f.listTrue([]) and f.listTrue([0])
+assert not f.tupleTrue(()) and f.tupleTrue((0,))
+assert not f.dictTrue({}) and f.dictTrue({0: 0})

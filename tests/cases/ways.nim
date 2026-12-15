@@ -71,3 +71,10 @@ proc areaOf(shape: Shape): PyObject {.def.} =
 
 proc sideOf(shape: Shape): PyObject {.def.} =
   return shape.side
+
+# A class that holds no Python objects is not the garbage collector's.
+type Plain* = ref object of RootObj
+  n*: cint
+
+proc `=init`(self: Plain; n: cint = 0) {.def.} =
+  self.n = n

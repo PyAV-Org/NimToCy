@@ -1,6 +1,6 @@
 ## A class's methods are there for a module that has an instance, whether
 ## it imports them or not.
-from ways import Item
+from ways import Item, Plain
 
 proc summary(item: Item): PyStr {.def.} =
   return &"{item.label} ({item.size}) {item.describe()}"
@@ -17,3 +17,17 @@ proc spannedNamed(item: Item): cint {.def.} = item.spanned(c = 5, a = 2)
 proc spannedLast(item: Item): cint {.def.} = item.spanned(3, c = 7)
 # (a default that names its module's constant: the Python method's call)
 proc steppedExtra(item: Item): cint {.def.} = item.stepped(extra = 1)
+
+# ...and a subclass in another module that holds one is.
+type Holder* = ref object of Plain
+  held*: PyObject
+
+proc `=init`(self: Holder; n: cint = 0) {.def.} =
+  self.n = n
+  self.held = nil
+
+proc holdItself(h: Holder) {.def.} =
+  h.held = h
+
+proc heldOf(h: Holder): PyObject {.def.} = h.held
+proc plainN(p: Plain): cint {.def.} = p.n

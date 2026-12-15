@@ -105,6 +105,13 @@ cdef class Quiet3:
 cdef class QuietSub3(Quiet3):
     pass
 
+cdef class Inner4:
+    cdef object label
+    cdef int count
+
+cdef class Outer4:
+    cdef Inner4 inner
+
 cpdef Square newSquare(double side, str name=*)
 cpdef long long sumTo(int n)
 cdef object bump(object x, object flag, object m)

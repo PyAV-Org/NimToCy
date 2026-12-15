@@ -141,3 +141,9 @@ def areaOf(shape: Shape):
 
 def sideOf(shape: Shape):
     return shape.side
+
+
+@cython.cclass
+class Plain:
+    def __init__(self, n: cython.int = 0):
+        self.n = n

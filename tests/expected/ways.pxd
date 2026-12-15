@@ -12,6 +12,9 @@ cdef class Shape:
 cdef class Square(Shape):
     cdef int side
 
+cdef class Plain:
+    cdef int n
+
 cdef int _Item_size(Item self)
 cdef str _Item_label(Item self)
 cdef int _Item_grown(Item self, int by)

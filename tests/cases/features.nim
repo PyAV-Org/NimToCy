@@ -1213,3 +1213,33 @@ proc `=cinit`(self: QuietSub3; w: cint = 0) = discard
 
 proc base3Seen(b: Base3): PyObject {.def.} = (b.nargs, b.keys)
 proc quiet3Made(q: Quiet3): bool {.def.} = q.made
+
+# A field of a field, read through without a reference of its own.
+type Inner4* = ref object of RootObj
+  count*: cint
+  label*: PyObject
+
+type Outer4* = ref object of RootObj
+  inner*: Inner4
+
+proc `=init`(self: Outer4) {.def.} =
+  self.inner = nil
+
+proc innerCount(o: Outer4): cint {.def.} =
+  if o.inner == nil or o.inner.label == nil:
+    return -1
+  return o.inner.count
+
+# Truth of a str, list, tuple or dict: whether it's empty.
+proc strOr(s: PyStr): PyStr {.def.} = s or "empty"
+proc listTrue(l: PyList): bool {.def.} = bool(l)
+proc tupleTrue(t: PyTuple): bool {.def.} = bool(t)
+proc dictTrue(d: PyDict): bool {.def.} = bool(d)
+
+proc newInner4(count: cint; label: PyObject = nil): Inner4 {.def.} =
+  result = Inner4()
+  result.count = count
+  result.label = label
+proc setInner4(o: Outer4; i: Inner4) {.def.} =
+  o.inner = i
+proc innerOf(o: Outer4): PyObject {.def.} = o.inner

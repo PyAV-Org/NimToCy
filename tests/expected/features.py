@@ -1595,3 +1595,51 @@ def base3Seen(b: Base3):
 
 def quiet3Made(q: Quiet3) -> c_bool:
     return q.made
+
+
+@cython.cclass
+class Inner4:
+    pass
+
+
+@cython.cclass
+class Outer4:
+    def __init__(self):
+        self.inner = None
+
+
+def innerCount(o: Outer4) -> cython.int:
+    if o.inner is None or o.inner.label is None:
+        return -1
+    return o.inner.count
+
+
+def strOr(s: str):
+    return s or "empty"
+
+
+def listTrue(l: list) -> c_bool:
+    return cython.cast(c_bool, l)
+
+
+def tupleTrue(t: tuple) -> c_bool:
+    return cython.cast(c_bool, t)
+
+
+def dictTrue(d: dict) -> c_bool:
+    return cython.cast(c_bool, d)
+
+
+def newInner4(count: cython.int, label: object = None):
+    result: Inner4 = Inner4()
+    result.count = count
+    result.label = label
+    return result
+
+
+def setInner4(o: Outer4, i: Inner4):
+    o.inner = i
+
+
+def innerOf(o: Outer4):
+    return o.inner

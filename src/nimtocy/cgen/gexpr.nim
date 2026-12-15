@@ -112,6 +112,12 @@ proc promote(a, b: Ty): Ty =
   elif a.kind == tInt: a
   else: intT
 
+proc truthFn(ty: Ty): string =
+  ## The function that says whether an object of `ty` is true.
+  case ty.builtin
+  of "str", "list", "tuple", "dict": "__ntc_truth_" & ty.builtin
+  else: "__ntc_truth"
+
 proc intLit(s: string): Val =
   ## An integer literal: C's, when C has such a number.
   var ty = intT
@@ -259,7 +265,7 @@ proc coerce(g: Gen; v: Val; to: Ty; line: int): Val =
     of tObj:
       let o = g.toObj(v, line)
       let t = g.newTmp(intT)
-      g.ln t & " = __ntc_truth(" & o.c & ");"
+      g.ln t & " = " & truthFn(v.ty) & "(" & o.c & ");"
       g.chk(t & " < 0", line)
       g.release(o)
       result = Val(c: t, ty: to, tmp: t)
@@ -542,11 +548,39 @@ proc cmp2(g: Gen; op: string; a, b: Val; line: int; asObj = false): Val =
   if oa.tmp != a.tmp: g.release(oa)
   if ob.tmp != b.tmp: g.release(ob)
 
+proc borrowField(g: Gen; e: Expr): Val =
+  ## `x.f` or `x.f.g`, object fields of extension types read through a
+  ## local: the field itself, with no reference of its own, for a use that
+  ## runs no Python code before it is done with it (`is`, or reading a
+  ## field through it). Its `c` is "" for anything else, and nothing is
+  ## emitted then.
+  if e.kind != ekAttr: return
+  var base: Val
+  if e.a.kind == ekName:
+    let l = g.findLocal(e.a.s)
+    if l == nil or not l.ty.isObj or (l.nullable and e.a.s notin g.fn.bound):
+      return
+    base = Val(c: l.c, ty: l.ty)
+  else:
+    base = g.borrowField(e.a)
+    if base.c.len == 0: return
+  if base.ty.kind != tObj or base.ty.cls == nil: return Val()
+  let (owner, f) = base.ty.cls.findField(e.s)
+  if f == nil or not f.ty.isObj: return Val()
+  Val(c: data(owner, base.c) & "->" & f.c, ty: f.ty)
+
 proc compare(g: Gen; e: Expr; asObj: bool): Val =
   ## `a < b < c`: each operand once, and no more of them than needed.
-  let left = g.expr(e.a)
+  let identity = e.list.len == 1 and e.names[0] in ["is", "is not"]
+  # (the left one only when the right one runs no Python code that could
+  # free it)
+  let bl = if identity and (e.list[0].kind in {ekName, ekConst} or
+      g.borrowField(e.list[0]).c.len > 0): g.borrowField(e.a)
+    else: Val()
+  let left = if bl.c.len > 0: bl else: g.expr(e.a)
   if e.list.len == 1 and e.list[0].kind notin {ekTuple, ekList, ekSet}:
-    let right = g.expr(e.list[0], left.ty)
+    let br = if identity: g.borrowField(e.list[0]) else: Val()
+    let right = if br.c.len > 0: br else: g.expr(e.list[0], left.ty)
     let wantObj = asObj and left.ty.isObj and right.ty.isObj and
       e.names[0] in cmpOps
     let r = g.cmp2(e.names[0], left, right, e.line, wantObj)
@@ -1041,7 +1075,10 @@ proc call(g: Gen; e: Expr; want: Ty): Val =
       let check = e.names.len > 0 and e.names[0] == "typecheck"
       return g.castTo(ty, g.expr(e.list[1], ty), at, check)
     of "address":
+      let was = g.addressing
+      g.addressing = true
       let v = g.expr(e.list[0])
+      g.addressing = was
       if v.ty.kind == tFunc: return v
       if v.ty.kind == tArray:
         return Val(c: "(&" & v.c & ")", ty: ptrTo(v.ty), tmp: v.tmp)
@@ -1354,7 +1391,17 @@ proc attr(g: Gen; e: Expr): Val =
   let be = g.entity(e.a)
   if be != nil and be.kind == enModule:
     err(e, "`" & e.s & "` is not declared by " & be.module.name)
-  let obj = g.expr(e.a)
+  # a field of a field, the first only read through: its object field is
+  # taken at once, and a number or pointer read at once (Python code run
+  # before a later read could free what holds it)
+  var borrowed = g.borrowField(e.a)
+  if borrowed.c.len > 0:
+    let f = if borrowed.ty.cls == nil: nil
+            else: borrowed.ty.cls.findField(e.s)[1]
+    if f == nil or g.addressing or not (f.ty.isObj or
+        f.ty.kind in {tInt, tEnum, tBool, tFloat, tPtr}):
+      borrowed = Val()
+  let obj = if borrowed.c.len > 0: borrowed else: g.expr(e.a)
   case obj.ty.kind
   of tObj:
     if obj.ty.cls != nil:
@@ -1364,6 +1411,8 @@ proc attr(g: Gen; e: Expr): Val =
         if f.ty.isObj:
           result = g.own(Val(c: c, ty: f.ty))
           g.release(obj)
+        elif borrowed.c.len > 0:
+          result = g.cTmp(c, f.ty)
         else:
           g.later(obj)
           result = Val(c: c, ty: f.ty)
@@ -1719,7 +1768,7 @@ proc boolOp(g: Gen; e: Expr): Val =
     if i > 0:
       if ty.isObj:
         let tb = g.newTmp(intT)
-        g.ln tb & " = __ntc_truth(" & res & ");"
+        g.ln tb & " = " & truthFn(ty) & "(" & res & ");"
         g.chk(tb & " < 0", e.line)
         g.open "if (" & (if e.s == "and": tb else: "!" & tb) & ") {"
         g.freeTmp(tb, intT)

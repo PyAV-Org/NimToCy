@@ -107,6 +107,7 @@ type
 
   Gen* = ref object
     prog: Program
+    addressing: bool    ## the value being made is `cython.address`'s
     m: ModuleInfo
     modName, pyFile: string
     srcLines: seq[string]
