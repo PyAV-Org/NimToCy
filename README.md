@@ -5,7 +5,7 @@ Write Cython in Nim syntax. NimToCy parses a `.nim` file with the real Nim compi
 - `name.py` holds the implementation, using `@cython.cfunc`, `cython.pointer[...]` and similar.
 - `name.pxd` holds the C-level declarations: `cdef class` layouts, structs, enums, typedefs and exported signatures.
 
-It is real Nim syntax, but the semantics are Cython's: there is no Nim runtime, `ref object` is a Cython extension type, and memory is Python's (reference counted, and collected by Python's GC). Nim's rules carry over: immutable `let`s and parameters, lists that are values as `seq`s are, typed C pointers, and checked `{.raises.}` effects, which become `noexcept`. Nim's own checker can check the source too (`--check`).
+It is real Nim syntax with Nim's semantics: where Nim and Python differ, NimToCy follows Nim or rejects the code. That covers immutable `let`s and parameters, lists that are values as `seq`s are, `sink` and `lent`, block scope, `^1` indexing, typed C pointers, and checked `{.raises.}` effects, which become `noexcept`. Integer arithmetic is the exception: it is Cython's, so C integers overflow as C's do, unchecked, and `div` and `mod` floor as Python's `//` and `%` do (or truncate as C's, with `{.cdivision.}`). There is no Nim runtime. Memory is Python's: reference counted and collected by Python's GC, not Nim's ARC/ORC, and a `ref object` is a Cython extension type. Nim's own checker can check the source too (`--check`).
 
 **Requirements:** Nim 2.2 or later, with its compiler sources (see [Layout](#layout)), and Cython 3 to compile the output.
 
@@ -382,7 +382,7 @@ cc -shared -fPIC -I"$(python3.15 -c 'import sysconfig; print(sysconfig.get_paths
 
 Each `name.c` is one self-contained file: it includes `Python.h` and the headers its `.pxd` files name, and nothing of Cython's. It asks for the limited API of 3.15 (`Py_TARGET_ABI3T`), exports `PyModExport_name` ([PEP 793](https://peps.python.org/pep-0793/)) and declares that it needs no GIL. Link it with whatever C libraries the module wraps, and give the result the suffix `.abi3t.so` (`.pyd` on Windows).
 
-The input is the translator's own output, so the semantics are the ones described above, Cython's: C integer arithmetic and division, exception values (`except? -1`, `except *`), typed-argument checks, `cdef class` layouts with vtables, `cpdef` dispatch to Python overrides, properties and special methods as type slots, `with nogil`, generators, comprehensions, closures, f-strings, typed memoryviews of one dimension, and `cimport` between modules: C functions and extension types of another module are imported when the module starts, in the order Cython imports them, and a class that changed size since is refused.
+The input is the translator's own output, and the C behaves as Cython's would: C integer arithmetic and division, exception values (`except? -1`, `except *`), typed-argument checks, `cdef class` layouts with vtables, `cpdef` dispatch to Python overrides, properties and special methods as type slots, `with nogil`, generators, comprehensions, closures, f-strings, typed memoryviews of one dimension, and `cimport` between modules: C functions and extension types of another module are imported when the module starts, in the order Cython imports them, and a class that changed size since is refused.
 
 - `-I:DIR` names a directory of `.pxd` files that the run does not generate, like `cython -I`.
 - `--directive:c_string_type=str --directive:c_string_encoding=utf8` are Cython's directives of those names: a `char *` becomes a `str`, and a `str` a `char *`.
