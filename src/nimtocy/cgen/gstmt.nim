@@ -345,6 +345,24 @@ proc assign(g: Gen; s: Stmt) =
       g.fillArray(dst.c, want, value, s.line)
       g.release(dst)
       return
+    if t.kind in {ekTuple, ekList} and value.kind == ekTuple and
+        value.list.len == t.list.len and
+        (value.list & t.list).allIt(it.kind != ekStarred):
+      # `a, b = x, y`: each its own, with no tuple made. (Every value is
+      # taken before any is given: `a, b = b, a`.)
+      var vals: seq[Val]
+      for i, x in value.list:
+        var w: Ty = nil
+        if t.list[i].kind == ekName:
+          let l = g.findLocal(t.list[i].s)
+          if l != nil: w = l.ty
+        var v = g.expr(x, w)
+        if v.ty.isObj: v = g.own(v)
+        elif v.tmp.len == 0 and v.litKind == '\0': v = g.cTmp(v.c, v.ty)
+        vals.add v
+      for i, x in t.list: g.assignTo(x, Val(c: vals[i].c, ty: vals[i].ty), s.line)
+      for i in countdown(vals.high, 0): g.release(vals[i])
+      return
     g.assignTo(t, g.expr(value, want), s.line)
     return
   var v = g.expr(value, want)
@@ -447,7 +465,32 @@ proc forLoop(g: Gen; target, iter: Expr; line: int; body: proc ();
     if orelse.len > 0: g.stmts(orelse)
     g.ln brk & ":;"
     return
-  let src = g.toObj(g.expr(iter), line)
+  let iv = g.expr(iter)
+  let tl = if target.kind == ekName: g.findLocal(target.s) else: nil
+  if tl != nil and tl.ty.isUcs4 and iv.ty.kind == tObj and iv.ty.builtin == "str":
+    # a str's characters, as Cython reads them, with no object for each
+    let src = g.own(iv)
+    let n = g.newTmp(ssizeTy)
+    let k = g.newTmp(ssizeTy)
+    g.ln n & " = PyUnicode_GetLength(" & src.c & ");"
+    g.chk(n & " < 0", line)
+    g.flush()
+    g.open "for (" & k & " = 0; " & k & " < " & n & "; " & k & "++) {"
+    g.assignTo(target, Val(c: "PyUnicode_ReadChar(" & src.c & ", " & k & ")",
+      ty: ucs4Ty), line)
+    g.flush()
+    g.fn.loops.add Loop(brk: brk, cont: cont, cleanups: g.fn.cleanups.len)
+    body()
+    discard g.fn.loops.pop()
+    g.ln cont & ":;"
+    g.close()
+    if orelse.len > 0: g.stmts(orelse)
+    g.ln brk & ":;"
+    g.freeTmp(n, ssizeTy)
+    g.freeTmp(k, ssizeTy)
+    g.release(src)
+    return
+  let src = g.toObj(iv, line)
   let it = g.objTmp("PyObject_GetIter(" & src.c & ")", line)
   g.release(src)
   g.flush()
@@ -909,7 +952,13 @@ proc collectLocals(g: Gen; body: seq[Stmt]) =
   if untyped.len == 0: return
   for n in untyped: g.fn.locals[n].ty = objTy
   g.inferring = true
-  for round in 0 .. 1:
+  # (The first round goes by what does not read the variables inferred,
+  # as `x = 0.5` of `x = x * 2.0`; the rounds after it by all, until the
+  # types settle. Any that do not are objects.)
+  var round = 0
+  var settled = false
+  while not settled and round < 8:
+    let before = untyped.mapIt(g.fn.locals[it].ty)
     for n in untyped: g.fn.locals[n].seen.setLen 0
     proc given(target: Expr; ty: Ty) =
       if target.kind == ekName and target.s in untyped:
@@ -920,10 +969,23 @@ proc collectLocals(g: Gen; body: seq[Stmt]) =
       case s.kind
       of skAssign:
         if s.value.declareCall: return
+        if round == 0 and untyped.anyIt(it in usedNames(@[], s.value)): return
         let ty = if s.targets.anyIt(it.kind == ekName and it.s in untyped):
                    g.typeOf(s.value) else: objTy
-        for t in s.targets: given(t, ty)
-      of skFor: given(s.target, objTy)
+        for t in s.targets:
+          if t.kind in {ekTuple, ekList} and s.value.kind == ekTuple and
+              s.targets.len == 1 and s.value.list.len == t.list.len and
+              (s.value.list & t.list).allIt(it.kind != ekStarred):
+            for i, x in t.list:
+              given(x, if x.kind == ekName and x.s in untyped:
+                         g.typeOf(s.value.list[i]) else: objTy)
+          else: given(t, ty)
+      of skFor:
+        # (a str's characters are `Py_UCS4`, as Cython infers them)
+        let it = if s.target.kind == ekName and s.target.s in untyped:
+                   g.typeOf(s.iter) else: objTy
+        given(s.target, if it.kind == tObj and it.builtin == "str": ucs4Ty
+                        else: objTy)
       of skWith:
         for it in s.items:
           if it.vars != nil: given(it.vars, objTy)
@@ -961,10 +1023,15 @@ proc collectLocals(g: Gen; body: seq[Stmt]) =
       elif ty.kind == tNull: ty = ptrTo(voidTy)
       elif ty.kind in {tInt, tEnum}:
         if l.overflow: ty = objTy
-        elif ty.kind == tInt and ty.rank < 5: ty = longTy
+        elif ty.kind == tInt and ty.rank < 5 and not ty.isUcs4: ty = longTy
       elif ty.kind == tArray: ty = ptrTo(ty.base)
       elif ty.kind == tObj and ty.cls == nil: ty = objTy
       l.ty = ty
+    settled = round > 0 and toSeq(0 ..< untyped.len).allIt(
+      sameTy(before[it], g.fn.locals[untyped[it]].ty))
+    inc round
+  if not settled:
+    for n in untyped: g.fn.locals[n].ty = objTy
   g.inferring = false
   for n in untyped:
     let l = g.fn.locals[n]

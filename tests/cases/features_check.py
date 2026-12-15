@@ -132,3 +132,9 @@ try:
 except ValueError as e:
     assert str(e) == "xxx"
 assert f.builtThenRaised(2) == "xx"
+
+assert f.charsOf("banana e") == ["b", "a", "n", "a", "n", "a", " ", "e", 4]
+assert f.charsOf("") == [0]
+assert f.swappedPair(1, 2) == (2, 1)
+assert f.grown(3) == 8.0
+assert f.doubledTo(4) == [0, 2, 4, 6]

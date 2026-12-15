@@ -776,7 +776,8 @@ proc genClass(g: Gen; cls: ClassInfo; node: Stmt) =
     elif cls.base.defined: fnStem & cls.base.mang & "(" & args & ")"
     else: "((" & castTo & ")PyType_GetSlot((PyTypeObject *)" & tyVar(cls.base) &
       ", " & slotName & "))(" & args & ")"
-  # tp_new
+  # tp_new (which `C()` may call before it is defined)
+  g.protos.add "static PyObject *__ntc_new_" & mang & "(PyTypeObject *t, PyObject *a, PyObject *k);"
   lines.add "static PyObject *__ntc_new_" & mang & "(PyTypeObject *t, PyObject *a, PyObject *k) {"
   if cls.base == nil:
     lines.add "  PyObject *o = __ntc_base_new(&PyBaseObject_Type, t, a, k);"

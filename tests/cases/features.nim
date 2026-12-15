@@ -828,3 +828,31 @@ proc builtThenRaised(n: cint): PyStr {.def.} =
   if n > 2:
     raise ValueError(s)
   return s
+
+# A str's characters are Py_UCS4 (as Cython infers them): compared as
+# characters, and a str of one as objects.
+proc charsOf(s: PyStr): PyList {.def.} =
+  result = PyList()
+  var vowels = 0
+  for c in s:
+    if c == 'a' or c == 'e':
+      vowels += 1
+    result.add $c
+  result.add vowels
+
+# `(x, y) = (y, x)` takes both values before it gives either.
+proc swappedPair(a, b: int): PyTuple {.def.} =
+  var x = a
+  var y = b
+  (x, y) = (y, x)
+  result = (x, y)
+
+# A float that a loop grows is a C double.
+proc grown(n: int): float {.def.} =
+  var x = 1.0
+  for i in 0 ..< n:
+    x = x * 2.0
+  x
+
+when not defined(nimcheck):
+  proc doubledTo(n: int): PyList {.def.} = [for i in range(n): i * 2]

@@ -151,6 +151,8 @@ proc toObj(g: Gen; v: Val; line: int): Val =
     return v
   of tInt, tEnum:
     if v.litKind == 'i': return Val(c: g.konst('i', v.lit), ty: objTy)
+    if v.ty.isUcs4:
+      return g.objTmp("PyUnicode_FromOrdinal((int)" & v.c & ")", line)
     result = g.objTmp("__NTC_FROM_INT(" & cDecl(v.ty) & ", " & v.c & ")", line)
   of tFloat:
     if v.litKind == 'f': return Val(c: g.konst('f', v.lit), ty: objTy)
@@ -225,8 +227,11 @@ proc coerce(g: Gen; v: Val; to: Ty; line: int): Val =
     of tObj:
       let o = g.toObj(v, line)
       let t = g.newTmp(to)
-      g.ln "__NTC_AS_INT(" & cDecl(to) & ", " & o.c & ", " & t & ", " &
-        g.fail(line) & ");"
+      if to.isUcs4:
+        g.chk("__ntc_as_ucs4(" & o.c & ", &" & t & ") < 0", line)
+      else:
+        g.ln "__NTC_AS_INT(" & cDecl(to) & ", " & o.c & ", " & t & ", " &
+          g.fail(line) & ");"
       g.release(o)
       result = Val(c: t, ty: to, tmp: t)
     else: fail at & "cannot convert `" & $v.ty & "` to `" & $to & "`"
@@ -479,6 +484,11 @@ proc cmp2(g: Gen; op: string; a, b: Val; line: int; asObj = false): Val =
     if ob.tmp != b.tmp: g.release(ob)
     return Val(c: (if op == "in": t else: "(!" & t & ")"), ty: boolTy, tmp: t)
   if op notin cmpOps: fail at & "unknown comparison " & op
+  # a character and a str literal of one: their code points
+  if a.ty.isUcs4 and b.litKind == 's' and soleChar(b.lit) >= 0:
+    return Val(c: "(" & a.c & " " & op & " " & $soleChar(b.lit) & "U)", ty: boolTy)
+  if b.ty.isUcs4 and a.litKind == 's' and soleChar(a.lit) >= 0:
+    return Val(c: "(" & $soleChar(a.lit) & "U " & op & " " & b.c & ")", ty: boolTy)
   if a.ty.isNum and b.ty.isNum:
     return Val(c: "(" & a.c & " " & op & " " & b.c & ")", ty: boolTy)
   if pa and pb:
@@ -947,6 +957,22 @@ proc call(g: Gen; e: Expr; want: Ty): Val =
         ent.name)
       return g.cCallResult(g.cref(ent) & "(" & args & ")", ent.ty, vals, at)
     of enClass:
+      # `C()` of a class of this module with no `__init__`: its tp_new, as
+      # Cython calls it (what calling the type would do, less the looking)
+      if e.list.len == 0 and e.names.len == 0 and not e.hasStar:
+        var c = ent.cls
+        var plain = true
+        while c != nil:
+          if not c.defined or c.module != g.m.name or
+              g.methods.getOrDefault(c.name & ".__init__") != nil:
+            plain = false
+          c = c.base
+        if plain:
+          let t = g.newTmp(objTy)
+          g.ln t & " = __ntc_new_" & ent.cls.mang & "((PyTypeObject *)" &
+            tyVar(ent.cls) & ", __ntc_empty_tuple, NULL);"
+          g.chk("!" & t, at)
+          return Val(c: t, ty: ent.cls.ty, tmp: t, owned: true)
       return g.pyCall(e, Val(c: "(PyObject *)" & tyVar(ent.cls), ty: objTy),
         ent.cls.ty)
     of enType:
@@ -1370,7 +1396,24 @@ proc comprehension(g: Gen; e: Expr): Val =
       let cn = "__ntc_c" & $g.counter & "_" & n
       # (as Cython has it: a variable the function declares gives its
       # type to the comprehension's own of that name)
-      let ty = if old != nil and old.declared: old.ty else: objTy
+      var ty = if old != nil and old.declared: old.ty else: objTy
+      # (and one that counts over a range of C integers is one of them, as
+      # Cython infers it)
+      if ty.isObj:
+        for gen in e.gens:
+          let r = gen.iter
+          if gen.target.kind == ekName and gen.target.s == n and
+              r.kind == ekCall and g.isBuiltinName(r.a, "range") and
+              r.names.len == 0 and r.list.len in 1 .. 3 and
+              r.list.allIt(it.kind != ekStarred):
+            var bound: Ty = nil
+            for a in r.list:
+              let at = g.typeOf(a)
+              if at.kind != tInt:
+                bound = nil
+                break
+              bound = if bound == nil: at else: promote(bound, at)
+            if bound != nil: ty = bound
       let l = Local(name: n, ty: ty, declared: true)
       l.c = g.slot(cDecl(ty, cn), cn, (if ty.isObj: "NULL" else: ""))
       l.nullable = false

@@ -126,6 +126,32 @@ static int __ntc_as_ull(PyObject *o, size_t size, unsigned long long *out, const
       (dst) = (T)__u; } \
   } while (0)
 
+/* An object as Cython's Py_UCS4: a str of one character, or a code point */
+static int __ntc_as_ucs4(PyObject *o, Py_UCS4 *out) {
+  long v;
+  if (PyUnicode_Check(o)) {
+    Py_ssize_t n = PyUnicode_GetLength(o);
+    if (n < 0) return -1;
+    if (n != 1) {
+      PyErr_Format(PyExc_ValueError, "only single character unicode strings "
+        "can be converted to Py_UCS4, got length %zd", n);
+      return -1;
+    }
+    *out = PyUnicode_ReadChar(o, 0);
+    return 0;
+  }
+  v = PyLong_AsLong(o);
+  if (v == -1 && PyErr_Occurred()) return -1;
+  if (v < 0 || v > 1114111) {
+    PyErr_SetString(PyExc_OverflowError, v < 0 ?
+      "cannot convert negative value to Py_UCS4" :
+      "value too large to convert to Py_UCS4");
+    return -1;
+  }
+  *out = (Py_UCS4)v;
+  return 0;
+}
+
 /* Python's // and %, which round down */
 static inline long long __ntc_fdiv(long long a, long long b) {
   long long q = a / b;

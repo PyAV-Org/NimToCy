@@ -136,11 +136,26 @@ let
   intT* = intTy("int", 4)
   longTy* = intTy("long", 5)
   ssizeTy* = intTy("Py_ssize_t", 7)
+  ucs4Ty* = intTy("Py_UCS4", 4, true)
   sizeTy* = intTy("size_t", 7, true)
   doubleTy* = Ty(kind: tFloat, c: "double", rank: 20)
   floatTy* = Ty(kind: tFloat, c: "float", rank: 19)
 
 proc builtinTy*(name: string): Ty = Ty(kind: tObj, builtin: name)
+
+proc isUcs4*(t: Ty): bool =
+  ## Cython's `Py_UCS4`: a character, which is a str of one as an object.
+  t != nil and t.kind == tInt and t.c == "Py_UCS4"
+
+proc soleChar*(s: string): int =
+  ## The code point of UTF-8 text of one character; -1 for any other.
+  if s.len == 0: return -1
+  let c = ord(s[0])
+  let n = if c < 0x80: 1 elif c < 0xE0: 2 elif c < 0xF0: 3 else: 4
+  if s.len != n: return -1
+  if n == 1: return c
+  result = c and (0xFF shr (n + 1))
+  for i in 1 ..< n: result = (result shl 6) or (ord(s[i]) and 0x3F)
 
 let
   strTy* = builtinTy("str")

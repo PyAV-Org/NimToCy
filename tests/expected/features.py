@@ -1080,3 +1080,34 @@ def builtThenRaised(n: cython.int):
     if n > 2:
         raise ValueError(s)
     return s
+
+
+def charsOf(s: str):
+    result: list = list()
+    vowels = 0
+    for c in s:
+        if c == ord('a') or c == ord('e'):
+            vowels += 1
+        result.append(str(c))
+    result.append(vowels)
+    return result
+
+
+def swappedPair(a: cython.Py_ssize_t, b: cython.Py_ssize_t):
+    x = a
+    y = b
+    (x, y) = (y, x)
+    result: tuple = (x, y)
+    return result
+
+
+def grown(n: cython.Py_ssize_t) -> cython.double:
+    i: cython.Py_ssize_t
+    x = 1.0
+    for i in range(n):
+        x = x * 2.0
+    return x
+
+
+def doubledTo(n: cython.Py_ssize_t):
+    return [i * 2 for i in range(n)]
