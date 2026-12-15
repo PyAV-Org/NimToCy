@@ -266,6 +266,9 @@ proc defaultValue*(t: CyType): string =
     of "str": "\"\""
     else: "None"
   of tkClass: "None"
+  of tkNamed:
+    # (`int64_t` and C's other typedefs of a number)
+    if s.isFloat: "0.0" elif s.isInt: "0" else: ""
   else: ""
 
 proc isPythonConvertible*(t: CyType): bool =
