@@ -13,6 +13,11 @@ proc joined(a: PyStr; b: PyStr): PyStr =
   s += "!"
   return s
 
+proc joinedBytes(a: bytearray; b: PyBytes): bytearray =
+  var s = a + b
+  s += a
+  return s
+
 proc walrus(x: cint): cint =
   if (y := x) > 0: return y
   return 0

@@ -2386,10 +2386,15 @@ proc nameRef(t: var Translator; n: PNode): string =
   safeName(name)
 
 proc isText(n: PNode; ty: CyType): bool =
-  ## Whether `n` is known to be a `str` or `bytes`: by its type or as a
-  ## literal.
-  if ty != nil and stripConst(ty).kind == tkPy and
-      ty.pyName.replace(" | None", "") in ["str", "bytes"]: return true
+  ## Whether `n` is known to be a `str`, `bytes` or `bytearray`: by its
+  ## type or as a literal.
+  let ty = stripConst(ty)
+  if ty != nil:
+    let py = ty.pyName.replace(" | None", "")
+    # (`bytearray` is a name Cython knows, not one of the Python types)
+    if (ty.kind == tkPy and py in ["str", "bytes"]) or
+        (ty.kind in {tkPy, tkNamed} and py == "bytearray"):
+      return true
   n.kind in {nkStrLit..nkTripleStrLit} or
     (n.kind == nkCallStrLit and norm(identText(n[0])) in ["b", "fmt", "f", "r"]) or
     (n.kind == nkPrefix and identText(n[0]) == "&")

@@ -1,0 +1,6 @@
+concat.nim(3, 13) Error: strings are concatenated with `&`, not `+`
+concat.nim(4, 5) Error: strings are appended with `&=`, not `+=`
+concat.nim(5, 13) Error: strings are concatenated with `&`, not `+`
+concat.nim(6, 5) Error: strings are appended with `&=`, not `+=`
+concat.nim(7, 14) Error: strings are concatenated with `&`, not `+`
+concat.nim(8, 15) Error: strings are concatenated with `&`, not `+`

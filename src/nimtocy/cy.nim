@@ -1444,6 +1444,21 @@ proc `[]=`*(a: PyDyn; i, j, v: auto) = discard
 proc `**`*(a: PyDyn; b: auto): PyDyn = discard
 {.pop.}
 
+# Nim joins a `str` or `bytes` with `&`; `+` is Python's spelling, an error
+# here as it is to Nim (the translator says so too). (Not said of a Python
+# object and a `str`: an exact match there would also take an undeclared
+# name's operand, an error already, and add a second one. The translator
+# says it.)
+template pyNoPlus(T: typedesc) =
+  proc `+`*(a: T; b: auto): T {.error: "strings are concatenated with `&`, not `+`".}
+  proc `+`*(a: auto; b: T): T {.error: "strings are concatenated with `&`, not `+`".}
+  proc `+`*(a, b: T): T {.error: "strings are concatenated with `&`, not `+`".}
+  proc `+=`*(a: var T; b: auto) {.error: "strings are appended with `&=`, not `+=`".}
+pyNoPlus(string)
+pyNoPlus(PyBytes)
+proc `+`*(a: string; b: PyBytes): string {.error: "strings are concatenated with `&`, not `+`".}
+proc `+`*(a: PyBytes; b: string): PyBytes {.error: "strings are concatenated with `&`, not `+`".}
+
 # (A `bytes`' item is a number: its arithmetic, said of it for the same
 # reason.)
 proc `+`*(a: PyByte; b: auto): PyDyn = discard

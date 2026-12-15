@@ -6,26 +6,28 @@ unsupported.nim(9, 14) Error: this value is discarded; `return` it, or give the 
 unsupported.nim(9, 22) Error: this value is discarded; `return` it, or give the proc a return type other than `auto` so its last expression is returned
 unsupported.nim(12, 13) Error: strings are concatenated with `&`, not `+`
 unsupported.nim(13, 5) Error: strings are appended with `&=`, not `+=`
-unsupported.nim(17, 9) Error: `:=` is not Nim; write `(var y = value; y)`
-unsupported.nim(21, 6) Error: a declaration inside an expression declares one name with a value, then gives the expression: `(var x = value; x != nil)`
-unsupported.nim(26, 1) Error: the doc comment says `:type: str | None` but the return type is `str`: they disagree about None
-unsupported.nim(37, 8) Error: this value (cython.int) is thrown away; use it, or write `discard` in front of it
-unsupported.nim(40, 5) Error: this value (cython.int) is thrown away; use it, or write `discard` in front of it
-unsupported.nim(46, 5) Error: `y` was declared in a block that has ended; declare it before that block to use it here
-unsupported.nim(51, 3) Error: `y` was declared in a block that has ended; declare it before that block to use it here
-unsupported.nim(51, 11) Error: `i` was declared in a block that has ended; declare it before that block to use it here
-unsupported.nim(56, 1) Error: a cpdef proc of class Shape is a method in its vtable; declare it with `method`
-unsupported.nim(61, 1) Error: a proc named grow is already declared or imported here, and a Python module has one grow; rename one, or make it a `method`
-unsupported.nim(67, 3) Error: parameter x is immutable, as in Nim; to change a copy, declare one first: `var x = x`
-unsupported.nim(68, 3) Error: parameter x is immutable, as in Nim; to change a copy, declare one first: `var x = x`
-unsupported.nim(69, 7) Error: parameter x is immutable, as in Nim; to change a copy, declare one first: `var x = x`
-unsupported.nim(70, 4) Error: parameter r is immutable, as in Nim, and so is this part of its value; to change a copy, declare one first: `var r = r`
-unsupported.nim(73, 3) Error: parameter text is immutable, as in Nim; to change a copy, declare one first: `var text = text`
-unsupported.nim(80, 3) Error: x, a `let`, is immutable, as in Nim; to change a copy, declare one first: `var x = x`
-unsupported.nim(82, 5) Error: i, a loop variable, is immutable, as in Nim; to change a copy, declare one first: `var i = i`
-unsupported.nim(86, 14) Error: `var object`: only a C type can be passed by reference; a Python object cannot
-unsupported.nim(87, 15) Error: a `var` parameter needs a cdef proc: Python callers cannot pass a variable by reference
-unsupported.nim(90, 9) Error: a `var` parameter takes a variable, which the proc may change; this is a value
-unsupported.nim(91, 9) Error: parameter n is immutable, as in Nim; to change a copy, declare one first: `var n = n`
-unsupported.nim(92, 9) Error: k, a `let`, is immutable, as in Nim; to change a copy, declare one first: `var k = k`
-unsupported.nim(94, 1) Error: templates are unsupported, except one whose parameters are all `static[T]`, which Nim evaluates when translating
+unsupported.nim(17, 13) Error: strings are concatenated with `&`, not `+`
+unsupported.nim(18, 5) Error: strings are appended with `&=`, not `+=`
+unsupported.nim(22, 9) Error: `:=` is not Nim; write `(var y = value; y)`
+unsupported.nim(26, 6) Error: a declaration inside an expression declares one name with a value, then gives the expression: `(var x = value; x != nil)`
+unsupported.nim(31, 1) Error: the doc comment says `:type: str | None` but the return type is `str`: they disagree about None
+unsupported.nim(42, 8) Error: this value (cython.int) is thrown away; use it, or write `discard` in front of it
+unsupported.nim(45, 5) Error: this value (cython.int) is thrown away; use it, or write `discard` in front of it
+unsupported.nim(51, 5) Error: `y` was declared in a block that has ended; declare it before that block to use it here
+unsupported.nim(56, 3) Error: `y` was declared in a block that has ended; declare it before that block to use it here
+unsupported.nim(56, 11) Error: `i` was declared in a block that has ended; declare it before that block to use it here
+unsupported.nim(61, 1) Error: a cpdef proc of class Shape is a method in its vtable; declare it with `method`
+unsupported.nim(66, 1) Error: a proc named grow is already declared or imported here, and a Python module has one grow; rename one, or make it a `method`
+unsupported.nim(72, 3) Error: parameter x is immutable, as in Nim; to change a copy, declare one first: `var x = x`
+unsupported.nim(73, 3) Error: parameter x is immutable, as in Nim; to change a copy, declare one first: `var x = x`
+unsupported.nim(74, 7) Error: parameter x is immutable, as in Nim; to change a copy, declare one first: `var x = x`
+unsupported.nim(75, 4) Error: parameter r is immutable, as in Nim, and so is this part of its value; to change a copy, declare one first: `var r = r`
+unsupported.nim(78, 3) Error: parameter text is immutable, as in Nim; to change a copy, declare one first: `var text = text`
+unsupported.nim(85, 3) Error: x, a `let`, is immutable, as in Nim; to change a copy, declare one first: `var x = x`
+unsupported.nim(87, 5) Error: i, a loop variable, is immutable, as in Nim; to change a copy, declare one first: `var i = i`
+unsupported.nim(91, 14) Error: `var object`: only a C type can be passed by reference; a Python object cannot
+unsupported.nim(92, 15) Error: a `var` parameter needs a cdef proc: Python callers cannot pass a variable by reference
+unsupported.nim(95, 9) Error: a `var` parameter takes a variable, which the proc may change; this is a value
+unsupported.nim(96, 9) Error: parameter n is immutable, as in Nim; to change a copy, declare one first: `var n = n`
+unsupported.nim(97, 9) Error: k, a `let`, is immutable, as in Nim; to change a copy, declare one first: `var k = k`
+unsupported.nim(99, 1) Error: templates are unsupported, except one whose parameters are all `static[T]`, which Nim evaluates when translating
