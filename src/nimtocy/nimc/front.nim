@@ -4,7 +4,8 @@
 
 import std/[os, parseopt]
 import compiler/[ast, commands, condsyms, idents, lineinfos,
-  modulegraphs, options, pathutils, pipelines, cmdlinehelper]
+  modulegraphs, options, pathutils, pipelines, cmdlinehelper, syntaxes,
+  msgs]
 import ../check
 
 type
@@ -55,6 +56,8 @@ proc runner*(typed: Typed): CheckRunner =
     compilePipelineProject(graph)
     typed.graph = graph
     typed.conf = conf
+    # (what Nim says after the check, as the back end asks it things)
+    conf.writelnHook = proc (s: string) = stderr.writeLine s
     (output, if conf.errorCounter > 0: 1 else: 0)
 
 proc moduleOf*(typed: Typed; name: string): PSym =
@@ -65,3 +68,9 @@ proc moduleOf*(typed: Typed; name: string): PSym =
 proc symbols*(typed: Typed; m: PSym): seq[PSym] =
   ## Every symbol the module declares at its top level.
   orderedInterface(typed.graph, m, hidden = true)
+
+proc parsed*(typed: Typed; file: string): PNode =
+  ## The source file, as Nim parses it: its top-level statements, which a
+  ## check does not keep typed.
+  let idx = fileInfoIdx(typed.conf, AbsoluteFile(file.absolutePath))
+  parseFile(idx, typed.graph.cache, typed.conf)

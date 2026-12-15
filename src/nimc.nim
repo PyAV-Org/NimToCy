@@ -43,7 +43,7 @@ proc main() =
     if m == nil: quit "nimc: Nim typed no module " & name
     try:
       let c = emitModule(typed.conf, m, typed.symbols(m), name,
-        f.extractFilename, res.lines)
+        f.extractFilename, res.lines, typed.parsed(f))
       writeFile(outdir / name & ".c", c)
     except NimcError as e:
       stderr.writeLine e.msg

@@ -19,6 +19,7 @@ type
     used: HashSet[string]
     resultSym: PSym
     ret: PType
+    tmps: int
 
   Emitter = object
     conf: ConfigRef
@@ -32,13 +33,13 @@ type
                                            ## its kind and text
     constDefs: seq[string]
     procNames: Table[int, string]   ## a proc's C name, by symbol id
+    typeNames: Table[int, string]   ## a struct's C name, by type id
+    typeDefs: seq[string]           ## the structs, each after its fields'
+    globals: seq[string]            ## the module's variables
+    procNameSet: HashSet[string]
     lines: Table[string, seq[(string, int)]]
       ## where each line of a file Nim read is from (see `checkFiles`)
     fn: Fn
-
-proc fail(e: Emitter; n: PNode; msg: string) {.noreturn.} =
-  let where = if n != nil: toFileLineCol(e.conf, n.info) & " " else: ""
-  raise newException(NimcError, where & "nimc: " & msg)
 
 proc srcLine(e: Emitter; info: TLineInfo): int =
   ## The line of the source file, where Nim read the checker's copy of it.
@@ -46,6 +47,17 @@ proc srcLine(e: Emitter; info: TLineInfo): int =
   let path = toFullPath(e.conf, info.fileIndex)
   if path in e.lines and result in 1 .. e.lines[path].len:
     result = e.lines[path][result - 1][1]
+
+proc fail(e: Emitter; n: PNode; msg: string) {.noreturn.} =
+  var where = ""
+  if n != nil:
+    let path = toFullPath(e.conf, n.info.fileIndex)
+    let line = n.info.line.int
+    where = toFileLineCol(e.conf, n.info) & " "
+    if path in e.lines and line in 1 .. e.lines[path].len:
+      let (f, l) = e.lines[path][line - 1]
+      where = f & "(" & $l & ") "
+  raise newException(NimcError, where & "nimc: " & msg)
 
 proc cstr(s: string): string =
   result = "\""
@@ -93,7 +105,40 @@ const cNames = {
   "float64": "double", "float32": "float", "bool": "bool", "bint": "int",
   "char": "char", "pointer": "void *"}.toTable
 
-proc cType(e: Emitter; t: PType; n: PNode = nil): string =
+const cKeywords = ["auto", "break", "case", "char", "const", "continue",
+  "default", "do", "double", "else", "enum", "extern", "float", "for", "goto",
+  "if", "inline", "int", "long", "register", "restrict", "return", "short",
+  "signed", "sizeof", "static", "struct", "switch", "typedef", "union",
+  "unsigned", "void", "volatile", "while", "bool", "true", "false"]
+
+proc fieldName(s: PSym): string =
+  ## A field's C name: its own, unless C has the word.
+  result = mangle(s.name.s)
+  if result in cKeywords: result.add "_"
+
+proc decl(e: var Emitter; t: PType; name: string; n: PNode = nil): string
+
+proc structName(e: var Emitter; t: PType; n: PNode): string =
+  ## The C struct of an object, defined (after its fields' types) the first
+  ## time it is asked for.
+  if t.sym != nil and sfImportc in t.sym.flags:
+    return t.sym.loc.snippet
+  let id = t.itemId.item.int
+  if id in e.typeNames: return e.typeNames[id]
+  if t.baseClass != nil: e.fail(n, "an object that inherits is not done yet")
+  let name = "__ntc_t_" & mangle(e.modName) & "_" &
+    mangle(if t.sym != nil: t.sym.name.s else: "anon" & $id)
+  e.typeNames[id] = name
+  var fields: seq[string]
+  for f in t.n:
+    if f.kind != nkSym: e.fail(n, "an object's case is not done yet")
+    fields.add "  " & e.decl(f.sym.typ, fieldName(f.sym), n) & ";"
+  if fields.len == 0: fields.add "  char __ntc_empty;"
+  e.typeDefs.add "typedef struct " & name & " {\n" & fields.join("\n") &
+    "\n} " & name & ";"
+  name
+
+proc cType(e: var Emitter; t: PType; n: PNode = nil): string =
   ## The C type of `t` (an array's is its item's: see `decl`).
   if t == nil: return "void"
   if t.sym != nil and t.sym.name.s in cNames and
@@ -130,9 +175,15 @@ proc cType(e: Emitter; t: PType; n: PNode = nil): string =
   of tyFloat32: "float"
   of tyArray, tyUncheckedArray: e.cType(t.elementType, n)
   of tyRange: e.cType(t.elementType, n)
+  of tyEnum:
+    # (as Nim's C has them: the size Nim gives the enum)
+    let signed = firstOrd(e.conf, t) < Zero
+    let size = getSize(e.conf, t)
+    (if signed: "int" else: "uint") & $(size * 8) & "_t"
+  of tyObject: e.structName(t, n)
   else: e.fail(n, "no C type yet for `" & typeToString(t) & "` (" & $t.kind & ")")
 
-proc decl(e: Emitter; t: PType; name: string; n: PNode = nil): string =
+proc decl(e: var Emitter; t: PType; name: string; n: PNode = nil): string =
   ## `t name`, as C declares it (`uint8_t four[4]`).
   let s = t.skipTypes({tyGenericInst, tyAlias, tySink})
   if s.kind == tyArray:
@@ -173,11 +224,18 @@ proc procName(e: var Emitter; s: PSym): string =
   result = "__ntc_f_" & mangle(e.modName) & "_" & mangle(s.name.s)
   var k = 1
   let base = result
-  for v in e.procNames.values:
-    if v == result:
-      inc k
-      result = base & "_" & $k
+  while result in e.procNameSet:
+    inc k
+    result = base & "_" & $k
+  e.procNameSet.incl result
   e.procNames[s.itemId.item.int] = result
+
+proc globalName(e: var Emitter; s: PSym): string =
+  "__ntc_g_" & mangle(e.modName) & "_" & mangle(s.name.s)
+
+proc tmp(e: var Emitter): string =
+  inc e.fn.tmps
+  "__ntc_t" & $e.fn.tmps
 
 proc localName(e: var Emitter; s: PSym): string =
   let id = s.itemId.item.int
@@ -198,8 +256,9 @@ proc ln(e: var Emitter; s: string) = e.fn.lines.add "  ".repeat(e.fn.ind) & s
 
 proc expr(e: var Emitter; n: PNode): string
 proc stmt(e: var Emitter; n: PNode)
+proc assignInto(e: var Emitter; dst: string; t: PType; src: PNode)
 
-proc castTo(e: Emitter; t: PType; c: string; n: PNode): string =
+proc castTo(e: var Emitter; t: PType; c: string; n: PNode): string =
   "((" & e.cType(t, n) & ")(" & c & "))"
 
 proc isUnsigned(t: PType): bool =
@@ -243,6 +302,7 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
     let t = n[1].typ.skipTypes({tyTypeDesc})
     "sizeof(" & e.decl(t, "", n).strip & ")"
   of mOrd, mChr: e.castTo(n.typ, arg(1), n)
+  of mAbsI: e.castTo(n.typ, "llabs((long long)" & arg(1) & ")", n)
   of mAddr: "(&" & arg(1) & ")"
   else: e.fail(n, "no C yet for Nim's `" & $m & "`")
 
@@ -278,7 +338,9 @@ proc expr(e: var Emitter; n: PNode): string =
     case s.kind
     of skParam, skVar, skLet, skForVar, skResult, skTemp:
       if sfGlobal in s.flags:
-        e.fail(n, "no module-level variables yet")
+        if s.owner == nil or s.owner.kind != skModule:
+          e.fail(n, "a {.global.} variable of a proc is not done yet")
+        return e.globalName(s)
       e.localName(s)
     of skConst:
       if s.astdef == nil: e.fail(n, "a constant with no value")
@@ -337,6 +399,26 @@ proc expr(e: var Emitter; n: PNode): string =
     # (what comes before the value runs first)
     for i in 0 ..< n.len - 1: e.stmt(n[i])
     e.expr(n[^1])
+  of nkObjConstr:
+    let name = e.cType(n.typ, n)
+    var fields: seq[string]
+    for i in 1 ..< n.len:
+      let f = n[i]
+      if f.kind != nkExprColonExpr or f[0].kind != nkSym:
+        e.fail(f, "an object's field given by no name")
+      fields.add "." & fieldName(f[0].sym) & " = " & e.expr(f[1])
+    "((" & name & "){" & (if fields.len == 0: "0" else: fields.join(", ")) & "})"
+  of nkDotExpr:
+    if n[1].kind != nkSym or n[1].sym.kind != skField:
+      e.fail(n, "a field of no symbol")
+    e.expr(n[0]) & "." & fieldName(n[1].sym)
+  of nkCheckedFieldExpr: e.fail(n, "a field of an object's case is not done yet")
+  of nkIfExpr, nkIfStmt, nkCaseStmt, nkBlockExpr, nkBlockStmt:
+    # (a value made by statements: into a temporary, first)
+    let t = e.tmp
+    e.ln e.decl(n.typ, t, n) & ";"
+    e.assignInto(t, n.typ, n)
+    t
   else: e.fail(n, "no C yet for " & $n.kind)
 
 # ---------------------------------------------------------------------------
@@ -352,7 +434,7 @@ proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
   let t = s.typ.skipTypes({tyGenericInst, tyAlias, tySink})
   if value == nil or value.kind == nkEmpty:
     # Nim's variables start out zeroed
-    if t.kind == tyArray: e.ln e.decl(s.typ, name, n) & " = {0};"
+    if t.kind in {tyArray, tyObject}: e.ln e.decl(s.typ, name, n) & " = {0};"
     else: e.ln e.decl(s.typ, name, n) & " = 0;"
   elif t.kind == tyArray:
     e.ln e.decl(s.typ, name, n) & ";"
@@ -360,13 +442,130 @@ proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
   else:
     e.ln e.decl(s.typ, name, n) & " = " & e.expr(value) & ";"
 
-proc assign(e: var Emitter; dst, src: PNode) =
-  let t = dst.typ.skipTypes({tyGenericInst, tyAlias, tySink})
-  let d = e.expr(dst)
-  if t.kind == tyArray:
-    e.ln "memcpy(" & d & ", " & e.expr(src) & ", sizeof(" & d & "));"
+proc branches(e: var Emitter; n: PNode; each: proc (e: var Emitter; b: PNode))
+
+proc assignInto(e: var Emitter; dst: string; t: PType; src: PNode) =
+  ## `dst = src`, where `src` may be a value that statements make (an `if`
+  ## or `case` of values): the assignment goes into each of its branches.
+  case src.kind
+  of nkIfExpr, nkIfStmt, nkCaseStmt:
+    e.branches(src, proc (e: var Emitter; b: PNode) = e.assignInto(dst, t, b))
+  of nkStmtListExpr, nkStmtList:
+    for i in 0 ..< src.len - 1: e.stmt(src[i])
+    e.assignInto(dst, t, src[^1])
+  of nkBlockExpr, nkBlockStmt:
+    e.ln "{"
+    inc e.fn.ind
+    e.assignInto(dst, t, src[1])
+    dec e.fn.ind
+    e.ln "}"
   else:
-    e.ln d & " = " & e.expr(src) & ";"
+    if src.typ.isVoid or src.kind in {nkReturnStmt, nkRaiseStmt, nkBreakStmt,
+        nkContinueStmt, nkDiscardStmt, nkAsgn, nkFastAsgn}:
+      e.stmt(src)   # (a branch that leaves, or is no value)
+    elif t.skipTypes({tyGenericInst, tyAlias, tySink}).kind == tyArray:
+      e.ln "memcpy(" & dst & ", " & e.expr(src) & ", sizeof(" & dst & "));"
+    else:
+      e.ln dst & " = " & e.expr(src) & ";"
+
+proc assign(e: var Emitter; dst, src: PNode) =
+  e.assignInto(e.expr(dst), dst.typ, src)
+
+proc caseCond(e: var Emitter; sel: string; b: PNode): string =
+  ## Whether `sel` is one of the values an `of` branch names.
+  var conds: seq[string]
+  for i in 0 ..< b.len - 1:
+    let v = b[i]
+    if v.kind == nkRange:
+      conds.add "(" & sel & " >= " & e.expr(v[0]) & " && " & sel & " <= " &
+        e.expr(v[1]) & ")"
+    else: conds.add sel & " == " & e.expr(v)
+  conds.join(" || ")
+
+proc branches(e: var Emitter; n: PNode; each: proc (e: var Emitter; b: PNode)) =
+  ## An `if` or `case`, with `each` for what each branch does.
+  if n.kind == nkCaseStmt:
+    let sel = e.tmp
+    e.ln e.decl(n[0].typ, sel, n) & " = " & e.expr(n[0]) & ";"
+    var first = true
+    for i in 1 ..< n.len:
+      let b = n[i]
+      case b.kind
+      of nkOfBranch:
+        e.ln (if first: "if (" else: "else if (") & e.caseCond(sel, b) & ") {"
+        first = false
+      of nkElifBranch:
+        e.ln (if first: "if (" else: "else if (") & e.expr(b[0]) & ") {"
+        first = false
+      else:
+        e.ln(if first: "{" else: "else {")
+      inc e.fn.ind
+      each(e, b[^1])
+      dec e.fn.ind
+      e.ln "}"
+    return
+  for i, b in n:
+    if b.kind == nkElifBranch or b.kind == nkElifExpr:
+      e.ln (if i == 0: "if (" else: "else if (") & e.expr(b[0]) & ") {"
+    else:
+      e.ln "else {"
+    inc e.fn.ind
+    each(e, b[^1])
+    dec e.fn.ind
+    e.ln "}"
+
+proc forStmt(e: var Emitter; n: PNode) =
+  ## A `for` over system's iterators of numbers and of an array's items.
+  if n.len != 3 or n[0].kind != nkSym: e.fail(n, "a `for` of several variables is not done yet")
+  let v = n[0].sym
+  let call = n[1]
+  if call.kind notin nkCallKinds or call[0].kind != nkSym:
+    e.fail(n, "a `for` over no iterator")
+  let it = call[0].sym
+  let name = e.localName(v)
+  let k = e.tmp
+  let stop = e.tmp
+  case it.name.s
+  of "..<":
+    let t = e.decl(v.typ, "", n).strip
+    e.ln "for (" & t & " " & k & " = " & e.expr(call[1]) & ", " & stop & " = " &
+      e.expr(call[2]) & "; " & k & " < " & stop & "; " & k & "++) {"
+    e.ln "  " & e.decl(v.typ, name, n) & " = " & k & ";"
+  of "..", "countup", "countdown":
+    # (Nim's count in an `int`, past the end, which C would overflow in T)
+    let down = it.name.s == "countdown"
+    let step = if call.len > 3: e.expr(call[3]) else: "1"
+    e.ln "for (Py_ssize_t " & k & " = (Py_ssize_t)" & e.expr(call[1]) & ", " &
+      stop & " = (Py_ssize_t)" & e.expr(call[2]) & "; " & k &
+      (if down: " >= " else: " <= ") & stop & "; " & k &
+      (if down: " -= " else: " += ") & "(Py_ssize_t)" & step & ") {"
+    e.ln "  " & e.decl(v.typ, name, n) & " = " & e.castTo(v.typ, k, n) & ";"
+  of "items", "mitems":
+    let a = call[1].typ.skipTypes(abstractVar + {tyGenericInst, tyAlias})
+    if a.kind != tyArray: e.fail(n, "a `for` over a `" & typeToString(a) & "` is not done yet")
+    let len = toInt64(lengthOrd(e.conf, a))
+    let p = e.tmp
+    let item = a.elementType
+    e.ln "{"
+    inc e.fn.ind
+    e.ln e.decl(item, "*" & p, n) & " = " & e.expr(call[1]) & ";"
+    e.ln "for (Py_ssize_t " & k & " = 0; " & k & " < " & $len & "; " & k & "++) {"
+    if v.typ.kind in {tyVar, tyLent}:
+      # (`lent T` or `var T`: the item itself, which Nim reads through `[]`)
+      e.ln "  " & e.decl(item, "*" & name, n) & " = &" & p & "[" & k & "];"
+    elif item.skipTypes({tyGenericInst, tyAlias}).kind == tyArray:
+      e.ln "  " & e.decl(item, name, n) & ";"
+      e.ln "  memcpy(" & name & ", " & p & "[" & k & "], sizeof(" & name & "));"
+    else:
+      e.ln "  " & e.decl(item, name, n) & " = " & p & "[" & k & "];"
+    e.body(n[2])
+    e.ln "}"
+    dec e.fn.ind
+    e.ln "}"
+    return
+  else: e.fail(n, "a `for` over `" & it.name.s & "` is not done yet")
+  e.body(n[2])
+  e.ln "}"
 
 proc stmt(e: var Emitter; n: PNode) =
   case n.kind
@@ -385,18 +584,13 @@ proc stmt(e: var Emitter; n: PNode) =
       e.declareLocal(target.sym, d[2], d)
   of nkAsgn, nkFastAsgn, nkSinkAsgn: e.assign(n[0], n[1])
   of nkReturnStmt:
-    if n[0].kind != nkEmpty: e.stmt(n[0])
+    if n[0].kind != nkEmpty:
+      if n[0].kind in {nkAsgn, nkFastAsgn, nkSinkAsgn}: e.stmt(n[0])
+      else: e.assignInto(e.localName(e.fn.resultSym), e.fn.ret, n[0])
     e.ln(if e.fn.ret.isVoid: "return;" else: "return " & e.localName(e.fn.resultSym) & ";")
-  of nkIfStmt:
-    for i, branch in n:
-      if branch.kind == nkElifBranch:
-        e.ln (if i == 0: "if (" else: "else if (") & e.expr(branch[0]) & ") {"
-        e.body(branch[1])
-        e.ln "}"
-      else:
-        e.ln "else {"
-        e.body(branch[0])
-        e.ln "}"
+  of nkIfStmt, nkCaseStmt:
+    e.branches(n, proc (e: var Emitter; b: PNode) = e.stmt(b))
+  of nkForStmt: e.forStmt(n)
   of nkWhileStmt:
     e.ln "while (" & e.expr(n[0]) & ") {"
     e.body(n[1])
@@ -552,13 +746,53 @@ proc emitWrapper(e: var Emitter; s: PSym) =
     ", f) < 0) { Py_XDECREF(f); return -1; }"
   e.defs.add "    Py_DECREF(f); }"
 
+proc emitGlobal(e: var Emitter; s: PSym) =
+  ## A module's variable: zeroed C storage, given its value when the module
+  ## starts, in the order the module declares them.
+  let name = e.globalName(s)
+  let t = s.typ.skipTypes({tyGenericInst, tyAlias, tySink})
+  e.globals.add "static " & e.decl(s.typ, name, s.ast) & ";"
+  if s.ast != nil and s.ast.kind == nkIdentDefs and s.ast[^1].kind != nkEmpty:
+    e.assignInto(name, s.typ, s.ast[^1])
+
+const declarations = {nkEmpty, nkCommentStmt, nkPragma, nkTypeSection,
+  nkConstSection, nkProcDef, nkFuncDef, nkTemplateDef, nkMacroDef,
+  nkIteratorDef, nkConverterDef, nkMethodDef, nkImportStmt, nkFromStmt,
+  nkImportExceptStmt, nkIncludeStmt, nkExportStmt, nkVarSection,
+  nkLetSection}
+
+proc topLevel*(conf: ConfigRef; n: PNode): PNode =
+  ## The first of a module's top-level statements that is not a declaration
+  ## (which nimc cannot run yet), or nil.
+  case n.kind
+  of nkStmtList, nkStmtListExpr:
+    for c in n:
+      let r = topLevel(conf, c)
+      if r != nil: return r
+  of nkWhenStmt:
+    # (the checker's `when` blocks hold declarations)
+    for b in n:
+      let r = topLevel(conf, b[^1])
+      if r != nil: return r
+  elif n.kind notin declarations: return n
+
 proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
                  modName, file: string;
-                 lines: Table[string, seq[(string, int)]]): string =
+                 lines: Table[string, seq[(string, int)]];
+                 source: PNode): string =
   ## The C of `module`, whose top-level symbols are `symbols`. `lines` maps
   ## the lines of the checker's copies to the source's.
   var e = Emitter(conf: conf, module: module, modName: modName, file: file,
     lines: lines)
+  let stray = topLevel(conf, source)
+  if stray != nil:
+    e.fail(stray, "a top-level statement that is not a declaration is not " &
+      "done yet")
+  e.procNameSet.incl "__ntc_f_" & mangle(modName) & "___init"
+  e.fn = Fn(ind: 1)
+  for s in symbols:
+    if s.kind in {skVar, skLet} and sfGlobal in s.flags: e.emitGlobal(s)
+  let init = e.fn.lines
   for s in symbols:
     if s.kind notin {skProc, skFunc}: continue
     if sfImportc in s.flags:
@@ -583,14 +817,20 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
     var vars: seq[string]
     for v in e.consts.values: vars.add v
     o.add "static PyObject *" & vars.join(", *") & ";"
+  o.add e.typeDefs
+  o.add e.globals
   o.add e.protos
   o.add e.bodies
+  o.add "static void __ntc_f_" & mangle(modName) & "___init(void) {"
+  o.add init
+  o.add "}"
   o.add "static __ntc_const __ntc_consts[] = {"
   for d in e.constDefs: o.add "  " & d
   o.add "  {NULL, 0, NULL, 0}\n};"
   o.add "static int __ntc_exec(PyObject *__ntc_module) {"
   o.add "  if (__ntc_start(__ntc_module, " & cstr(file) & ") < 0) return -1;"
   o.add "  if (__ntc_make_consts(__ntc_consts) < 0) return -1;"
+  o.add "  __ntc_f_" & mangle(modName) & "___init();"
   o.add e.exports
   o.add e.defs
   o.add "  return 0;\n}"
