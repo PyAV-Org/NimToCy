@@ -601,7 +601,9 @@ pySizeOps(`+`)
 pySizeOps(`-`)
 pySizeOps(`div`)
 pySizeOps(`mod`)
-template pySizeof*(x: untyped): PySize = (discard sizeof(x); PySize(0))
+proc pySizeOf*(T: typedesc): PySize = discard   ## `sizeof(T)`
+proc pySizeOf*[V](x: V): PySize = discard   ## `sizeof(x)`
+template pySizeof*(x: untyped): PySize = pySizeOf(x)
 
 const nimtocySole* = 0   ## (see `soleMark` in the checker)
 type PyEmptyList* = object

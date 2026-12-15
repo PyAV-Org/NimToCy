@@ -160,6 +160,11 @@ const reorder = "{.experimental: \"codeReordering\".}; " &
   "{.experimental: \"dotOperators\".}"
 
 type
+  CheckRunner* = proc (nim: string; args: seq[string]): (string, int)
+    ## Runs Nim's checker with `args`, as `nim` would: its messages and its
+    ## exit code. (`nimc` runs the semantic pass in process, and keeps what
+    ## it typed.)
+
   CheckResult* = object
     output*: string         ## the compiler's messages, with the files' own paths
     code*: int              ## its exit code
@@ -2257,8 +2262,8 @@ proc layOut(members: seq[Module]; imports: Imports;
 proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
                  extraPaths: seq[string] = @[];
                  defines: seq[string] = @[]; cache = true;
-                 imports: Imports = initTable[string, seq[(int, string)]]()
-                 ): CheckResult =
+                 imports: Imports = initTable[string, seq[(int, string)]](),
+                 runner: CheckRunner = nil): CheckResult =
   ## Runs one `nim check` over `files`. `modules` are the other `.nim` files
   ## they import, directly or not: the checker reads a copy of each file, in
   ## which `import py/...` is rewritten (see `rewritePyImports`), and an
@@ -2270,6 +2275,9 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
   ##
   ## `imports` says which of the files import which: those of an import
   ## cycle are checked as one module (see `mergeCycle`).
+  ##
+  ## `runner`, if given, runs the checker in place of `nim check` (and the
+  ## cache is not used).
   let support = supportDir()
   let nim = nimExe()
   let inputs = files.mapIt(absolutePath(it)).deduplicate
@@ -2288,7 +2296,7 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
       "\n" & $sources[^1].len & "\n" & sources[^1]
   let passed = support / ("passed-" & toHex(cast[uint64](hash(stamp))) & "-" &
     $stamp.len)
-  let cached = cache and getEnv("NIMTOCY_NO_CACHE").len == 0
+  let cached = cache and runner == nil and getEnv("NIMTOCY_NO_CACHE").len == 0
   if cached and fileExists(passed): return
 
   # A tree of its own for each run: nothing stale can satisfy an import.
@@ -2375,8 +2383,9 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
     args.add "--path:" & mirrored(root, dirs[i] / "x.nim").parentDir
   for d in defines: args.add "-d:" & d
   args.add target
-  var (output, code) = execCmdEx(quoteShell(nim) & " " &
-    args.map(quoteShell).join(" "))
+  var (output, code) =
+    if runner != nil: runner(nim, args)
+    else: execCmdEx(quoteShell(nim) & " " & args.map(quoteShell).join(" "))
   if getEnv("NIMTOCY_KEEP_CHECK").len > 0:
     writeFile(root / "nim-output.txt", output)   # (as Nim wrote it)
     writeFile(root / "nim-command.txt", quoteShell(nim) & " " &
