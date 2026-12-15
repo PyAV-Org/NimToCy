@@ -179,10 +179,10 @@ Stage 0 lists them and picks one for each.
 ## Stages
 
 0. **Spike: sem in process.** Done; see the findings. What it leaves
-   before Stage 1, **`cy.nim` for a back end**: distinct types for its
-   aliases; dynamic templates that keep their operations; the `{.c: ...}`
-   pragma, with errors and references, on the procs Stages 1 and 2 use.
-   `--check` must pass as before.
+   before Stage 1, **`cy.nim` for a back end**: dynamic templates that
+   keep their operations (done: 80a9203); the `{.c: ...}` pragma, with
+   errors and references, on the procs Stages 1 and 2 use. `--check` must
+   pass as before.
 1. **C-only code.** Module init, procs on C scalars, pointers, arrays,
    structs and enums, and `importc`. Target: `cints`, `carrays`.
 2. **Python objects.** `PyObject`, `PyList`, `PyDict`, `PyStr`, and `def`
@@ -221,7 +221,7 @@ unless the bindings' typed modules are cached between runs (Nim's IC, or
 our own). One module graph per run is required; one per module would
 cost 6 s each.
 
-**`cy.nim`'s stand-ins lose what a back end needs.** Of its 505
+**`cy.nim`'s stand-ins lost what a back end needs** (fixed in 80a9203). Of its 505
 declarations, 330 are typed procs with a `discard` body: those are already
 option (b), declarations a pragma can give C. But the dynamic operations
 are templates whose expansion drops the operation: `s.upper()` is
@@ -229,10 +229,14 @@ are templates whose expansion drops the operation: `s.upper()` is
 These must expand to calls that keep the receiver, the name and the
 arguments (`pyCallMethod(s, "upper")`) before anything can read them.
 
-**Some of `cy.nim`'s types are aliases.** `PyStr = string`,
-`Const[T] = T`, `Py_ssize_t = int`, `PyDictOf[K, V] = PyDict`: the typed
-tree can't tell a Python `str` from a Nim `string`. Each must become a
-distinct type (with converters where Nim code relies on the alias).
+**`cy.nim`'s type aliases survive.** A type keeps the name it was
+written with on its symbol: `bint` is a `tyBool` named `bint`, `PyStr` a
+`tyString` named `PyStr`, and a generic alias (`Const[cchar]`,
+`PyDictOf[PyStr, int]`) a `tyGenericInst` of it. (`string` and `PyStr`
+are one type to the translator anyway: Python's `str`.) The exception is
+`OrNone[T]`: `--check` writes it `(T)`, so that a subclass goes where its
+base is expected, and `nimc` reads it from the declaration as written.
+`SPIKE_TYPES=1` prints what each parameter's type wraps.
 
 **The `{.c: "..."}` pragma works,** prototyped on ten procs (`len`,
 `contains`, `[]`, `[]=`, `$`, `==` and `+` of `PyObject`, `add` of
