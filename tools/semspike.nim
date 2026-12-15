@@ -53,6 +53,29 @@ let tSem = epochTime() - t0
 
 proc where(n: PNode): string = $n.info.line
 
+proc cPattern(s: PSym): string =
+  ## The `{.c: "..."}` of a proc (the Stage 0 prototype), or "".
+  if s.ast == nil or s.ast.len <= pragmasPos: return
+  for p in s.ast[pragmasPos]:
+    if p.kind == nkExprColonExpr and p[0].kind == nkSym and
+        p[0].sym.name.s == "c" and p[1].kind in {nkStrLit .. nkTripleStrLit}:
+      return p[1].strVal
+
+proc expand(pattern: string; call: PNode): string =
+  ## `#1` .. `#9` of the pattern as the call's arguments (here, as Nim
+  ## writes them; a back end would put its C for each there).
+  var i = 0
+  while i < pattern.len:
+    if pattern[i] == '#' and i + 1 < pattern.len and pattern[i + 1] in '1'..'9':
+      let k = ord(pattern[i + 1]) - ord('0')
+      result.add(if k < call.len: "{" & renderTree(call[k]) & ": " &
+        (if call[k].typ != nil: typeToString(call[k].typ) else: "?") & "}"
+        else: "#?")
+      inc i, 2
+    else:
+      result.add pattern[i]
+      inc i
+
 proc show(n: PNode; depth: int) =
   if n == nil: return
   case n.kind
@@ -64,6 +87,9 @@ proc show(n: PNode; depth: int) =
         $s.kind, " of ", owner,
         (if sfImportc in s.flags: ", importc " & s.loc.snippet else: ""),
         "] -> ", (if n.typ != nil: typeToString(n.typ) else: "void")
+      let pattern = cPattern(s)
+      if pattern.len > 0:
+        echo "    ", "  ".repeat(depth), "  C: ", expand(pattern, n)
     for i in 1 ..< n.len: show(n[i], depth + 1)
     return
   else: discard
