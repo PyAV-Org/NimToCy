@@ -36,6 +36,9 @@
 #define __ntc_likely(x) (x)
 #define __ntc_unlikely(x) (x)
 #define __NTC_UNUSED
+#if defined(_MSC_VER)
+#pragma warning(disable: 4102)   /* an unreferenced label */
+#endif
 #endif
 
 static PyObject *__ntc_m;          /* the module */
@@ -630,7 +633,12 @@ static PyObject *__ntc_import_from(PyObject *module, PyObject *name) {
    the strictest alignment (as PyObject_GetTypeData places them). */
 static Py_ssize_t __ntc_data_offset(PyObject *type) {
   PyObject *base = PyObject_GetAttrString(type, "__base__"), *bs;
+  /* (CPython's alignment, from pyconfig.h: MSVC's C has no max_align_t) */
+#ifdef ALIGNOF_MAX_ALIGN_T
+  Py_ssize_t n, al = ALIGNOF_MAX_ALIGN_T;
+#else
   Py_ssize_t n, al = (Py_ssize_t)_Alignof(max_align_t);
+#endif
   if (!base) return -1;
   bs = PyObject_GetAttrString(base, "__basicsize__");
   Py_DECREF(base);
