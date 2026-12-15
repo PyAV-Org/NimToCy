@@ -3902,7 +3902,7 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
       if cast[pointer](n) notin t.fused:
         t.fail(n, "`{for ...}` is not Nim: write the loop, " &
           "`var d = PyDict()` and then `for x in ys: d[k] = v` (or " &
-          "`var s = PySet()` and `s.add e`), which becomes a comprehension")
+          "`var s = PySet()` and `s.incl e`), which becomes a comprehension")
         return ("{}", atomPrec)
       return (t.comprehension(n[0], "{", "}",
         isDict = t.typeOfExpr(n) == dictType), atomPrec)
@@ -5322,6 +5322,12 @@ proc callStmt(t: var Translator; n: PNode; ind: int) =
       t.emit(ind, t.ex(args[0]) &
         (if norm(fname) == "incl": " |= " & t.flagOperand(st, args[1], 1)
          else: " &= ~" & t.flagOperand(st, args[1], 11)))
+    elif isPyKind(st, "set"):
+      # Nim's names for a set's `add` and `discard` (which, as `excl`,
+      # ignores what isn't there)
+      t.emit(ind, t.exPrec(args[0], atomPrec) &
+        (if norm(fname) == "incl": ".add(" else: ".discard(") &
+        t.ex(args[1], st.elem) & ")")
     else:
       t.emit(ind, t.ex(n))
   of "add":
@@ -6527,7 +6533,7 @@ proc element(n: PNode; name: string; kind: BuildKind): PNode =
   ## comprehension's element (a dict's as `{k: v}`); else nil.
   case kind
   of bkList: result = addedTo(n, name, ["add", "append"])
-  of bkSet: result = addedTo(n, name, ["add"])
+  of bkSet: result = addedTo(n, name, ["add", "incl"])
   of bkDict:
     if n.kind == nkAsgn and n[0].kind == nkBracketExpr and n[0].len == 2 and
         n[0][0].kind == nkIdent and norm(n[0][0].ident.s) == name:

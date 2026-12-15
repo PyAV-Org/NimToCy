@@ -1096,3 +1096,16 @@ proc tupleAndLen(names: PyList): PyTuple {.def.} =
   for name in names:
     parts.add name
   (PyTuple(parts), len(parts))
+
+# `incl` and `excl` of a Python set: its `add` and `discard`
+proc toggled(s: PySet): PySet {.def.} =
+  s.incl 1
+  s.excl 2
+  s.excl 99
+  s
+
+proc shortOnes(names: PyList): PySet {.def.} =
+  let got = PySet()
+  for name in names:
+    if len(name) < 3: got.incl name
+  got

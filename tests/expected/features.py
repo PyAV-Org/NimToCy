@@ -1375,3 +1375,15 @@ def joinedUpper(names: list):
 def tupleAndLen(names: list):
     parts = [name for name in names]
     return (tuple(parts), len(parts))
+
+
+def toggled(s: set):
+    s.add(1)
+    s.discard(2)
+    s.discard(99)
+    return s
+
+
+def shortOnes(names: list):
+    got = {name for name in names if len(name) < 3}
+    return got

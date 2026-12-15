@@ -1,3 +1,3 @@
 comprehension.nim(1, 44) Error: `[for ...]` is not Nim: write the loop, `var xs = PyList()` and then `for x in ys: xs.add f(x)`, which becomes a list comprehension
-comprehension.nim(2, 44) Error: `{for ...}` is not Nim: write the loop, `var d = PyDict()` and then `for x in ys: d[k] = v` (or `var s = PySet()` and `s.add e`), which becomes a comprehension
+comprehension.nim(2, 44) Error: `{for ...}` is not Nim: write the loop, `var d = PyDict()` and then `for x in ys: d[k] = v` (or `var s = PySet()` and `s.incl e`), which becomes a comprehension
 comprehension.nim(3, 48) Error: `(for ...)` is not Nim: write the loop that fills a list, `var xs = PyList()` and then `for x in ys: xs.add f(x)`; given only to `tuple`, `sum`, `min`, `max`, `sorted` or `sep.join` in the next statement, it becomes a generator expression there

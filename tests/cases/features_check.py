@@ -354,3 +354,5 @@ assert f.modsOf([-7, 7]) == [2, 1]
 assert f.longLengths(["a", "bb", "ccc", "dd"]) == {2, 3}
 assert f.joinedUpper(["a", "b"]) == "A-B"
 assert f.tupleAndLen(["a", "b"]) == (("a", "b"), 2)
+assert f.toggled({2, 3}) == {1, 3}
+assert f.shortOnes(["ab", "abc", "x"]) == {"ab", "x"}
