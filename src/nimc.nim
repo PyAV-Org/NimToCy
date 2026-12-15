@@ -9,6 +9,7 @@
 
 import std/[os, parseopt, strutils]
 import nimtocy/check
+import compiler/[ast, renderer]
 import nimtocy/nimc/[front, emit]
 
 proc main() =
@@ -41,6 +42,11 @@ proc main() =
     let name = f.splitFile.name
     let m = typed.moduleOf(name)
     if m == nil: quit "nimc: Nim typed no module " & name
+    if getEnv("NIMC_DUMP").len > 0:
+      # (each proc's typed body, as nimc reads it)
+      for s in typed.symbols(m):
+        if s.kind in {skProc, skFunc} and s.ast != nil and s.ast.len > bodyPos:
+          stderr.writeLine "proc ", s.name.s, ":\n", renderTree(s.ast[bodyPos]).indent(2)
     try:
       let c = emitModule(typed.conf, m, typed.symbols(m), name,
         f.extractFilename, res.lines, typed.parsed(f))

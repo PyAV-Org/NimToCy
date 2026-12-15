@@ -82,6 +82,13 @@ macro `[]`*(m: PyLiteralMaker; values: varargs[untyped]): untyped =
 # --- NimToCy pragmas --------------------------------------------------------
 
 template cpdef*() {.pragma.}     ## `cpdef` / `@cython.ccall`
+template capi*(pattern: string) {.pragma.}
+  ## The C that a back end (nimc) writes for a call of a proc of Python's
+  ## here, with `#1`, `#2` for its arguments as Python objects and `$1`,
+  ## `$2` as C values. How it reports an error follows from the result's
+  ## type: NULL for an object; `< 0` for a `bool` or no result; -1 with an
+  ## exception set for a number. `raises: []` for none. See
+  ## docs/nim-to-c.md.
 template def*() {.pragma.}       ## plain Python `def`
 template py*() {.pragma.}        ## alias of `def`
 template readonly*() {.pragma.}  ## `cdef readonly` attribute
@@ -155,19 +162,19 @@ proc `<`*(a: bool; b: SomeInteger): bool {.error: "type mismatch: comparison of 
 proc `<=`*(a: SomeInteger; b: bool): bool {.error: "type mismatch: comparison of an integer and a `bool`".}
 proc `<=`*(a: bool; b: SomeInteger): bool {.error: "type mismatch: comparison of a `bool` and an integer".}
 # (A Python object and a `bool` compare as Python's; an enum is its integer.)
-proc `==`*(a: PyObject; b: bool): bool = discard
-proc `==`*(a: bool; b: PyObject): bool = discard
+proc `==`*(a: PyObject; b: bool): bool {.capi: "PyObject_RichCompareBool(#1, #2, Py_EQ)".} = discard
+proc `==`*(a: bool; b: PyObject): bool {.capi: "PyObject_RichCompareBool(#1, #2, Py_EQ)".} = discard
 proc `==`*[T: enum](a: T; b: bool): bool {.error: "type mismatch: comparison of an integer and a `bool`".}
 proc `==`*[T: enum](a: bool; b: T): bool {.error: "type mismatch: comparison of a `bool` and an integer".}
 proc `==`*[T: enum; P](a: T; b: ptr P): bool {.error: "type mismatch: comparison of an integer and a pointer".}
 proc `==`*[T: enum; P](a: ptr P; b: T): bool {.error: "type mismatch: comparison of a pointer and an integer".}
-proc `<`*(a: PyObject; b: bool): bool = discard
+proc `<`*(a: PyObject; b: bool): bool {.capi: "PyObject_RichCompareBool(#1, #2, Py_LT)".} = discard
 proc `<`*(a: bool; b: PyObject): bool = discard
 proc `<`*[T: enum](a: T; b: bool): bool {.error: "type mismatch: comparison of an integer and a `bool`".}
 proc `<`*[T: enum](a: bool; b: T): bool {.error: "type mismatch: comparison of a `bool` and an integer".}
 proc `<`*[T: enum; P](a: T; b: ptr P): bool {.error: "type mismatch: comparison of an integer and a pointer".}
 proc `<`*[T: enum; P](a: ptr P; b: T): bool {.error: "type mismatch: comparison of a pointer and an integer".}
-proc `<=`*(a: PyObject; b: bool): bool = discard
+proc `<=`*(a: PyObject; b: bool): bool {.capi: "PyObject_RichCompareBool(#1, #2, Py_LE)".} = discard
 proc `<=`*(a: bool; b: PyObject): bool = discard
 proc `<=`*[T: enum](a: T; b: bool): bool {.error: "type mismatch: comparison of an integer and a `bool`".}
 proc `<=`*[T: enum](a: bool; b: T): bool {.error: "type mismatch: comparison of a `bool` and an integer".}
@@ -195,12 +202,12 @@ proc `==`*(a: SomeNumber; b: string): bool {.error: "type mismatch: a number is 
 proc `==`*(a: string; b: bool): bool {.error: "type mismatch: a `str` is never equal to a `bool`".}
 proc `==`*(a: bool; b: string): bool {.error: "type mismatch: a `bool` is never equal to a `str`".}
 # (but any Python object may be a `str`)
-proc `==`*(a: string; b: PyObject): bool = discard
+proc `==`*(a: string; b: PyObject): bool {.capi: "PyObject_RichCompareBool(#1, #2, Py_EQ)".} = discard
 proc `==`*(a: ptr cchar; b: PyObject): bool = discard
   ## a C string and an object: the string as Cython makes it one
-proc `==`*(a: PyObject; b: ptr cchar): bool = discard
-proc `==`*(a: string; b: PyDyn): bool = discard
-proc `==`*(a: PyDyn; b: string): bool = discard
+proc `==`*(a: PyObject; b: ptr cchar): bool {.capi: "PyObject_RichCompareBool(#1, #2, Py_EQ)".} = discard
+proc `==`*(a: string; b: PyDyn): bool {.capi: "PyObject_RichCompareBool(#1, #2, Py_EQ)".} = discard
+proc `==`*(a: PyDyn; b: string): bool {.capi: "PyObject_RichCompareBool(#1, #2, Py_EQ)".} = discard
 proc `==`*[T: PyInt | PyFloat | PyBool | PyBytes | PyList | PyDict | PySet | PyTuple](a: string; b: T): bool {.error: "type mismatch: a `str` is never equal to another of Python's builtin types".}
 proc `==`*[T: PyInt | PyFloat | PyBool | PyBytes | PyList | PyDict | PySet | PyTuple](a: T; b: string): bool {.error: "type mismatch: a `str` is never equal to another of Python's builtin types".}
 proc `==`*[T: enum](a: T; b: string): bool {.error: "type mismatch: an enum's value is never equal to a `str`".}
@@ -210,8 +217,8 @@ proc `==`*[T: enum](a: string; b: T): bool {.error: "type mismatch: a `str` is n
 proc `==`*[T: enum](a: T; b: PyObject): bool = discard
 proc `<`*[T: enum](a: T; b: PyObject): bool = discard
 proc `<=`*[T: enum](a: T; b: PyObject): bool = discard
-proc `<`*[T: enum](a: PyObject; b: T): bool = discard
-proc `<=`*[T: enum](a: PyObject; b: T): bool = discard
+proc `<`*[T: enum](a: PyObject; b: T): bool {.capi: "PyObject_RichCompareBool(#1, #2, Py_LT)".} = discard
+proc `<=`*[T: enum](a: PyObject; b: T): bool {.capi: "PyObject_RichCompareBool(#1, #2, Py_LE)".} = discard
 # (so of one of C's enums, which is its integer)
 proc `and`*[T: enum](a: T; b: bool): bool {.error: "type mismatch: `and` of an integer and a `bool`; write `a != 0 and b`".}
 proc `and`*[T: enum](a: bool; b: T): bool {.error: "type mismatch: `and` of a `bool` and an integer; write `a and b != 0`".}
@@ -574,9 +581,9 @@ converter ptrTruth*(x: pointer): bool = discard
 # (Nim has `<` of them, and no `<=`.)
 proc `<=`*[T](a, b: ptr T): bool = discard
 
-proc `=@=`*[A, B](a: A; b: B): bool = discard
+proc `=@=`*[A, B](a: A; b: B): bool {.capi: "(#1 == #2)", raises: [].} = discard
   ## Python's `a is b`, which the checker writes so: of any two values.
-proc `!@=`*[A, B](a: A; b: B): bool = discard   ## `a is not b`
+proc `!@=`*[A, B](a: A; b: B): bool {.capi: "(#1 != #2)", raises: [].} = discard   ## `a is not b`
 let NotImplemented*: PyObject = nil
 # C's `sizeof` is a `size_t`, a constant that goes where any integer does
 # (`malloc(n * sizeof(T))`, `let n: cint = 9 * sizeof(int32)`): what is
@@ -1211,39 +1218,39 @@ proc `or`*[A, B](a: A; b: B): B = discard
   ## or two integers it is Nim's.)
 proc `and`*[A, B](a: A; b: B): B = discard
 
-proc `+`*(a: PyObject; b: auto): PyDyn = discard
-proc `-`*(a: PyObject; b: auto): PyDyn = discard
-proc `*`*(a: PyObject; b: auto): PyDyn = discard
-proc `/`*(a: PyObject; b: auto): PyDyn = discard
-proc `div`*(a: PyObject; b: auto): PyDyn = discard
-proc `mod`*(a: PyObject; b: auto): PyDyn = discard
-proc `-`*(a: PyObject): PyDyn = discard
+proc `+`*(a: PyObject; b: auto): PyDyn {.capi: "PyNumber_Add(#1, #2)".} = discard
+proc `-`*(a: PyObject; b: auto): PyDyn {.capi: "PyNumber_Subtract(#1, #2)".} = discard
+proc `*`*(a: PyObject; b: auto): PyDyn {.capi: "PyNumber_Multiply(#1, #2)".} = discard
+proc `/`*(a: PyObject; b: auto): PyDyn {.capi: "PyNumber_TrueDivide(#1, #2)".} = discard
+proc `div`*(a: PyObject; b: auto): PyDyn {.capi: "PyNumber_FloorDivide(#1, #2)".} = discard
+proc `mod`*(a: PyObject; b: auto): PyDyn {.capi: "PyNumber_Remainder(#1, #2)".} = discard
+proc `-`*(a: PyObject): PyDyn {.capi: "PyNumber_Negative(#1)".} = discard
 proc `+=`*(a: var PyObject; b: auto) = discard
 proc `-=`*(a: var PyObject; b: auto) = discard
 proc `*=`*(a: var PyObject; b: auto) = discard
 proc `/=`*(a: var PyObject; b: auto) = discard
-proc `==`*(a: PyObject; b: auto): bool = discard
-proc `<`*(a: PyObject; b: auto): bool = discard
-proc `<=`*(a: PyObject; b: auto): bool = discard
+proc `==`*(a: PyObject; b: auto): bool {.capi: "PyObject_RichCompareBool(#1, #2, Py_EQ)".} = discard
+proc `<`*(a: PyObject; b: auto): bool {.capi: "PyObject_RichCompareBool(#1, #2, Py_LT)".} = discard
+proc `<=`*(a: PyObject; b: auto): bool {.capi: "PyObject_RichCompareBool(#1, #2, Py_LE)".} = discard
 {.push warning[InvalidCmpOp]: off.}
-proc `>`*(a: PyObject; b: auto): bool = discard
-proc `>=`*(a: PyObject; b: auto): bool = discard
+proc `>`*(a: PyObject; b: auto): bool {.capi: "PyObject_RichCompareBool(#1, #2, Py_GT)".} = discard
+proc `>=`*(a: PyObject; b: auto): bool {.capi: "PyObject_RichCompareBool(#1, #2, Py_GE)".} = discard
 {.pop.}
-proc `$`*(a: PyObject): string = discard
-proc len*(a: PyObject): int = discard
-proc contains*(a: PyObject; b: auto): bool = discard
-proc `[]`*(a: PyObject; i: auto): PyDyn = discard
-proc `[]=`*(a: PyObject; i, v: auto) = discard
+proc `$`*(a: PyObject): string {.capi: "PyObject_Str(#1)".} = discard
+proc len*(a: PyObject): int {.capi: "PyObject_Length(#1)".} = discard
+proc contains*(a: PyObject; b: auto): bool {.capi: "PySequence_Contains(#1, #2)".} = discard
+proc `[]`*(a: PyObject; i: auto): PyDyn {.capi: "PyObject_GetItem(#1, #2)".} = discard
+proc `[]=`*(a: PyObject; i, v: auto) {.capi: "PyObject_SetItem(#1, #2, #3)".} = discard
 proc `[]`*(a: PyObject; i, j: auto): PyDyn = discard   ## `a[i, j]`
 proc `[]=`*(a: PyObject; i, j, v: auto) = discard
 proc `[]`*(a: PyObject; i, j, k: auto): PyDyn = discard
 proc `[]=`*(a: PyObject; i, j, k, v: auto) = discard
 # (Said of each, so that `d[1]` is not read as a `str`'s, which a Python
 # object converts to.)
-proc `[]`*(a: PyTuple; i: int): PyDyn = discard
-proc `[]`*(a: PyTuple; i: BackwardsIndex): PyDyn = discard
-proc `[]`*(a: PyDict; i: int): PyDyn = discard
-proc `[]`*(a: PySet; i: int): PyDyn = discard
+proc `[]`*(a: PyTuple; i: int): PyDyn {.capi: "PySequence_GetItem(#1, $2)".} = discard
+proc `[]`*(a: PyTuple; i: BackwardsIndex): PyDyn {.capi: "PySequence_GetItem(#1, $2)".} = discard
+proc `[]`*(a: PyDict; i: int): PyDyn {.capi: "PyObject_GetItem(#1, #2)".} = discard
+proc `[]`*(a: PySet; i: int): PyDyn {.capi: "PyObject_GetItem(#1, #2)".} = discard
 proc `[]`*(a: PyBytes; i: int): PyByte = discard
 proc `[]`*(a: PyBytes; i: BackwardsIndex): PyByte = discard
 proc `[]`*(a: PyTuple | PyBytes; s: HSlice): PyDyn = discard
@@ -1264,7 +1271,7 @@ pyNumber(PyInt, SomeInteger)
 proc `-`*(a: PyFloat): PyFloat = discard
 proc `-`*(a: PyInt): PyInt = discard
 proc `[]`*(a: PyList; s: HSlice): PyList = discard
-proc `[]`*(a: PyList; i: int | BackwardsIndex): PyDyn = discard
+proc `[]`*(a: PyList; i: int | BackwardsIndex): PyDyn {.capi: "PySequence_GetItem(#1, $2)".} = discard
 iterator items*(a: PyObject): PyDyn = discard
 iterator range*[T: SomeInteger](stop: T): T = discard
   ## Python's `range`: a loop over it counts like a Nim range
@@ -1434,7 +1441,7 @@ proc enumerate*(x: auto): PyObject = discard
 proc zip*(a: auto; rest: varargs[PyObject, toPy]): PyObject = discard
 proc sum*(x: PyObject): PyDyn = discard
 proc `**`*[T: SomeNumber](a: T; b: SomeNumber): T = discard
-proc `**`*(a: PyObject; b: auto): PyDyn = discard
+proc `**`*(a: PyObject; b: auto): PyDyn {.capi: "PyNumber_Power(#1, #2, Py_None)".} = discard
 
 # `for i in 0 ..< n`, of a small unsigned `n`: C counts up to it. (Nim has
 # these of `uint32` and `uint64`, and takes `0` for either.)
@@ -1509,30 +1516,30 @@ template `=new`*[T: ref](cls, same: typedesc[T]; args: varargs[untyped]): T =
 # The operators of a Python object, again: a `PyDyn` is otherwise taken for
 # a `str` or a number before it is taken for an object.
 {.push warning[InvalidCmpOp]: off.}
-proc `+`*(a: PyDyn; b: auto): PyDyn = discard
-proc `-`*(a: PyDyn; b: auto): PyDyn = discard
-proc `*`*(a: PyDyn; b: auto): PyDyn = discard
-proc `/`*(a: PyDyn; b: auto): PyDyn = discard
-proc `div`*(a: PyDyn; b: auto): PyDyn = discard
-proc `mod`*(a: PyDyn; b: auto): PyDyn = discard
-proc `-`*(a: PyDyn): PyDyn = discard
+proc `+`*(a: PyDyn; b: auto): PyDyn {.capi: "PyNumber_Add(#1, #2)".} = discard
+proc `-`*(a: PyDyn; b: auto): PyDyn {.capi: "PyNumber_Subtract(#1, #2)".} = discard
+proc `*`*(a: PyDyn; b: auto): PyDyn {.capi: "PyNumber_Multiply(#1, #2)".} = discard
+proc `/`*(a: PyDyn; b: auto): PyDyn {.capi: "PyNumber_TrueDivide(#1, #2)".} = discard
+proc `div`*(a: PyDyn; b: auto): PyDyn {.capi: "PyNumber_FloorDivide(#1, #2)".} = discard
+proc `mod`*(a: PyDyn; b: auto): PyDyn {.capi: "PyNumber_Remainder(#1, #2)".} = discard
+proc `-`*(a: PyDyn): PyDyn {.capi: "PyNumber_Negative(#1)".} = discard
 proc `+=`*(a: var PyDyn; b: auto) = discard
 proc `-=`*(a: var PyDyn; b: auto) = discard
 proc `*=`*(a: var PyDyn; b: auto) = discard
 proc `/=`*(a: var PyDyn; b: auto) = discard
-proc `==`*(a: PyDyn; b: auto): bool = discard
-proc `<`*(a: PyDyn; b: auto): bool = discard
-proc `<=`*(a: PyDyn; b: auto): bool = discard
-proc `>`*(a: PyDyn; b: auto): bool = discard
-proc `>=`*(a: PyDyn; b: auto): bool = discard
-proc `$`*(a: PyDyn): string = discard
-proc len*(a: PyDyn): int = discard
-proc contains*(a: PyDyn; b: auto): bool = discard
-proc `[]`*(a: PyDyn; i: auto): PyDyn = discard
-proc `[]=`*(a: PyDyn; i, v: auto) = discard
+proc `==`*(a: PyDyn; b: auto): bool {.capi: "PyObject_RichCompareBool(#1, #2, Py_EQ)".} = discard
+proc `<`*(a: PyDyn; b: auto): bool {.capi: "PyObject_RichCompareBool(#1, #2, Py_LT)".} = discard
+proc `<=`*(a: PyDyn; b: auto): bool {.capi: "PyObject_RichCompareBool(#1, #2, Py_LE)".} = discard
+proc `>`*(a: PyDyn; b: auto): bool {.capi: "PyObject_RichCompareBool(#1, #2, Py_GT)".} = discard
+proc `>=`*(a: PyDyn; b: auto): bool {.capi: "PyObject_RichCompareBool(#1, #2, Py_GE)".} = discard
+proc `$`*(a: PyDyn): string {.capi: "PyObject_Str(#1)".} = discard
+proc len*(a: PyDyn): int {.capi: "PyObject_Length(#1)".} = discard
+proc contains*(a: PyDyn; b: auto): bool {.capi: "PySequence_Contains(#1, #2)".} = discard
+proc `[]`*(a: PyDyn; i: auto): PyDyn {.capi: "PyObject_GetItem(#1, #2)".} = discard
+proc `[]=`*(a: PyDyn; i, v: auto) {.capi: "PyObject_SetItem(#1, #2, #3)".} = discard
 proc `[]`*(a: PyDyn; i, j: auto): PyDyn = discard
 proc `[]=`*(a: PyDyn; i, j, v: auto) = discard
-proc `**`*(a: PyDyn; b: auto): PyDyn = discard
+proc `**`*(a: PyDyn; b: auto): PyDyn {.capi: "PyNumber_Power(#1, #2, Py_None)".} = discard
 {.pop.}
 
 # Nim joins a `str` or `bytes` with `&`; `+` is Python's spelling, an error
