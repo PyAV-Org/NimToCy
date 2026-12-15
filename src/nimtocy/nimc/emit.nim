@@ -207,10 +207,18 @@ proc structName(e: var Emitter; t: PType; n: PNode): string =
   name
 
 proc isPy(t: PType): bool =
-  ## A Python object's type: a `str`, a `PyObject` or a class.
+  ## A Python object's type: a `str`, a `PyObject` or a class; or the
+  ## `varargs[PyObject]` of a `def` proc, Python's `*args`, a tuple.
   if t == nil: return false
-  t.skipTypes({tyGenericInst, tyAlias, tySink, tyVar, tyLent, tyOwned}).kind in
-    {tyString, tyRef, tyNil}
+  let s = t.skipTypes({tyGenericInst, tyAlias, tySink, tyVar, tyLent, tyOwned})
+  if s.kind == tyVarargs: return isPy(s.elementType)
+  s.kind in {tyString, tyRef, tyNil}
+
+proc isMarker(t: PType): bool =
+  ## `KwOnly` and `PosOnly`, which mark where a `def` proc's parameters
+  ## are taken by keyword only, or by position only: they are no C.
+  t.skipTypes({tyGenericInst, tyAlias}).kind == tyObject and
+    typeToString(t) in ["KwOnly", "PosOnly"]
 
 const builtinNames = {"PyList": "list", "PyListOf": "list", "PyDict": "dict",
   "PyDictOf": "dict", "PyKwargs": "dict", "PyTuple": "tuple",
@@ -225,6 +233,7 @@ proc builtinOf(t: PType): string =
   ## any object).
   let s = t.skipTypes({tyGenericInst, tyAlias, tySink, tyVar, tyLent})
   if s.kind == tyString: return "str"
+  if s.kind == tyVarargs: return "tuple"
   var name = typeToString(t.skipTypes({tyVar, tyLent, tySink}))
   name = name.split('[')[0]
   builtinNames.getOrDefault(name, "")
@@ -417,12 +426,27 @@ proc packTuple(e: var Emitter; vals: seq[string]; n: PNode): string =
       ")) < 0", n)
 
 proc obj(e: var Emitter; n: PNode): string =
-  ## `n` as a Python object, a C value boxed.
+  ## `n` as a Python object, a C value boxed. (An object that Nim converts
+  ## to C for a parameter, wanted as an object, is the object: Python passes
+  ## it as it is.)
+  var n = n
+  while true:
+    if n.kind in {nkHiddenStdConv, nkHiddenSubConv, nkHiddenCallConv, nkConv} and
+        n.len == 2 and isPy(n[1].typ):
+      n = n[1]
+    elif n.kind in nkCallKinds and n.len == 2 and n[0].kind == nkSym and
+        n[0].sym.kind == skConverter and isPy(n[1].typ):
+      n = n[1]
+    else: break
   var lit = n
   while lit.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and lit.len == 2:
     lit = lit[1]
   if lit.kind in {nkIntLit .. nkInt64Lit} and not isPy(n.typ):
     return e.konst('i', $lit.intVal)   # (made once, as the module starts)
+  if lit.kind == nkSym and lit.sym.kind in {skProc, skFunc} and
+      sfImportc notin lit.sym.flags:
+    # (a `def` proc as a value: the module's function, as Python looks it up)
+    return e.objTmp("__ntc_global(" & e.konst('n', lit.sym.name.s) & ")", n)
   if lit.kind == nkTupleConstr and not isPy(lit.typ):
     # (`(a, b)`: Python's tuple of its items)
     var vals: seq[string]
@@ -508,6 +532,13 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
     for i in 2 ..< n.len:
       acc = e.objTmp("PyUnicode_Concat(" & acc & ", " & e.obj(n[i]) & ")", n)
     acc
+  of mLengthOpenArray, mLengthSeq, mLengthArray:
+    if not isPy(n[1].typ): e.fail(n, "the length of a `" & typeToString(n[1].typ) &
+      "` is not done yet")
+    let t = e.cVar("Py_ssize_t")
+    e.ln t & " = PyObject_Length(" & arg(1) & ");"
+    e.chk(t & " < 0", n)
+    t
   of mLengthStr:
     let t = e.cVar("Py_ssize_t")
     e.ln t & " = PyUnicode_GetLength(" & arg(1) & ");"
@@ -810,6 +841,18 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
   let pattern = pragmaArg(s, "capi")
   if pattern != nil and pattern.kind in {nkStrLit .. nkTripleStrLit}:
     return e.capiCall(n, s, pattern.strVal)
+  let builtin = pragmaArg(s, "capiBuiltin")
+  if builtin != nil and builtin.kind in {nkStrLit .. nkTripleStrLit}:
+    # (one of Python's builtins, called with its arguments as objects)
+    var args: seq[DynArg]
+    for i in 1 ..< n.len:
+      for a in bracketItems(n[i]): args.add DynArg(kind: 'p', value: e.pyValue(a))
+    let f = e.objTmp("__ntc_builtin(" & e.konst('n', builtin.strVal) & ")", n)
+    let r = e.dynCall(f, "", "", args, n)
+    let ret = s.typ.returnType
+    if ret.isVoid: return ""
+    if isPy(ret): return r
+    return e.unboxed(ret, r, n)
   case s.name.s
   of "pyMade": e.made(n)
   of "pyCallMethod": e.callMethod(n)
@@ -822,6 +865,19 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
       ", " & e.obj(n[3]) & ") < 0", n)
     ""
   of "pyLit": e.literal(n)
+  of "+=", "-=", "*=", "/=":
+    if not isPy(n[1].typ): e.fail(n, "cy.nim's `" & s.name.s & "` has no C yet")
+    # (Python's in-place operator: its result is the variable's again)
+    let f = case s.name.s
+            of "+=": "PyNumber_InPlaceAdd"
+            of "-=": "PyNumber_InPlaceSubtract"
+            of "/=": "PyNumber_InPlaceTrueDivide"
+            else: "PyNumber_InPlaceMultiply"
+    var dst = n[1]
+    while dst.kind in {nkHiddenAddr, nkHiddenDeref, nkAddr} : dst = dst[0]
+    let r = e.objTmp(f & "(" & e.obj(dst) & ", " & e.obj(n[2]) & ")", n)
+    e.ln "__NTC_SET(" & e.expr(dst) & ", Py_NewRef(" & r & "));"
+    ""
   of "pyFormat": e.format(n)
   of "toPy", "pyArg": e.pyValue(n)
   of "pyBox": e.obj(n[1])
@@ -837,7 +893,8 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
 
 proc callArgs(e: var Emitter; n: PNode): string =
   var args: seq[string]
-  for i in 1 ..< n.len: args.add e.expr(n[i])
+  for i in 1 ..< n.len:
+    if not isMarker(n[i].typ): args.add e.expr(n[i])
   args.join(", ")
 
 proc convert(e: var Emitter; src: PNode; to: PType; n: PNode): string =
@@ -934,7 +991,10 @@ proc expr(e: var Emitter; n: PNode): string =
     elif to.kind == tyArray or src0.kind == tyNil: e.expr(src)
     else: e.castTo(n.typ, e.expr(src), n)
   of nkHiddenAddr, nkAddr: "(&" & e.expr(n[0]) & ")"
-  of nkHiddenDeref, nkDerefExpr: "(*" & e.expr(n[0]) & ")"
+  of nkHiddenDeref, nkDerefExpr:
+    # (an object's `lent` or `var` is the object: a `PyObject *`)
+    if n.kind == nkHiddenDeref and isPy(n.typ) and isPy(n[0].typ): e.expr(n[0])
+    else: "(*" & e.expr(n[0]) & ")"
   of nkTupleConstr:
     var items: seq[string]
     for it in n: items.add e.expr(if it.kind == nkExprColonExpr: it[1] else: it)
@@ -951,6 +1011,10 @@ proc expr(e: var Emitter; n: PNode): string =
       if n[1].kind notin {nkIntLit .. nkUInt64Lit}:
         e.fail(n, "a tuple's item by no constant")
       return e.expr(n[0]) & ".f" & $n[1].intVal
+    if isPy(n[0].typ):
+      # (`args[i]` of `*args`)
+      return e.objTmp("PySequence_GetItem(" & e.expr(n[0]) & ", " &
+        e.expr(n[1]) & ")", n)
     if a.kind in {tyArray, tyPtr, tyUncheckedArray}:
       var idx = e.expr(n[1])
       if a.kind == tyArray:
@@ -1175,7 +1239,7 @@ proc forStmt(e: var Emitter; n: PNode) =
       (if down: " -= " else: " += ") & "(Py_ssize_t)" & step & ") {"
     e.ln "  " & e.decl(v.typ, name, n) & " = " & e.castTo(v.typ, k, n) & ";"
   of "items", "mitems":
-    if fromCy(it) and isPy(call[1].typ):
+    if isPy(call[1].typ):
       # Python's iteration: an iterator, and each item it gives
       let iter = e.objVar
       e.push
@@ -1670,6 +1734,7 @@ proc signature(e: var Emitter; s: PSym; name: string; names = true): string =
   let t = s.typ
   for i in 1 ..< t.n.len:
     let p = t.n[i].sym
+    if isMarker(p.typ): continue
     params.add e.decl(p.typ, (if names: e.localName(p) else: ""), t.n[i]).strip
   let ret = t.returnType
   if ret.isVoid and s.id in e.fallible:
@@ -1878,22 +1943,43 @@ proc unbox(e: var Emitter; t: PType; o, dst, fail: string; n: PNode): string =
 
 proc emitWrapper(e: var Emitter; s: PSym) =
   ## A def proc's Python function: its arguments parsed and converted as
-  ## Cython's are, the C function called, its result boxed.
+  ## Cython's are, the C function called, its result boxed. A
+  ## `varargs[PyObject]` is `*args` (what follows it is by keyword only, as
+  ## after `_: KwOnly`), and a `PyKwargs` is `**kwargs`.
   let name = e.procName(s)
   let w = name.replace("__ntc_f_", "__ntc_w_")
   let t = s.typ
-  let n = t.n.len - 1
   let line = $e.srcLine(s.info)
   var L: seq[string]
   var names, required, conv, args: seq[string]
-  for i in 1 .. n:
+  var nposonly, npos, nkwonly = 0
+  var kwOnly = false
+  var star, starKw = false
+  for i in 1 ..< t.n.len:
     let p = t.n[i].sym
+    let v = "__ntc_v" & $i
+    if isMarker(p.typ):
+      if typeToString(p.typ) == "KwOnly": kwOnly = true
+      else: nposonly = npos
+      continue
+    L.add "  " & e.decl(p.typ, v, t.n[i]) & ";"
+    args.add v
+    let pt = p.typ.skipTypes({tyGenericInst, tyAlias})
+    if pt.kind == tyVarargs:
+      if not isPy(pt): e.fail(t.n[i], "a `def` proc's `varargs` of C values")
+      star = true
+      kwOnly = true
+      conv.add "  " & v & " = __ntc_va;"
+      continue
+    if typeToString(p.typ) == "PyKwargs":
+      starKw = true
+      conv.add "  " & v & " = __ntc_kw;"
+      continue
+    let o = "__ntc_a[" & $names.len & "]"
     names.add "&" & e.konst('n', p.name.s)
+    if kwOnly: inc nkwonly else: inc npos
     let hasDefault = p.ast != nil and p.ast.kind != nkEmpty
     required.add(if hasDefault: "0" else: "1")
-    let v = "__ntc_v" & $i
-    let o = "__ntc_a[" & $(i - 1) & "]"
-    L.add "  " & e.decl(p.typ, v, t.n[i]) & ";"
     var c: string
     if isPy(p.typ):
       # (the caller's reference, checked as Cython checks it)
@@ -1909,17 +1995,22 @@ proc emitWrapper(e: var Emitter; s: PSym) =
       e.fn = saved
       c = "if (" & o & ") { " & c & " } else " & v & " = " & d & ";"
     conv.add "  " & c
-    args.add v
+  let n = names.len
   let ret = t.returnType
   var head: seq[string]
   head.add "static PyObject **const __ntc_an_" & w[8 .. ^1] & "[] = {" &
     (if n == 0: "NULL" else: names.join(", ")) & "};"
   head.add "static PyObject *" & w & "(PyObject *__ntc_self, PyObject *const *__ntc_args, Py_ssize_t __ntc_nargs, PyObject *__ntc_kwnames) {"
   head.add "  PyObject *__ntc_a[" & $max(n, 1) & "];"
+  head.add "  PyObject *__ntc_va = NULL, *__ntc_kw = NULL, *__ntc_res = NULL;"
   let parse = "__ntc_parse(" & cstr(s.name.s) & ", __ntc_args, __ntc_nargs, __ntc_kwnames, __ntc_an_" &
-    w[8 .. ^1] & ", 0, " & $n & ", 0, " & cstr(required.join) & ", __ntc_a, NULL, NULL) < 0"
+    w[8 .. ^1] & ", " & $nposonly & ", " & $npos & ", " & $nkwonly & ", " &
+    cstr(required.join) & ", __ntc_a, " & (if star: "&__ntc_va" else: "NULL") &
+    ", " & (if starKw: "&__ntc_kw" else: "NULL") & ") < 0"
   var body = head & L
-  if n == 0:
+  if star or starKw or nkwonly > 0:
+    body.add "  if (" & parse & ") goto __ntc_Lerr;"
+  elif n == 0:
     body.add "  if (__ntc_unlikely((__ntc_kwnames || __ntc_nargs != 0) && " & parse & ")) goto __ntc_Lerr;"
   else:
     body.add "  if (__ntc_likely(!__ntc_kwnames && __ntc_nargs == " & $n & ")) {"
@@ -1930,20 +2021,23 @@ proc emitWrapper(e: var Emitter; s: PSym) =
   let fallible = s.id in e.fallible
   # (an error of the body has its traceback already)
   if ret.isVoid:
-    body.add(if fallible: "  if (" & call & " < 0) return NULL;" else: "  " & call & ";")
-    body.add "  return Py_NewRef(Py_None);"
+    body.add(if fallible: "  if (" & call & " < 0) goto __ntc_Ldone;" else: "  " & call & ";")
+    body.add "  __ntc_res = Py_NewRef(Py_None);"
   elif isPy(ret):
-    body.add "  return " & call & ";"
+    body.add "  __ntc_res = " & call & ";"
   else:
     body.add "  { " & e.decl(ret, "__ntc_r", s.ast) & " = " & call & ";"
     if fallible:
       body.add "    if (" & (case kindOf(ret)
         of kInt, kFloat: "__ntc_r == -1 && PyErr_Occurred()"
-        else: "PyErr_Occurred()") & ") return NULL;"
-    body.add "    return " & e.box(ret, "__ntc_r", s.ast) & "; }"
+        else: "PyErr_Occurred()") & ") goto __ntc_Ldone;"
+    body.add "    __ntc_res = " & e.box(ret, "__ntc_r", s.ast) & "; }"
+  body.add "  goto __ntc_Ldone;"
   body.add "  __ntc_Lerr:;"
   body.add "  __ntc_traceback(" & cstr(s.name.s) & ", " & line & ");"
-  body.add "  return NULL;"
+  body.add "  __ntc_Ldone:;"
+  body.add "  Py_XDECREF(__ntc_va); Py_XDECREF(__ntc_kw);"
+  body.add "  return __ntc_res;"
   body.add "}"
   e.bodies.add body.join("\n")
   let qual = e.konst('s', s.name.s)

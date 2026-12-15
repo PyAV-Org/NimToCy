@@ -89,6 +89,10 @@ template capi*(pattern: string) {.pragma.}
   ## type: NULL for an object; `< 0` for a `bool` or no result; -1 with an
   ## exception set for a number. `raises: []` for none. See
   ## docs/nim-to-c.md.
+template capiBuiltin*(name: string) {.pragma.}
+  ## A call of one of Python's builtins, `name`, as a back end writes it:
+  ## the arguments passed as objects, and the result converted to the
+  ## proc's result.
 template def*() {.pragma.}       ## plain Python `def`
 template py*() {.pragma.}        ## alias of `def`
 template readonly*() {.pragma.}  ## `cdef readonly` attribute
@@ -524,18 +528,18 @@ macro `@~`*(lit: untyped): untyped =
 # Python's own names for the classes make an instance. (`PyDict(x)` is a
 # Nim conversion, of a Python object only: a proc named as the type would
 # make `PyDict()` and `PyListOf[PyInt]` ambiguous.)
-proc dict*(args: varargs[PyObject, toPy]): PyDict = discard
-proc list*(args: varargs[PyObject, toPy]): PyList = discard
-proc frozenset*(args: varargs[PyObject, toPy]): PyObject = discard
-proc bytes*(args: varargs[PyObject, toPy]): PyBytes = discard
-proc bytearray*(args: varargs[PyObject, toPy]): PyObject = discard
-proc memoryview*(args: varargs[PyObject, toPy]): PyObject = discard
+proc dict*(args: varargs[PyObject, toPy]): PyDict {.capiBuiltin: "dict".} = discard
+proc list*(args: varargs[PyObject, toPy]): PyList {.capiBuiltin: "list".} = discard
+proc frozenset*(args: varargs[PyObject, toPy]): PyObject {.capiBuiltin: "frozenset".} = discard
+proc bytes*(args: varargs[PyObject, toPy]): PyBytes {.capiBuiltin: "bytes".} = discard
+proc bytearray*(args: varargs[PyObject, toPy]): PyObject {.capiBuiltin: "bytearray".} = discard
+proc memoryview*(args: varargs[PyObject, toPy]): PyObject {.capiBuiltin: "memoryview".} = discard
 
 converter toFloat*(x: PyObject): float = discard
 converter toInt*(x: PyObject): int = discard
 converter toCint*(x: PyObject): cint = discard
 converter toBool*(x: PyObject): bool = discard
-proc `not`*(x: PyObject): bool = discard
+proc `not`*(x: PyObject): bool {.capi: "PyObject_Not(#1)".} = discard
   ## `not obj`: Python's, of any object. (To Nim alone the object could as
   ## well be one of C's integers, whose `not` is another.)
 converter toInt8*(x: PyObject): int8 = discard
@@ -1328,7 +1332,7 @@ proc pyUnpack*[S](x: PyObject): S = discard
 template pyUnpack*[S](x: tuple): untyped = x   ## (a tuple is Nim's to unpack)
 iterator pairs*[T](a: PyListOf[T]): (int, T) = discard
   ## `enumerate`: an index and an item
-proc add*(a: PyList; x: auto) = discard
+proc add*(a: PyList; x: auto) {.capi: "PyList_Append(#1, #2)".} = discard
 proc keys*(a: PyDict): PyList = discard
 proc values*(a: PyDict): PyList = discard
 proc toTable*[K, V](pairs: openArray[(K, V)]): PyDict = discard
@@ -1471,26 +1475,26 @@ proc pyAnswer(): bool = discard   # (not a constant: both branches are checked)
 template isinstance*(x: typed; cls: untyped): bool = pyAnswer()
   ## `cls` is a class or a tuple of classes
 template issubclass*(cls, base: untyped): bool = pyAnswer()
-proc getattr*(o: auto; name: string): PyDyn = discard
-proc getattr*(o: auto; name: string; default: auto): PyDyn = discard
-proc setattr*(o: auto; name: string; value: auto) = discard
-proc hasattr*(o: auto; name: string): bool = discard
-proc delattr*(o: auto; name: string) = discard
-proc callable*(o: auto): bool = discard
-proc str*(x: auto): string = discard
-proc hash*(x: auto): int = discard
-proc slice*(args: varargs[PyObject, toPy]): PyObject = discard
-proc all*(x: PyObject): bool = discard
-proc any*(x: PyObject): bool = discard
-proc id*(x: auto): int = discard
-proc iter*(x: auto): PyObject = discard
-proc next*(it: PyObject): PyDyn = discard
-proc next*(it: PyObject; default: auto): PyDyn = discard
-proc sorted*(x: auto): PyList = discard
-proc reversed*(x: auto): PyObject = discard
-proc enumerate*(x: auto): PyObject = discard
-proc zip*(a: auto; rest: varargs[PyObject, toPy]): PyObject = discard
-proc sum*(x: PyObject): PyDyn = discard
+proc getattr*(o: auto; name: string): PyDyn {.capi: "PyObject_GetAttr(#1, #2)".} = discard
+proc getattr*(o: auto; name: string; default: auto): PyDyn {.capiBuiltin: "getattr".} = discard
+proc setattr*(o: auto; name: string; value: auto) {.capi: "PyObject_SetAttr(#1, #2, #3)".} = discard
+proc hasattr*(o: auto; name: string): bool {.capi: "PyObject_HasAttrWithError(#1, #2)".} = discard
+proc delattr*(o: auto; name: string) {.capi: "PyObject_DelAttr(#1, #2)".} = discard
+proc callable*(o: auto): bool {.capi: "PyCallable_Check(#1)", raises: [].} = discard
+proc str*(x: auto): string {.capi: "PyObject_Str(#1)".} = discard
+proc hash*(x: auto): int {.capi: "PyObject_Hash(#1)".} = discard
+proc slice*(args: varargs[PyObject, toPy]): PyObject {.capiBuiltin: "slice".} = discard
+proc all*(x: PyObject): bool {.capiBuiltin: "all".} = discard
+proc any*(x: PyObject): bool {.capiBuiltin: "any".} = discard
+proc id*(x: auto): int {.capiBuiltin: "id".} = discard
+proc iter*(x: auto): PyObject {.capi: "PyObject_GetIter(#1)".} = discard
+proc next*(it: PyObject): PyDyn {.capiBuiltin: "next".} = discard
+proc next*(it: PyObject; default: auto): PyDyn {.capiBuiltin: "next".} = discard
+proc sorted*(x: auto): PyList {.capiBuiltin: "sorted".} = discard
+proc reversed*(x: auto): PyObject {.capiBuiltin: "reversed".} = discard
+proc enumerate*(x: auto): PyObject {.capiBuiltin: "enumerate".} = discard
+proc zip*(a: auto; rest: varargs[PyObject, toPy]): PyObject {.capiBuiltin: "zip".} = discard
+proc sum*(x: PyObject): PyDyn {.capiBuiltin: "sum".} = discard
 proc `**`*[T: SomeNumber](a: T; b: SomeNumber): T = discard
 proc `**`*(a: PyObject; b: auto): PyDyn {.capi: "PyNumber_Power(#1, #2, Py_None)".} = discard
 
