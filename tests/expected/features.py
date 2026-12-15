@@ -1141,3 +1141,19 @@ def digitsOf(a: int64_t, b: uint64_t, c: int8_t, d: cython.uint):
 
 def lenOfJoined(a: str, b: str) -> cython.Py_ssize_t:
     return len(a + b)
+
+
+def plusMinus(o: object, c: cython.Py_ssize_t):
+    return (o + c, o - c, c - o, o < c, c < o, o == c, c >= o)
+
+
+def strCalls(s: str, x: str):
+    return (s.startswith(x), s.endswith("z"), s.find(x), s.rfind(x), s.count(x), s.replace(x, "-"), x.join(["a", "b"]), s.split(), s.split(x))
+
+
+def dictGets(d: dict, k: object):
+    return (d.get(k), d.get(k, 7))
+
+
+def mixedSeqs(o: object, n: cython.Py_ssize_t):
+    return ((o, n, o), [n, o, n + 1])

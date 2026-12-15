@@ -879,3 +879,19 @@ proc digitsOf(a: int64; b: uint64; c: int8; d: cuint): PyStr {.def.} =
   $a & "," & $b & "," & $c & "," & $d
 
 proc lenOfJoined(a, b: PyStr): int {.def.} = len(a & b)
+
+# an object and a C integer: an int's added and compared in C
+proc plusMinus(o: PyObject; c: int): PyTuple {.def.} =
+  (o + c, o - c, c - o, o < c, c < o, o == c, c >= o)
+
+# a str's and a dict's methods
+# (Nim's own find, for a string, is the one --check sees)
+when not defined(nimcheck):
+  proc strCalls(s, x: PyStr): PyTuple {.def.} =
+    (s.startswith(x), s.endswith("z"), s.find(x), s.rfind(x), s.count(x),
+     s.replace(x, "-"), x.join(["a", "b"]), s.split(), s.split(x))
+
+proc dictGets(d: PyDict; k: PyObject): PyTuple {.def.} = (d.get(k), d.get(k, 7))
+
+# a tuple and a list of new values and of names
+proc mixedSeqs(o: PyObject; n: int): PyTuple {.def.} = ((o, n, o), [n, o, n + 1])

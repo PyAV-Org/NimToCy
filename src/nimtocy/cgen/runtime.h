@@ -69,6 +69,77 @@ typedef PyObject *(*__ntc_fastfn)(PyObject *, PyObject *const *, Py_ssize_t, PyO
 #define __NTC_FROM_INT(T, x) (__NTC_SIGNED(T) ? PyLong_FromLongLong((long long)(x)) \
   : PyLong_FromUnsignedLongLong((unsigned long long)(x)))
 
+/* Methods of a str and a dict that C does in one call, as Cython has them.
+   Any other object (a subclass, or None) is asked for its method by name,
+   with Python's own errors. */
+static PyObject *__ntc_callm(PyObject *name, PyObject *o, PyObject *a, PyObject *b) {
+  PyObject *v[3] = {o, a, b};
+  return PyObject_VectorcallMethod(name, v, 1 + (a != NULL) + (b != NULL), NULL);
+}
+
+/* (x_str: x is a str literal, which needs no look) */
+static inline int __ntc_str_tailmatch(PyObject *s, PyObject *x, int x_str, int dir,
+                                      PyObject *name) {
+  PyObject *r;
+  int t;
+  if (PyUnicode_CheckExact(s) && (x_str || PyUnicode_Check(x)))
+    return (int)PyUnicode_Tailmatch(s, x, 0, PY_SSIZE_T_MAX, dir);
+  r = __ntc_callm(name, s, x, NULL);
+  if (!r) return -1;
+  t = PyObject_IsTrue(r);
+  Py_DECREF(r);
+  return t;
+}
+
+/* s.find(x), s.rfind(x) (dir 0), s.count(x): -2 for an error */
+static inline Py_ssize_t __ntc_str_find(PyObject *s, PyObject *x, int x_str, int dir,
+                                         PyObject *name) {
+  PyObject *r;
+  Py_ssize_t n;
+  if (PyUnicode_CheckExact(s) && (x_str || PyUnicode_Check(x))) {
+    if (dir == 0) {
+      n = PyUnicode_Count(s, x, 0, PY_SSIZE_T_MAX);
+      return n < 0 ? -2 : n;
+    }
+    return PyUnicode_Find(s, x, 0, PY_SSIZE_T_MAX, dir);
+  }
+  r = __ntc_callm(name, s, x, NULL);
+  if (!r) return -2;
+  n = PyLong_AsSsize_t(r);
+  Py_DECREF(r);
+  if (n == -1 && PyErr_Occurred()) return -2;
+  return n;
+}
+
+static PyObject *__ntc_str_replace(PyObject *s, PyObject *a, PyObject *b, PyObject *name) {
+  if (PyUnicode_CheckExact(s) && PyUnicode_Check(a) && PyUnicode_Check(b))
+    return PyUnicode_Replace(s, a, b, -1);
+  return __ntc_callm(name, s, a, b);
+}
+
+static PyObject *__ntc_str_joinm(PyObject *s, PyObject *xs, PyObject *name) {
+  if (PyUnicode_CheckExact(s)) return PyUnicode_Join(s, xs);
+  return __ntc_callm(name, s, xs, NULL);
+}
+
+/* s.split() or s.split(sep) */
+static PyObject *__ntc_str_split(PyObject *s, PyObject *sep, PyObject *name) {
+  if (PyUnicode_CheckExact(s) && (!sep || PyUnicode_Check(sep)))
+    return PyUnicode_Split(s, sep, -1);
+  return __ntc_callm(name, s, sep, NULL);
+}
+
+/* d.get(k) or d.get(k, dflt) */
+static PyObject *__ntc_dict_get(PyObject *d, PyObject *k, PyObject *dflt, PyObject *name) {
+  PyObject *r;
+  int found;
+  if (!PyDict_CheckExact(d)) return __ntc_callm(name, d, k, dflt);
+  found = PyDict_GetItemRef(d, k, &r);
+  if (found < 0) return NULL;
+  if (found) return r;
+  return Py_NewRef(dflt ? dflt : Py_None);
+}
+
 /* str() of a C integer: its digits, with no int made for it */
 static PyObject *__ntc_str_ull(unsigned long long u, int neg) {
   char b[24], *p = b + sizeof b;
@@ -349,6 +420,22 @@ static int __ntc_argtest(PyObject *o, PyObject *tp, int none_ok, const char *nam
 }
 
 /* ---- calls ----------------------------------------------------------- */
+
+/* a tuple or a list of n items, which takes over the references of those
+   that `own` has a bit for (as Cython's does: no reference made, and none
+   given back), and only once it is made */
+static PyObject *__ntc_seq_own(int list, PyObject *const *items, Py_ssize_t n,
+                               unsigned long long own) {
+  PyObject *t = list ? PyList_New(n) : PyTuple_New(n);
+  Py_ssize_t i;
+  if (!t) return NULL;
+  for (i = 0; i < n; i++) {
+    PyObject *x = (i < 64 && (own >> i) & 1) ? items[i] : Py_NewRef(items[i]);
+    if (list) PyList_SetItem(t, i, x);
+    else PyTuple_SetItem(t, i, x);
+  }
+  return t;
+}
 
 static PyObject *__ntc_tuple(PyObject *const *items, Py_ssize_t n) {
   PyObject *t = PyTuple_New(n);
@@ -662,6 +749,58 @@ static int __ntc_truth(PyObject *o) {
 }
 
 /* a op b as a truth value; -1 if it raised */
+/* o + c and o - c (or c - o, c_first) of an object and a C integer, as
+   Cython has them: an exact int is added in C when both are within 2**62,
+   and anything else as Python adds it */
+#define __NTC_SMALL(v) ((v) > -((long long)1 << 62) && (v) < ((long long)1 << 62))
+static PyObject *__ntc_add_ll(PyObject *o, long long c, int sub, int c_first) {
+  PyObject *k, *r;
+  if (PyLong_CheckExact(o) && __NTC_SMALL(c)) {
+    int ov = 0;
+    long long v = PyLong_AsLongLongAndOverflow(o, &ov);
+    if (!ov && __NTC_SMALL(v))
+      return PyLong_FromLongLong(!sub ? v + c : c_first ? c - v : v - c);
+  }
+  k = PyLong_FromLongLong(c);
+  if (!k) return NULL;
+  if (c_first) r = sub ? PyNumber_Subtract(k, o) : PyNumber_Add(k, o);
+  else r = sub ? PyNumber_Subtract(o, k) : PyNumber_Add(o, k);
+  Py_DECREF(k);
+  return r;
+}
+
+static int __ntc_cmp(PyObject *a, PyObject *b, int op);
+
+/* o op c (or c op o, c_first) of an object and a C integer: an exact int
+   is compared in C */
+static int __ntc_cmp_ll(PyObject *o, long long c, int op, int c_first) {
+  PyObject *k;
+  int r;
+  if (PyLong_CheckExact(o)) {
+    int ov = 0;
+    long long v = PyLong_AsLongLongAndOverflow(o, &ov);
+    if (ov || !(v == -1 && PyErr_Occurred())) {
+      /* (-1, 0 or 1: o against c) */
+      int s = ov ? ov : (v > c) - (v < c);
+      if (c_first) s = -s;
+      switch (op) {
+        case Py_LT: return s < 0;
+        case Py_LE: return s <= 0;
+        case Py_EQ: return s == 0;
+        case Py_NE: return s != 0;
+        case Py_GT: return s > 0;
+        default: return s >= 0;
+      }
+    }
+    PyErr_Clear();
+  }
+  k = PyLong_FromLongLong(c);
+  if (!k) return -1;
+  r = c_first ? __ntc_cmp(k, o, op) : __ntc_cmp(o, k, op);
+  Py_DECREF(k);
+  return r;
+}
+
 static int __ntc_cmp(PyObject *a, PyObject *b, int op) {
   PyObject *r;
   int t;

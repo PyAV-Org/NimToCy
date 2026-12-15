@@ -205,3 +205,47 @@ except TypeError:
     pass
 else:
     raise AssertionError
+
+
+big = 2 ** 70
+for o, c in [(5, 3), (3, 5), (-4, -4), (2 ** 62, 1), (-(2 ** 62), -1), (big, 1),
+             (2 ** 63 - 1, -(2 ** 63)), (-(2 ** 63), 2 ** 63 - 1), (1.5, 2), (True, 1)]:
+    assert f.plusMinus(o, c) == (o + c, o - c, c - o, o < c, c < o, o == c, c >= o), (o, c)
+try:
+    f.plusMinus("x", 1)
+except TypeError:
+    pass
+else:
+    raise AssertionError
+
+
+class Shouty(str):
+    def startswith(self, x):
+        return "shout"
+
+    def split(self, sep=None):
+        return ["shout"]
+
+
+assert f.strCalls("a,b,a", "a") == (True, False, 0, 4, 2, "-,b,-", "aab", ["a,b,a"], ["", ",b,", ""])
+assert f.strCalls("", ",") == (False, False, -1, -1, 0, "", "a,b", [], [""])
+if f.__file__.endswith(".abi3t.so"):
+    # (a subclass's own methods, and startswith's answer as a truth value)
+    assert f.strCalls(Shouty("ab"), "a")[0] is True
+    assert f.strCalls(Shouty("ab"), "a")[7] == ["shout"]
+for bad in [(None, "a"), ("a", None)]:
+    try:
+        f.strCalls(*bad)
+    except (AttributeError, TypeError):
+        pass
+    else:
+        raise AssertionError(bad)
+assert f.dictGets({1: 2}, 1) == (2, 2)
+assert f.dictGets({1: 2}, 3) == (None, 7)
+try:
+    f.dictGets({}, [])
+except TypeError:
+    pass
+else:
+    raise AssertionError
+assert f.mixedSeqs("o", 4) == (("o", 4, "o"), [4, "o", 5])

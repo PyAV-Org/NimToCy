@@ -374,6 +374,11 @@ proc zeroCheck(g: Gen; b: Val; line: int; msg: string) =
   g.ln "if (__ntc_unlikely(" & b.c & " == 0)) { __ntc_zero_div(" & cstr(msg) &
     "); " & g.fail(line)[2 .. ^1]
 
+proc intWithC(g: Gen; o, c: Val): bool =
+  ## `o` an object that may be an int, and `c` a C integer that fits a long long
+  o.ty.isObj and o.ty.cls == nil and o.ty.builtin in ["", "int"] and
+    c.ty.kind == tInt and not c.ty.isUcs4 and (not c.ty.unsigned or c.ty.rank < 8)
+
 proc binop(g: Gen; op: string; a, b: Val; line: int; inplace = false): Val =
   ## `a op b`. Gives back what `a` and `b` held.
   let at = "(" & $line & ", 0) Error: "
@@ -432,6 +437,15 @@ proc binop(g: Gen; op: string; a, b: Val; line: int; inplace = false): Val =
     result = g.cTmp("(" & a.c & " - " & b.c & ")", ssizeTy)
     g.release(a)
     g.release(b)
+    return
+  # an object and a C integer: an int's in C, as Cython has it
+  if op in ["+", "-"] and (g.intWithC(a, b) or g.intWithC(b, a)):
+    let cFirst = not a.ty.isObj
+    let (o, c) = if cFirst: (b, a) else: (a, b)
+    result = g.objTmp("__ntc_add_ll(" & o.c & ", (long long)" & c.c & ", " &
+      (if op == "-": "1" else: "0") & ", " & (if cFirst: "1" else: "0") & ")", line)
+    g.release(b)
+    g.release(a)
     return
   let oa = g.toObj(a, line)
   let ob = g.toObj(b, line)
@@ -500,6 +514,14 @@ proc cmp2(g: Gen; op: string; a, b: Val; line: int; asObj = false): Val =
       ty: boolTy)
   if (pa and b.litKind == 'N') or (pb and a.litKind == 'N'):
     fail at & "a pointer is compared with None; compare it with cython.NULL"
+  if not asObj and op in cmpOps and (g.intWithC(a, b) or g.intWithC(b, a)):
+    let cFirst = not a.ty.isObj
+    let (o, c) = if cFirst: (b, a) else: (a, b)
+    let t = g.newTmp(intT)
+    g.ln t & " = __ntc_cmp_ll(" & o.c & ", (long long)" & c.c & ", " & cmpOps[op] &
+      ", " & (if cFirst: "1" else: "0") & ");"
+    g.chk(t & " < 0", line)
+    return Val(c: t, ty: boolTy, tmp: t)
   let oa = g.toObj(a, line)
   let ob = g.toObj(b, line)
   if asObj:
@@ -787,8 +809,83 @@ proc pyCall(g: Gen; e: Expr; f: Val; ty: Ty = nil): Val =
   if ty != nil: result.ty = ty
   g.release(f)
 
+proc knownMethod(g: Gen; e: Expr; obj: Val; meth: string): Val =
+  ## `obj.meth(args)` of a str or a dict that C does in one call, as Cython
+  ## has them; or nothing. (The runtime asks any other object, a subclass's,
+  ## for its own method.)
+  let args = e.list
+  if e.hasStar or e.names.len > 0: return
+  proc isStr(i: int): bool = g.typeOf(args[i]).builtin == "str"
+  let at = e.line
+  let name = g.name(meth)
+  case obj.ty.builtin
+  of "str":
+    case meth
+    of "startswith", "endswith":
+      if args.len != 1 or not isStr(0): return
+      let x = g.toObj(g.expr(args[0]), at)
+      let t = g.newTmp(intT)
+      g.ln t & " = __ntc_str_tailmatch(" & obj.c & ", " & x.c & ", " &
+        (if args[0].kind == ekStr: "1, " else: "0, ") &
+        (if meth == "startswith": "-1" else: "1") & ", " & name & ");"
+      g.chk(t & " < 0", at)
+      g.release(x)
+      g.freeTmp(t, intT)
+      result = g.cTmp("(" & t & " != 0)", boolTy)
+    of "find", "rfind", "count":
+      if args.len != 1 or not isStr(0): return
+      let x = g.toObj(g.expr(args[0]), at)
+      let t = g.newTmp(ssizeTy)
+      g.ln t & " = __ntc_str_find(" & obj.c & ", " & x.c & ", " &
+        (if args[0].kind == ekStr: "1, " else: "0, ") &
+        (case meth
+         of "find": "1"
+         of "rfind": "-1"
+         else: "0") & ", " & name & ");"
+      g.chk(t & " == -2", at)
+      g.release(x)
+      result = Val(c: t, ty: ssizeTy, tmp: t)
+    of "replace":
+      if args.len != 2 or not isStr(0) or not isStr(1): return
+      let a = g.toObj(g.expr(args[0]), at)
+      let b = g.toObj(g.expr(args[1]), at)
+      result = g.objTmp("__ntc_str_replace(" & obj.c & ", " & a.c & ", " & b.c &
+        ", " & name & ")", at, strTy)
+      g.release(b)
+      g.release(a)
+    of "join":
+      if args.len != 1: return
+      let xs = g.toObj(g.expr(args[0]), at)
+      result = g.objTmp("__ntc_str_joinm(" & obj.c & ", " & xs.c & ", " & name &
+        ")", at, strTy)
+      g.release(xs)
+    of "split":
+      if args.len > 1 or (args.len == 1 and not isStr(0)): return
+      if args.len == 0:
+        return g.objTmp("__ntc_str_split(" & obj.c & ", NULL, " & name & ")", at,
+          listTy)
+      let sep = g.toObj(g.expr(args[0]), at)
+      result = g.objTmp("__ntc_str_split(" & obj.c & ", " & sep.c & ", " & name &
+        ")", at, listTy)
+      g.release(sep)
+    else: discard
+  of "dict":
+    if meth == "get" and args.len in 1 .. 2:
+      let k = g.toObj(g.expr(args[0]), at)
+      var d = Val(c: "NULL", ty: objTy)
+      if args.len == 2: d = g.toObj(g.expr(args[1]), at)
+      result = g.objTmp("__ntc_dict_get(" & obj.c & ", " & k.c & ", " & d.c &
+        ", " & name & ")", at)
+      g.release(d)
+      g.release(k)
+  else: discard
+
 proc methodCall(g: Gen; e: Expr; obj: Val; meth: string): Val =
   ## `obj.meth(args)` of a Python object. Gives `obj` back.
+  result = g.knownMethod(e, obj, meth)
+  if result.c.len > 0:
+    g.release(obj)
+    return
   if e.hasStar:
     let f = g.objTmp("PyObject_GetAttr(" & obj.c & ", " & g.name(meth) & ")",
       e.line)
@@ -1362,12 +1459,21 @@ proc display(g: Gen; e: Expr): Val =
     var vals: seq[Val]
     for a in e.list: vals.add g.toObj(g.expr(a), a.line)
     let t = g.newTmp(objTy)
+    # (a new reference is the sequence's: it is not made twice)
+    var own = 0'u64
+    for i, v in vals:
+      if i < 64 and v.owned and v.tmp.len > 0 and v.c == v.tmp:
+        own = own or (1'u64 shl i)
     g.ln "{ PyObject *__ntc_a[" & $vals.len & "] = {" &
-      vals.mapIt(it.c).join(", ") & "}; " & t & " = " &
-      (if e.kind == ekTuple: "__ntc_tuple" else: "__ntc_list") & "(__ntc_a, " &
-      $vals.len & "); }"
+      vals.mapIt(it.c).join(", ") & "}; " & t & " = __ntc_seq_own(" &
+      (if e.kind == ekTuple: "0" else: "1") & ", __ntc_a, " & $vals.len & ", " &
+      $own & "ULL); }"
     g.chk("!" & t, at)
-    for i in countdown(vals.high, 0): g.release(vals[i])
+    for i in countdown(vals.high, 0):
+      if i < 64 and (own shr i and 1) == 1:
+        g.ln vals[i].tmp & " = NULL;"
+        g.freeTmp(vals[i].tmp, objTy)
+      else: g.release(vals[i])
     result = Val(c: t, ty: (if e.kind == ekTuple: tupleTy else: listTy), tmp: t,
       owned: true)
   of ekSet:
