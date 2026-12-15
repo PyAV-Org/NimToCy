@@ -94,3 +94,7 @@ assert f.dictKeys({"a": 1}) == ["a"]
 assert f.kwargLengths(ab=1, c=234) == 21 + 13
 assert f.tagKind(int.from_bytes(b"avc1", "little")) == 1
 assert f.tagKind(int.from_bytes(b"hvc1", "little")) == 2 and f.tagKind(0) == 0
+src, rows = [0], [[5]]
+assert f.copiedList(src, rows) == [0, 2] and src == [0] and rows == [[5]]
+assert f.sameList(src) == src and f.sameList(src) is not src
+assert f.copiedBytes(bytearray(b"x")) == bytearray(b"x")

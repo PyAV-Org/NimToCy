@@ -707,3 +707,23 @@ proc tagKind(tag: cint): cint {.def.} =
   of avc1: 1
   of fourcc('h', 'v', 'c', '1'): 2
   else: 0
+
+# A list is a value, as a `seq` is: `var b = a`, `b = a` and returning a
+# parameter or a field copy it.
+proc copiedList(a: PyList; rows: PyListOf[PyList]): PyList {.def.} =
+  var b = a
+  b.add 1
+  var a = a
+  a.add 2
+  var row = rows[0]
+  row.add 3
+  b = row
+  b.add 4
+  result = a
+
+proc sameList(a: PyList): PyList {.def.} = a
+
+proc copiedBytes(a: bytearray): bytearray {.def.} =
+  var b = a
+  b.append(1)
+  result = a

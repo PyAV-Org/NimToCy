@@ -688,6 +688,7 @@ proc anyMember(t: Translator; name: string): Sym =
 
 proc exprCode(t: var Translator; n: PNode): string
 proc typeOfExpr(t: var Translator; n: PNode): CyType
+proc copied(t: var Translator; value: PNode; rhs: string): string
 
 proc typeHead(n: PNode): string =
   ## Normalized head of a type expression: `typedesc` for `typedesc[X]`.
@@ -3866,7 +3867,7 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
     for kv in n.sons[1..^1]:
       let f = t.memberOf(ti, identText(kv[0]))
       let fname = if f != nil: f.outName else: identText(kv[0])
-      parts.add fname & "=" & t.ex(kv[1], if f != nil: f.typ else: nil)
+      parts.add fname & "=" & t.copied(kv[1], t.ex(kv[1], if f != nil: f.typ else: nil))
     if ti.kind == okClass and parts.len > 0:
       t.fail(n, "field initialisers on a cdef class are unsupported; " &
         "assign the fields after construction")
@@ -4255,6 +4256,69 @@ proc spellable(t: Translator; ty: CyType): bool =
   of tkFunc: false
   else: true
 
+proc isPyKind(ty: CyType; name: string): bool =
+  ## `ty` is the Python type `name`, typed (`list[T]`) or not.
+  ty != nil and ty.kind == tkPy and
+    (ty.pyName == name or ty.pyName.startsWith(name & "["))
+
+proc isPySequence(ty: CyType): bool =
+  ## A Python sequence, which `pairs` enumerates.
+  for name in ["list", "tuple", "str", "bytes", "bytearray"]:
+    if isPyKind(ty, name): return true
+
+proc isFieldOf(t: var Translator; obj: PNode; name: string): bool =
+  ## `obj.name` is a field of `obj`'s class, not a call of a proc `name`.
+  let ty = t.typeOfExpr(obj)
+  let ti = if isClass(ty): t.typeInfoOf(ty) else: nil
+  let m = if ti != nil: t.memberOf(ti, name) else: nil
+  m != nil and m.kind == syField
+
+proc itemOfList(t: var Translator; n: PNode): CyType =
+  ## `xs[i]` of a `PyListOf[T]` of a list type: that type, said of it here
+  ## only (an item is otherwise untyped), else nil.
+  if n.kind != nkBracketExpr or n.len != 2: return nil
+  let st = stripConst(t.typeOfExpr(n[0]))
+  if isPyKind(st, "list") and st.elem != nil and
+      (isPyKind(stripConst(st.elem), "list") or
+       stripConst(st.elem).pyName == "bytearray"):
+    return st.elem
+
+proc copied(t: var Translator; value: PNode; rhs: string): string =
+  ## `rhs`, the translation of `value`, as a value of its own. Nim's `seq`
+  ## is a value, which `var b = a` and `b = a` copy, where Python would
+  ## share one list: so a `list` or `bytearray` read from a variable, a
+  ## field or an item is copied. A new one (a literal, a call's) is not.
+  var ty = stripConst(t.typeOfExpr(value))
+  if ty == nil: ty = stripConst(t.itemOfList(value))
+  if ty == nil or ty.orNone: return rhs
+  let kind =
+    if isPyKind(ty, "list"): "list"
+    elif ty.kind in {tkPy, tkNamed} and ty.pyName == "bytearray": "bytearray"
+    else: ""
+  if kind.len == 0: return rhs
+  var located = false
+  case value.kind
+  of nkIdent, nkAccQuoted:
+    let s = t.lookup(identText(value))
+    located = s != nil and s.kind in {syVar, syParam, syConst, syField}
+  of nkDotExpr:
+    located = t.isFieldOf(value[0], identText(value[1]))
+  of nkBracketExpr:
+    located = true
+  else: discard
+  if located: kind & "(" & rhs & ")" else: rhs
+
+proc returned(t: var Translator; value: PNode; rhs: string): string =
+  ## `rhs`, the translation of a returned `value`, copied as `copied` does,
+  ## except of the proc's own variable, which is not seen again.
+  if value.kind in {nkIdent, nkAccQuoted}:
+    let k = norm(identText(value))
+    for i in countdown(t.scopes.high, max(t.fn.paramDepth - 1, 0)):
+      if k in t.scopes[i]:
+        if t.scopes[i][k].kind == syVar: return rhs
+        break
+  t.copied(value, rhs)
+
 proc varSection(t: var Translator; n: PNode; ind: int) =
   ## Typed locals are C declarations (hoisted); untyped ones are plain
   ## Python assignments -- Cython infers what it safely can. At module
@@ -4297,8 +4361,10 @@ proc varSection(t: var Translator; n: PNode; ind: int) =
             "dict", "set", "tuple", "int", "float", "bool"]:
           t.fail(d, "`" & (if written.len > 0: written
             else: "Py" & capitalizeAscii(py)) & "` is never nil" & hint)
-      let inferred = if typ == nil and value.kind != nkEmpty: t.typeOfExpr(value)
+      var inferred = if typ == nil and value.kind != nkEmpty: t.typeOfExpr(value)
                      else: nil
+      if typ == nil and inferred == nil and value.kind != nkEmpty:
+        inferred = t.itemOfList(value)
       # A Nim type inferred from a non-literal value is declared (it is what
       # Nim's checker sees); literals stay Python objects, like Python code.
       let isLiteral = value.kind in {nkCharLit..nkNilLit, nkBracket, nkCurly,
@@ -4312,7 +4378,8 @@ proc varSection(t: var Translator; n: PNode; ind: int) =
         typ = inferred
       for nameNode in d.sons[0..^3]:
         let nd = nameDef(nameNode)
-        let rhs = if value.kind != nkEmpty: t.ex(value, typ) else: ""
+        let rhs = if value.kind != nkEmpty: t.copied(value, t.ex(value, typ))
+                  else: ""
         if t.fn.active:
           var outName: string
           if typ != nil:
@@ -4351,23 +4418,6 @@ proc loopVar(t: var Translator; n: PNode; typ: CyType): string =
     t.scopes[^1][norm(identText(n))] = s
   s.immutable = "a loop variable"
   s.outName
-
-proc isPyKind(ty: CyType; name: string): bool =
-  ## `ty` is the Python type `name`, typed (`list[T]`) or not.
-  ty != nil and ty.kind == tkPy and
-    (ty.pyName == name or ty.pyName.startsWith(name & "["))
-
-proc isPySequence(ty: CyType): bool =
-  ## A Python sequence, which `pairs` enumerates.
-  for name in ["list", "tuple", "str", "bytes", "bytearray"]:
-    if isPyKind(ty, name): return true
-
-proc isFieldOf(t: var Translator; obj: PNode; name: string): bool =
-  ## `obj.name` is a field of `obj`'s class, not a call of a proc `name`.
-  let ty = t.typeOfExpr(obj)
-  let ti = if isClass(ty): t.typeInfoOf(ty) else: nil
-  let m = if ti != nil: t.memberOf(ti, name) else: nil
-  m != nil and m.kind == syField
 
 proc loopItemType(t: var Translator; ty: CyType; scalars = false): CyType =
   ## How a loop variable holding a `ty` is declared: as a class, so that its
@@ -5205,7 +5255,7 @@ proc plainStmt(t: var Translator; n: PNode; ind: int) =
         else: "^="
       t.emit(ind, lhs & " " & op & " " & t.ex(rhs[2]))
     else:
-      t.emit(ind, lhs & " = " & t.ex(rhs, lt))
+      t.emit(ind, lhs & " = " & t.copied(rhs, t.ex(rhs, lt)))
   of nkInfix:
     let op = identText(n[0])
     if op in augOps:
@@ -5236,9 +5286,9 @@ proc plainStmt(t: var Translator; n: PNode; ind: int) =
     if n[0].kind == nkEmpty:
       t.emit(ind, if t.fn.usesResult: "return result" else: "return")
     elif n[0].kind == nkAsgn:   # `return x` in a proc with result
-      t.emit(ind, "return " & t.ex(n[0][1], t.fn.ret))
+      t.emit(ind, "return " & t.returned(n[0][1], t.ex(n[0][1], t.fn.ret)))
     else:
-      t.emit(ind, "return " & t.ex(n[0], t.fn.ret))
+      t.emit(ind, "return " & t.returned(n[0], t.ex(n[0], t.fn.ret)))
   of nkRaiseStmt:
     if n[0].kind == nkEmpty:
       # re-raises what the enclosing `except` handles
@@ -5419,7 +5469,7 @@ proc tailStmt(t: var Translator; n: PNode; ind: int) =
   of nkBlockStmt: t.blockStmt(n, ind, tail = true)
   else:
     if isExprNode(n) and not t.isStatementCall(n):
-      t.emit(ind, "return " & t.ex(n, t.fn.ret))
+      t.emit(ind, "return " & t.returned(n, t.ex(n, t.fn.ret)))
     else:
       t.stmt(n, ind)
 

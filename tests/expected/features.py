@@ -548,7 +548,7 @@ def shelfCount(ws: list[Widget]) -> cython.Py_ssize_t:
     result: cython.Py_ssize_t = 0
     w: Widget
     shelf = Shelf()
-    shelf.stock = ws
+    shelf.stock = list(ws)
     for w in shelf:
         w.touch()
     for w in shelf.dirtyOnes():
@@ -834,7 +834,7 @@ def slotOf(n: cython.int):
 
 def rackOf(slots: list[Slot]):
     result: Rack = Rack()
-    result.items = slots
+    result.items = list(slots)
     return result
 
 
@@ -932,3 +932,27 @@ def tagKind(tag: cython.int) -> cython.int:
         return 2
     else:
         return 0
+
+
+def copiedList(a: list, rows: list[list]):
+    b = list(a)
+    b.append(1)
+    a = list(a)
+    a.append(2)
+    row = list(rows[0])
+    row.append(3)
+    b = list(row)
+    b.append(4)
+    result: list = list(a)
+    return result
+
+
+def sameList(a: list):
+    return list(a)
+
+
+def copiedBytes(a: bytearray) -> bytearray:
+    b = bytearray(a)
+    b.append(1)
+    result: bytearray = bytearray(a)
+    return result

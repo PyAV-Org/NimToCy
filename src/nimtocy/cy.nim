@@ -1184,7 +1184,10 @@ proc range*(stop: SomeInteger): PyObject = discard   ## (as a value)
 proc range*(start: SomeInteger; stop: SomeInteger | PySize;
             step: SomeInteger = 1): PyObject = discard
 iterator items*[T](a: PyListOf[T] | PySetOf[T]): T = discard
-proc `[]`*[T](a: PyListOf[T]; i: int | BackwardsIndex): T = discard
+proc `[]`*[T](a: PyListOf[T]; i: int): T = discard
+proc `[]`*[T](a: PyListOf[T]; i: BackwardsIndex): T = discard
+  ## (each exact, or a `PyListOf` taken for a `str` would win, and its item
+  ## be a `char`)
 iterator pairs*(a: PyObject): (PyDyn, PyDyn) = discard
 
 # Python unpacks any object: `a, (b, c) = x`, `for a, (b, c) in xs`. Where a
