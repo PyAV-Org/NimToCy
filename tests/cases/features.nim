@@ -1109,3 +1109,37 @@ proc shortOnes(names: PyList): PySet {.def.} =
   for name in names:
     if len(name) < 3: got.incl name
   got
+
+# `result` of an `OrNone[PyList]` starts out None, as Nim's nil
+proc maybeSquares(n: int): OrNone[PyList] {.def.} =
+  if n < 0: return
+  result = PyList()
+  for i in 0 ..< n: result.add i * i
+
+# A field of the list's name is not the list: `self.names`
+type Roster* = ref object of RootObj
+  names: PyList
+
+proc newRoster(names: PyList): Roster {.def.} =
+  result = Roster()
+  result.names = names
+
+proc upperNames(self: Roster): PyTuple {.def.} =
+  var names = PyList()
+  for name in self.names:
+    names.add name.upper()
+  PyTuple(names)
+
+# a `let` and then an `if` that adds: `if (x := v) ...`
+proc found(keys: PyList; table: PyDict): PyList {.def.} =
+  var hits = PyList()
+  for key in keys:
+    let hit = table.get(key)
+    if hit != nil:
+      hits.add hit
+  hits
+
+# at module level, a comprehension that stays a global
+var squaresOfFive = PyList()
+for i in 0 ..< 5:
+  squaresOfFive.add i * i

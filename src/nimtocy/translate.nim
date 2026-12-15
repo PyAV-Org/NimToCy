@@ -371,7 +371,7 @@ proc noteIter(t: var Translator; iter: PNode)
 proc noteSym(t: var Translator; n: PNode; s: Sym; why: string)
 proc setterOf(t: var Translator; target: PNode): Sym
 proc surelyPython(t: var Translator; n: PNode): bool
-proc fusedWith(t: var Translator; n: seq[PNode]; i: int): (PNode, int)
+proc fusedWith(t: var Translator; n: seq[PNode]; i: int; generators = true): (PNode, int)
 proc stmtSeq(t: var Translator; n: seq[PNode]; ind: int; tail: bool)
 proc cValue(t: var Translator; n: PNode): bool
 proc noteConvert(t: var Translator; n: PNode; expected: CyType)
@@ -6493,15 +6493,15 @@ proc checkHookNames(t: var Translator; n: PNode) =
 # ---------------------------------------------------------------------------
 # loops that build a list, set or dict: comprehensions
 
-proc mentions(n: PNode; name: string): bool =
-  if n.kind in {nkIdent, nkAccQuoted}: return norm(identText(n)) == name
-  for c in n:
-    if mentions(c, name): return true
-
 proc countMentions(n: PNode; name: string): int =
+  ## How often `n` reads the variable `name` (not a field: `self.name`).
   if n.kind in {nkIdent, nkAccQuoted}:
     return ord(norm(identText(n)) == name)
+  if n.kind == nkDotExpr: return countMentions(n[0], name)
+  if n.kind == nkExprEqExpr: return countMentions(n[1], name)   # `f(name = x)`
   for c in n: result += countMentions(c, name)
+
+proc mentions(n: PNode; name: string): bool = countMentions(n, name) > 0
 
 proc emptyBuild(n: PNode): BuildKind =
   ## What `n` makes empty: `PyList()` or `[]`, `PySet()`, `PyDict()` or
@@ -6553,6 +6553,16 @@ proc comprehensionBody(n: PNode; name: string; kind: BuildKind): PNode =
     result = copyNode(b)
     for c in b.sons[0..^2]: result.add c
     result.add inner
+  elif b.kind in {nkStmtList, nkStmtListExpr} and b.len == 2 and
+      b[0].kind == nkLetSection and b[0].len == 1 and
+      b[0][0].kind == nkIdentDefs and b[0][0].len == 3 and
+      b[1].kind == nkIfStmt and b[1].len == 1 and
+      b[1][0].kind == nkElifBranch and not mentions(b[0], name):
+    # `let x = v` then `if c(x): ...`: `if (let x = v; c(x)): ...`, Python's
+    # `if c(x := v)`
+    let cond = newTreeI(nkStmtListExpr, b[1][0][0].info, b[0], b[1][0][0])
+    result = comprehensionBody(newTreeI(nkIfStmt, b[1].info,
+      newTreeI(nkElifBranch, b[1][0].info, cond, b[1][0][1])), name, kind)
   elif b.kind == nkIfStmt and b.len == 1 and b[0].kind == nkElifBranch:
     if mentions(b[0][0], name): return nil
     let inner = comprehensionBody(b[0][1], name, kind)
@@ -6617,11 +6627,12 @@ proc consumer(n: PNode; name: string): PNode =
     let r = consumer(c, name)
     if r != nil: return r
 
-proc fusedWith(t: var Translator; n: seq[PNode]; i: int): (PNode, int) =
+proc fusedWith(t: var Translator; n: seq[PNode]; i: int; generators = true): (PNode, int) =
   ## `n[i]` and the loop after it as one statement, when they make a
   ## comprehension, and how many statements that is; else nil. A list read
   ## once, in the statement after, by one of the `consumers`, is a
-  ## generator expression there instead.
+  ## generator expression there instead (not at module level, where
+  ## Python code may read the list, a global).
   let f = t.fusable.getOrDefault(cast[pointer](n[i]))
   if f.stmt == nil or i + 1 >= n.len: return (nil, 0)
   var loop = n[i + 1]
@@ -6634,7 +6645,7 @@ proc fusedWith(t: var Translator; n: seq[PNode]; i: int): (PNode, int) =
     var body = unwrap(loop[^1])
     while body.kind == nkIfStmt: body = unwrap(body[0][1])
     loop = body
-  if f.kind == bkList and f.declared and i + 2 < n.len and
+  if generators and f.kind == bkList and f.declared and i + 2 < n.len and
       countMentions(n[i + 2], f.name) == 1 and
       not n[i + 3 .. ^1].anyIt(mentions(it, f.name)):
     let used = copyTree(n[i + 2])
@@ -6710,7 +6721,15 @@ proc translate*(module: PNode; filename = "input.nim"; dir = "";
     moduleDoc = stmts[0].comment
     stmts = stmts[1..^1]
 
-  for n in stmts:
+  var at = 0
+  while at < stmts.len:
+    var n = stmts[at]
+    # a global list, set or dict filled by the loop after it: a comprehension
+    let (fused, count) = t.fusedWith(stmts, at, generators = false)
+    if fused != nil:
+      n = fused
+      at += count - 1
+    inc at
     case n.kind
     of nkImportStmt, nkFromStmt, nkIncludeStmt, nkExportStmt: discard
     of nkTypeSection:

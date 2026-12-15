@@ -356,3 +356,8 @@ assert f.joinedUpper(["a", "b"]) == "A-B"
 assert f.tupleAndLen(["a", "b"]) == (("a", "b"), 2)
 assert f.toggled({2, 3}) == {1, 3}
 assert f.shortOnes(["ab", "abc", "x"]) == {"ab", "x"}
+assert f.maybeSquares(-1) is None
+assert f.maybeSquares(3) == [0, 1, 4]
+assert f.newRoster(["a", "b"]).upperNames() == ("A", "B")
+assert f.found(["a", "b", "c"], {"a": 1, "c": 3}) == [1, 3]
+assert f.squaresOfFive == [0, 1, 4, 9, 16]

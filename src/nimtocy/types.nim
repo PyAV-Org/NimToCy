@@ -252,6 +252,7 @@ proc defaultValue*(t: CyType): string =
     elif s.isFloat: "0.0"
     else: "0"
   of tkPy:
+    if s.orNone: return "None"   # `OrNone[T]`: nil, as Nim starts it
     # Nim's containers and strings start out empty, not nil.
     var depth = 0
     for c in s.pyName:

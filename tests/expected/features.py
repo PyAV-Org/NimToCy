@@ -1387,3 +1387,32 @@ def toggled(s: set):
 def shortOnes(names: list):
     got = {name for name in names if len(name) < 3}
     return got
+
+
+def maybeSquares(n: cython.Py_ssize_t):
+    result: list | None = None
+    i: cython.Py_ssize_t
+    if n < 0:
+        return result
+    result = [i * i for i in range(n)]
+    return result
+
+
+@cython.cclass
+class Roster:
+    def upperNames(self):
+        return tuple((name.upper() for name in self.names))
+
+
+def newRoster(names: list):
+    result: Roster = Roster()
+    result.names = list(names)
+    return result
+
+
+def found(keys: list, table: dict):
+    hits = [hit for key in keys if (hit := table.get(key)) is not None]
+    return hits
+
+
+squaresOfFive = [i * i for i in range(5)]

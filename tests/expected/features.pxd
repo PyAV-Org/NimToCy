@@ -79,6 +79,9 @@ cdef class Walker:
 cdef class Cell:
     cdef int y
 
+cdef class Roster:
+    cdef list names
+
 cpdef Square newSquare(double side, str name=*)
 cpdef long long sumTo(int n)
 cdef object bump(object x, object flag, object m)
