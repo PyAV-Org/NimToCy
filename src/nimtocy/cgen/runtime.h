@@ -233,6 +233,15 @@ static int __ntc_as_ull(PyObject *o, size_t size, unsigned long long *out, const
   } while (0)
 
 /* An object as Cython's Py_UCS4: a str of one character, or a code point */
+/* o is a tuple of n items, as a ctuple of n must be made of */
+static int __ntc_ctuple_check(PyObject *o, Py_ssize_t n) {
+  if (!PyTuple_Check(o) || PyTuple_Size(o) != n) {
+    PyErr_Format(PyExc_TypeError, "Expected a tuple of size %zd, got %T", n, o);
+    return -1;
+  }
+  return 0;
+}
+
 static int __ntc_as_ucs4(PyObject *o, Py_UCS4 *out) {
   long v;
   if (PyUnicode_Check(o)) {

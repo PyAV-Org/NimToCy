@@ -46,6 +46,8 @@ type
     st*: StructInfo
     orNone*: bool       ## an annotation `T | None`
     contiguous*: bool
+    items*: seq[Ty]     ## a `tuple` of C scalars (Cython's ctuple): their
+                        ## types, which each item is converted to
 
   Field* = ref object
     name*, c*: string

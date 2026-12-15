@@ -73,6 +73,15 @@ proc annTy(g: Gen; e: Expr): Ty =
       return constOf(b)
     let b = g.annTy(e.a)
     if b == nil: return nil
+    if b.kind == tObj and b.builtin == "tuple" and b.cls == nil and
+        e.b.kind == ekTuple and e.b.list.len > 0:
+      # `tuple[cython.int, cython.double]`: a ctuple, when each is a scalar
+      var items: seq[Ty]
+      for it in e.b.list:
+        let t = g.annTy(it)
+        if t == nil or t.kind notin {tInt, tFloat, tBool}: return b
+        items.add t
+      return Ty(kind: tObj, builtin: "tuple", items: items)
     if b.kind == tObj: return b            # `list[T]`
     if e.b.kind == ekSlice:
       return Ty(kind: tMemView, base: b,
@@ -213,6 +222,19 @@ proc coerce(g: Gen; v: Val; to: Ty; line: int): Val =
   let at = "(" & $line & ", 0) Error: "
   case to.kind
   of tObj:
+    if to.items.len > 0:
+      # a ctuple: a tuple of its size, each item converted as Cython does
+      let o = g.toObj(v, line)
+      g.chk("__ntc_ctuple_check(" & o.c & ", " & $to.items.len & ") < 0", line)
+      var items: seq[Val]
+      for i, t in to.items:
+        let item = Val(c: "PyTuple_GetItem(" & o.c & ", " & $i & ")", ty: objTy)
+        items.add g.toObj(g.coerce(item, t, line), line)
+      result = g.objTmp("PyTuple_Pack(" & $items.len & ", " &
+        items.mapIt(it.c).join(", ") & ")", line, to)
+      for it in items: g.release(it)
+      g.release(o)
+      return
     if v.ty.kind == tPtr and v.ty.isCStr and
         to.builtin in ["bytes", "str", "bytearray"]:
       result = g.cstrTo(v.c, "", to.builtin, line)

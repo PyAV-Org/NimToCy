@@ -429,7 +429,17 @@ proc genWrapper(g: Gen; fi: FuncInfo) =
     let dflt = dfltVar(fi, i)
     if p.default != nil:
       g.protos.add "static " & cDecl(p.ty, dflt) & ";"
-    if p.ty.isObj:
+    if p.ty.isObj and p.ty.items.len > 0:
+      # a ctuple: its items converted, as Cython converts them
+      let t = g.newTmp(objTy)
+      if p.default != nil: g.open "if (" & given & ") {"
+      let v = g.coerce(Val(c: given, ty: objTy), p.ty, line)
+      g.move(v, t)
+      if p.default != nil:
+        g.close()
+        g.ln "else " & t & " = Py_NewRef(" & dflt & ");"
+      args.add t
+    elif p.ty.isObj:
       if not p.ty.isGeneric:
         g.ln "if (" & (if p.default != nil: given & " && " else: "") &
           "__ntc_unlikely(__ntc_argtest(" & given & ", " & g.typeObj(p.ty) &
