@@ -18,6 +18,9 @@
    (Py_GetConstantBorrowed): they are read once, when the module is made,
    and are the same objects for as long as Python runs. */
 static PyObject *__ntc_none, *__ntc_true, *__ntc_false, *__ntc_notimpl;
+/* Whether this Python is free-threaded, as `sys.abiflags` says ("t"),
+   where a dict's lock is needed. (Without the flags: taken to be.) */
+static int __ntc_ft = 1;
 #undef Py_None
 #define Py_None __ntc_none
 #undef Py_True
@@ -709,18 +712,27 @@ static int __ntc_items_next(PyObject *src, Py_ssize_t len, Py_ssize_t *pos,
     *v = u[1];
     return 1;
   }
-  /* (under the dict's lock, which a free-threaded Python asks of
-     PyDict_Next: its items are borrowed until they are taken) */
-  Py_BEGIN_CRITICAL_SECTION(src);
-  if (PyDict_Size(src) != len) r = -1;
-  else {
-    r = PyDict_Next(src, pos, &kk, &vv);
-    if (r) {
+  if (!__ntc_ft) {
+    /* (the GIL is held: nothing runs until they are taken) */
+    if (PyDict_Size(src) != len) r = -1;
+    else if ((r = PyDict_Next(src, pos, &kk, &vv))) {
       *k = Py_NewRef(kk);
       *v = Py_NewRef(vv);
     }
+  } else {
+    /* (under the dict's lock, which a free-threaded Python asks of
+       PyDict_Next: its items are borrowed until they are taken) */
+    Py_BEGIN_CRITICAL_SECTION(src);
+    if (PyDict_Size(src) != len) r = -1;
+    else {
+      r = PyDict_Next(src, pos, &kk, &vv);
+      if (r) {
+        *k = Py_NewRef(kk);
+        *v = Py_NewRef(vv);
+      }
+    }
+    Py_END_CRITICAL_SECTION();
   }
-  Py_END_CRITICAL_SECTION();
   if (r < 0) PyErr_SetString(PyExc_RuntimeError, "dictionary changed size during iteration");
   return r;
 }
@@ -1619,6 +1631,21 @@ static int __ntc_start(PyObject *m, const char *filename) {
   if (!__ntc_d) return -1;
   __ntc_builtins = PyImport_ImportModule("builtins");
   if (!__ntc_builtins) return -1;
+  {
+    PyObject *sys = PyImport_ImportModule("sys"), *flags = NULL;
+    if (!sys) return -1;
+    if (PyObject_GetOptionalAttrString(sys, "abiflags", &flags) < 0) {
+      Py_DECREF(sys);
+      return -1;
+    }
+    if (flags && PyUnicode_Check(flags)) {
+      Py_ssize_t at = PyUnicode_FindChar(flags, 't', 0, PyUnicode_GetLength(flags), 1);
+      if (at == -2) { Py_DECREF(flags); Py_DECREF(sys); return -1; }
+      __ntc_ft = at >= 0;
+    }
+    Py_XDECREF(flags);
+    Py_DECREF(sys);
+  }
   if (PyDict_SetItemString(__ntc_d, "__builtins__", __ntc_builtins) < 0) return -1;
   __ntc_modname = PyObject_GetAttrString(m, "__name__");
   __ntc_empty_tuple = PyTuple_New(0);
