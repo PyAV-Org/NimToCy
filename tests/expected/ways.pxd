@@ -15,4 +15,6 @@ cdef class Square(Shape):
 cdef int _Item_size(Item self)
 cdef str _Item_label(Item self)
 cdef int _Item_grown(Item self, int by)
+cdef int _Item_spanned(Item self, int a=*, int b=*, int c=*)
+cdef int _Item_stepped(Item self, int by=*, int extra=*)
 cdef int _Square_area(Square self)

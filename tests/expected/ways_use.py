@@ -5,7 +5,7 @@ it imports them or not.
 
 import cython
 from cython.cimports.ways import Item
-from cython.cimports.ways import _Item_label, _Item_size, _Item_grown
+from cython.cimports.ways import _Item_label, _Item_size, _Item_grown, _Item_spanned
 
 
 def summary(item: Item):
@@ -21,4 +21,16 @@ def grownSpread(item: Item, *args):
 
 
 def grownNamed(item: Item):
-    return item.grown(by=3)
+    return _Item_grown(item, 3)
+
+
+def spannedNamed(item: Item) -> cython.int:
+    return _Item_spanned(item, 2, 10, 5)
+
+
+def spannedLast(item: Item) -> cython.int:
+    return _Item_spanned(item, 3, 10, 7)
+
+
+def steppedExtra(item: Item) -> cython.int:
+    return item.stepped(extra=1)

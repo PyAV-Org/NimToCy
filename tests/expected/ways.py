@@ -7,6 +7,9 @@ import cython
 from cython.cimports.libc.stdint import uint8_t
 
 
+defaultStep = cython.declare(cython.int, 4)
+
+
 @cython.cclass
 class Item:
     def __repr__(self):
@@ -22,6 +25,21 @@ class Item:
 
     def grown(self, by: cython.int) -> cython.int:
         return _Item_grown(self, by)
+
+    def spanned(
+        self,
+        a: cython.int = 1,
+        b: cython.int = 10,
+        c: cython.int = 100,
+    ) -> cython.int:
+        return _Item_spanned(self, a, b, c)
+
+    def stepped(
+        self,
+        by: cython.int = defaultStep,
+        extra: cython.int = 0,
+    ) -> cython.int:
+        return _Item_stepped(self, by, extra)
 
     def describe(self, **kwargs):
         name = kwargs.get("name") or "item"
@@ -44,6 +62,25 @@ def _Item_label(self: Item) -> str:
 @cython.cfunc
 def _Item_grown(self: Item, by: cython.int) -> cython.int:
     return self.count + by
+
+
+@cython.cfunc
+def _Item_spanned(
+    self: Item,
+    a: cython.int = 1,
+    b: cython.int = 10,
+    c: cython.int = 100,
+) -> cython.int:
+    return a * 10000 + b * 100 + c
+
+
+@cython.cfunc
+def _Item_stepped(
+    self: Item,
+    by: cython.int = defaultStep,
+    extra: cython.int = 0,
+) -> cython.int:
+    return by * 10 + extra
 
 
 @cython.cfunc

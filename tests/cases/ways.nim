@@ -1,5 +1,7 @@
 ## Python's ways that the checker reads as Python does: methods that are
 ## declared below their use or in another module, unpacking, truthiness.
+const defaultStep: cint = 4
+
 type Item* = ref object of RootObj
   count: cint
   data: ptr uint8
@@ -16,6 +18,12 @@ proc label(self: Item): PyStr {.def, property.} =
 
 proc grown(self: Item; by: cint): cint {.def.} =
   self.count + by
+
+proc spanned(self: Item; a: cint = 1; b: cint = 10; c: cint = 100): cint {.def.} =
+  a * 10000 + b * 100 + c
+
+proc stepped(self: Item; by: cint = defaultStep; extra: cint = 0): cint {.def.} =
+  by * 10 + extra
 
 proc first(self: Item): uint8 =
   self.data[0]

@@ -753,13 +753,12 @@ proc ufcsTarget(t: var Translator; n: PNode; recvType: CyType;
 proc twinOf(t: var Translator; m: Sym; args: openArray[PNode]): string =
   ## The cdef function a call of the def proc `m` goes to (Nim's static
   ## dispatch), cimported from its class's module when that is another;
-  ## "" when the call stays Python's: one that spreads `*args` or names
-  ## its arguments, which a cdef function call can't.
+  ## "" when the call stays Python's: one that spreads `*args`, which a
+  ## cdef function call can't.
   if m == nil or m.kind != syMethod or m.info == nil or m.info.twin.len == 0:
     return ""
   for a in args:
-    if a.kind == nkExprEqExpr or (a.kind == nkPrefix and
-        identText(a[0]) in ["*", "**"]):
+    if a.kind == nkPrefix and identText(a[0]) in ["*", "**"]:
       return ""
   let owner = t.types.getOrDefault(m.info.owner)
   if owner == nil or owner.foreign:
@@ -768,6 +767,41 @@ proc twinOf(t: var Translator; m: Sym; args: openArray[PNode]): string =
     if ti == nil or ti.module.len == 0 or not ti.exported: return ""
     t.twinImports.mgetOrPut(ti.module, initOrderedSet[string]()).incl m.info.twin
   m.info.twin
+
+proc ordered(m: Sym; args: openArray[PNode]; local: bool): seq[PNode] =
+  ## The arguments of a call of the def proc `m` (its receiver's not among
+  ## them) in its parameters' order, as Nim evaluates them: a named one in
+  ## its place, a parameter left out before the last given as its default.
+  ## Empty, with `args` not, when a name is no parameter or a parameter
+  ## without a default is left out (or, unless `local`, one whose default
+  ## is not a literal, which may name what only its own module has).
+  let params = m.info.params[1..^1]
+  var slots = newSeq[PNode](params.len)
+  var at = 0
+  for a in args:
+    if a.kind == nkExprEqExpr:
+      let k = norm(identText(a[0]))
+      at = -1
+      for i, p in params:
+        if norm(p.name) == k: at = i
+      if at < 0 or slots[at] != nil: return @[]
+      slots[at] = a[1]
+      inc at
+    else:
+      if at < 0 or at >= params.len: return @[]
+      slots[at] = a
+      inc at
+  var last = slots.high
+  while last >= 0 and slots[last] == nil: dec last
+  for i in 0 .. last:
+    if slots[i] == nil:
+      let d = params[i].default
+      if d == nil or d.kind == nkEmpty: return @[]
+      if not local and d.kind notin {nkCharLit..nkNilLit} and
+          not (d.kind == nkIdent and norm(d.ident.s) in ["true", "false"]):
+        return @[]
+      slots[i] = params[i].default
+    result.add slots[i]
 
 proc anyMember(t: Translator; name: string): Sym =
   ## Member lookup when the receiver type is unknown: unique match wins.
@@ -2655,6 +2689,18 @@ proc argList(t: var Translator; args: openArray[PNode];
         parts.add t.ex(a, exp)
   parts.join(", ")
 
+proc twinCall(t: var Translator; m: Sym; recv: PNode;
+              args: openArray[PNode]): string =
+  ## `recv.m(args)` as a call of the def proc's cdef function, or "".
+  if m == nil or m.info == nil or m.info.twin.len == 0: return ""
+  let owner = t.types.getOrDefault(m.info.owner)
+  let given = ordered(m, args, local = owner != nil and not owner.foreign)
+  if given.len == 0 and args.len > 0: return ""   # (Python's to sort out)
+  let twin = t.twinOf(m, args)
+  if twin.len == 0: return ""
+  twin & "(" & t.ex(recv) &
+    (if given.len > 0: ", " & t.argList(given, m.params, m) else: "") & ")"
+
 proc article(name: string): string =
   if name.len > 0 and name[0].toLowerAscii in {'a', 'e', 'i', 'o', 'u'}: "an"
   else: "a"
@@ -4351,12 +4397,10 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
         # UFCS: `x.f(y)` calls the module-level proc `f(x, y)`.
         return (prefix & g.outName & "(" & t.argList(@[recv] & args, g.params, g) &
           ")", atomPrec)
-    let twin = if isClass(recvType): t.twinOf(m, args) else: ""
-    if twin.len > 0:
+    let call = if isClass(recvType): t.twinCall(m, recv, args) else: ""
+    if call.len > 0:
       # Nim's static dispatch: the cdef function of the proc's body
-      return (twin & "(" & t.ex(recv) &
-        (if args.len > 0: ", " & t.argList(args, m.params, m) else: "") & ")",
-        atomPrec)
+      return (call, atomPrec)
     let name = if m != nil: m.outName else: safeName(fname)
     let params = if m != nil: m.params else: @[]
     return (t.exPrec(recv, atomPrec) & "." & name & "(" &
@@ -4471,12 +4515,9 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
       # `f(x)`: a proc of an imported module whose first parameter takes x
       (prefix, s) = t.ufcsTarget(callee, ty, fname)
   if s != nil and s.kind in {syProc, syMethod}:
-    let twin = if args.len > 0 and isClass(t.typeOfExpr(args[0])):
-                 t.twinOf(s, args[1..^1]) else: ""
-    if twin.len > 0:
-      return (twin & "(" & t.ex(args[0]) &
-        (if args.len > 1: ", " & t.argList(args[1..^1], s.params, s) else: "") &
-        ")", atomPrec)
+    let call = if args.len > 0 and isClass(t.typeOfExpr(args[0])):
+                 t.twinCall(s, args[0], args[1..^1]) else: ""
+    if call.len > 0: return (call, atomPrec)
     if s.kind == syMethod and args.len > 0:
       return (t.exPrec(args[0], atomPrec) & "." & s.outName & "(" &
         t.argList(args[1..^1], s.params, s) & ")", atomPrec)
@@ -4486,11 +4527,8 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
     # `f(x)` is `x.f()` when `x` is of a known class with a method `f`
     let ti = t.typeInfoOf(t.typeOfExpr(args[0]))
     let m = if ti != nil: t.memberOf(ti, fname) else: nil
-    let twin = t.twinOf(m, args[1..^1])
-    if twin.len > 0:
-      return (twin & "(" & t.ex(args[0]) &
-        (if args.len > 1: ", " & t.argList(args[1..^1], m.params, m) else: "") &
-        ")", atomPrec)
+    let call = t.twinCall(m, args[0], args[1..^1])
+    if call.len > 0: return (call, atomPrec)
     if m != nil and m.kind == syMethod:
       return (t.exPrec(args[0], atomPrec) & "." & m.outName & "(" &
         t.argList(args[1..^1], m.params, m) & ")", atomPrec)
