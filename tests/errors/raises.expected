@@ -14,15 +14,15 @@ raises.nim(66, 49) Error: `parenless` may raise ValueError here (a call of parse
 raises.nim(69, 17) Error: `unbox` may raise Exception here (taking a Python value as cython.int), which its {.raises: [].} does not allow; catch it with try/except, or list it
 raises.nim(73, 6) Error: `truth` may raise Exception here (the truth of a Python value), which its {.raises: [].} does not allow; catch it with try/except, or list it
 raises.nim(78, 7) Error: `unpack` may raise Exception here (unpacking a Python value), which its {.raises: [].} does not allow; catch it with try/except, or list it
-raises.nim(82, 21) Error: `listed` may raise Exception here (iterating a Python object), which its {.raises: [].} does not allow; catch it with try/except, or list it
-raises.nim(91, 11) Error: `setLevel` may raise Exception here (property setter level, which may raise Exception), which its {.raises: [].} does not allow; catch it with try/except, or list it
-raises.nim(95, 38) Error: `raiseArg` may raise ValueError here (a call of parse, which may raise ValueError), which its {.raises: [KeyError].} does not allow; catch it with try/except, or list it
-raises.nim(99, 1) Error: an override may raise only what the method it overrides allows, {.raises: [KeyError].}; ValueError is not among them
-raises.nim(104, 17) Error: `pyName` may raise Exception here (taking a Python value as cython.int), which its {.raises: [].} does not allow; catch it with try/except, or list it
-raises.nim(109, 42) Error: `area` may raise ValueError here (raising ValueError), which its {.raises: [].} (inherited from Holder.area) does not allow; catch it with try/except, or list it
-raises.nim(112, 11) Error: `bumpLevel` may raise Exception here (property setter level, which may raise Exception), which its {.raises: [].} does not allow; catch it with try/except, or list it
-raises.nim(117, 62) Error: `keyed` may raise KeyError, which the function-pointer type it is taken as, {.raises: [ValueError].}, does not allow
-raises.nim(120, 18) Error: `rangeOf` may raise Exception here (taking a Python value as cython.Py_ssize_t), which its {.raises: [].} does not allow; catch it with try/except, or list it
-raises.nim(123, 3) Error: `interrupted` may raise KeyboardInterrupt here (raising KeyboardInterrupt), which its {.raises: [Exception].} does not allow; catch it with try/except, or list it
-raises.nim(125, 55) Error: `callsDef` may raise Exception here (a call of size, which may raise Exception), which its {.raises: [].} does not allow; catch it with try/except, or list it
-raises.nim(128, 1) Error: an imported C function can report an exception only through an error value: add {.exceptval: v.} (or exceptvalCheck), or declare {.raises: [].}
+raises.nim(83, 12) Error: `listed` may raise Exception here (iterating a Python object), which its {.raises: [].} does not allow; catch it with try/except, or list it
+raises.nim(92, 11) Error: `setLevel` may raise Exception here (property setter level, which may raise Exception), which its {.raises: [].} does not allow; catch it with try/except, or list it
+raises.nim(96, 38) Error: `raiseArg` may raise ValueError here (a call of parse, which may raise ValueError), which its {.raises: [KeyError].} does not allow; catch it with try/except, or list it
+raises.nim(100, 1) Error: an override may raise only what the method it overrides allows, {.raises: [KeyError].}; ValueError is not among them
+raises.nim(105, 17) Error: `pyName` may raise Exception here (taking a Python value as cython.int), which its {.raises: [].} does not allow; catch it with try/except, or list it
+raises.nim(110, 42) Error: `area` may raise ValueError here (raising ValueError), which its {.raises: [].} (inherited from Holder.area) does not allow; catch it with try/except, or list it
+raises.nim(113, 11) Error: `bumpLevel` may raise Exception here (property setter level, which may raise Exception), which its {.raises: [].} does not allow; catch it with try/except, or list it
+raises.nim(118, 62) Error: `keyed` may raise KeyError, which the function-pointer type it is taken as, {.raises: [ValueError].}, does not allow
+raises.nim(121, 18) Error: `rangeOf` may raise Exception here (taking a Python value as cython.Py_ssize_t), which its {.raises: [].} does not allow; catch it with try/except, or list it
+raises.nim(124, 3) Error: `interrupted` may raise KeyboardInterrupt here (raising KeyboardInterrupt), which its {.raises: [Exception].} does not allow; catch it with try/except, or list it
+raises.nim(126, 55) Error: `callsDef` may raise Exception here (a call of size, which may raise Exception), which its {.raises: [].} does not allow; catch it with try/except, or list it
+raises.nim(129, 1) Error: an imported C function can report an exception only through an error value: add {.exceptval: v.} (or exceptvalCheck), or declare {.raises: [].}

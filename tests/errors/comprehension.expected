@@ -1,0 +1,1 @@
+comprehension.nim(1, 44) Error: `[for ...]` is not Nim: write the loop, `var xs = PyList()` and then `for x in ys: xs.add f(x)`, which becomes a list comprehension

@@ -343,3 +343,11 @@ except TypeError:
     pass
 else:
     raise AssertionError
+
+
+assert f.squaresTo(4) == [0, 1, 4, 9]
+assert f.pairsTo(3) == [(0, 1), (0, 2), (1, 2)]
+assert f.withLengths(["a", "b", "c"]) == [0, 1, 2]
+assert f.untilBad(["5", "2", "x", "1"]) == ["5", "2"]
+assert f.fromArray() == [1, 2, 3]
+assert f.modsOf([-7, 7]) == [2, 1]

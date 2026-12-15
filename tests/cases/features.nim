@@ -687,10 +687,19 @@ proc arraySum(k: cint): int {.def.} =
 # The Nim checker has no comprehensions.
 when not defined(nimcheck):
   proc invertedPairs(d: PyDict): PyDict {.def.} = {for k, v in d: {v: k}}
-  proc afterFirst(t: PyTuple): PyList {.def.} = [for i, x in t: (if i > 0: x)]
-  proc rackProducts(rack: Rack): PyList {.def.} = [for i, s in rack: i * s.n]
-  proc slotNs(slots: PyListOf[Slot]): PyList {.def.} = [for s in slots: s.n]
-  proc dictKeys(d: PyDict): PyList {.def.} = [for k in d.keys: k]
+  proc afterFirst(t: PyTuple): PyList {.def.} =
+    result = PyList()
+    for i, x in t:
+      if i > 0: result.add x
+  proc rackProducts(rack: Rack): PyList {.def.} =
+    result = PyList()
+    for i, s in rack: result.add i * s.n
+  proc slotNs(slots: PyListOf[Slot]): PyList {.def.} =
+    result = PyList()
+    for s in slots: result.add s.n
+  proc dictKeys(d: PyDict): PyList {.def.} =
+    result = PyList()
+    for k in d.keys: result.add k
 
 proc kwargLengths(kwargs: PyKwargs): int {.def.} =
   for k, v in kwargs:
@@ -854,8 +863,9 @@ proc grown(n: int): float {.def.} =
     x = x * 2.0
   x
 
-when not defined(nimcheck):
-  proc doubledTo(n: int): PyList {.def.} = [for i in range(n): i * 2]
+proc doubledTo(n: int): PyList {.def.} =
+  result = PyList()
+  for i in range(n): result.add i * 2
 
 # d[k] of a dict: a subclass's __missing__, and None, as Python has them
 proc lookedUp(d: PyDict; k: PyObject): PyObject {.def.} = d[k]
@@ -1017,3 +1027,49 @@ proc floatPlusObjects(xs: PyList): float {.def.} =
     result += x
     result -= x * 0.5
     result *= 1.0
+
+# A list and a loop that only fills it are a list comprehension; not where
+# the loop reads the list, nor where a caught exception would show the list
+# the loop had made so far.
+proc squaresTo(n: int): PyList {.def.} =
+  result = PyList()
+  for i in 0 ..< n:
+    result.add i * i
+
+proc pairsTo(n: cint): PyList {.def.} =
+  var got = PyList()
+  for i in 0 ..< n:
+    for j in 0 ..< n:
+      if i < j:
+        got.add (i, j)
+  got
+
+proc withLengths(xs: PyList): PyList {.def.} =
+  result = PyList()
+  for x in xs:
+    result.add len(result)
+
+proc checked(x: PyObject): PyObject {.def.} =
+  if x == "x": raise ValueError("bad")
+  x
+
+proc untilBad(xs: PyList): PyList {.def.} =
+  result = PyList()
+  try:
+    result = PyList()
+    for x in xs:
+      result.add checked(x)
+  except ValueError:
+    discard
+
+proc fromArray(): PyList {.def.} =
+  let a: array[3, cint] = [1, 2, 3]
+  result = PyList()
+  for x in a:
+    result.add x
+
+# `mod` of an untyped loop variable over a Python list: Python's `%`
+proc modsOf(xs: PyList): PyList {.def.} =
+  result = PyList()
+  for x in xs:
+    result.add x mod 3

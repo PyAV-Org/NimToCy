@@ -79,7 +79,8 @@ proc unpack(o: PyObject): cint {.raises: [].} =
   0
 
 proc listed(xs: PyList): cint {.raises: [].} =
-  discard [for x in xs: x]
+  var ys = PyList()
+  for x in xs: ys.add x
   0
 
 proc level(self: Holder): cint {.def, property.} = self.level0

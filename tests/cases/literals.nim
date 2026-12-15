@@ -19,7 +19,10 @@ proc add(self: Shelf; name: PyStr) {.def.} =
   self.names.append(name)
 
 proc known(self: Shelf): PyList {.def.} =
-  return [for name in self.names: (if name in KNOWN: name)]
+  var kept = PyList()
+  for name in self.names:
+    if name in KNOWN: kept.add name
+  kept
 
 proc lengths(self: Shelf): PyDict {.def.} =
   return {for name in self.names: {name: len(name)}}

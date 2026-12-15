@@ -20,7 +20,8 @@ class Shelf:
         self.names.append(name)
 
     def known(self):
-        return [name for name in self.names if name in KNOWN]
+        kept = [name for name in self.names if name in KNOWN]
+        return kept
 
     def lengths(self):
         return {name: len(name) for name in self.names}

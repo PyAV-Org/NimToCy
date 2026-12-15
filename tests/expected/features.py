@@ -50,10 +50,8 @@ def sumTo(n: cython.int) -> cython.longlong:
 
 
 def countdownList(n: cython.Py_ssize_t):
-    result: list = list()
     i: cython.Py_ssize_t
-    for i in range(n, 0, -1):
-        result.append(i)
+    result: list = [i for i in range(n, 0, -1)]
     return result
 
 
@@ -898,22 +896,26 @@ def invertedPairs(d: dict):
 
 def afterFirst(t: tuple):
     i: cython.Py_ssize_t
-    return [x for i, x in enumerate(t) if i > 0]
+    result: list = [x for i, x in enumerate(t) if i > 0]
+    return result
 
 
 def rackProducts(rack: Rack):
     i: cython.Py_ssize_t
     s: Slot
-    return [i * s.n for i, s in rack.pairs()]
+    result: list = [i * s.n for i, s in rack.pairs()]
+    return result
 
 
 def slotNs(slots: list[Slot]):
     s: Slot
-    return [s.n for s in slots]
+    result: list = [s.n for s in slots]
+    return result
 
 
 def dictKeys(d: dict):
-    return [k for k in d.keys()]
+    result: list = [k for k in d.keys()]
+    return result
 
 
 def kwargLengths(**kwargs) -> cython.Py_ssize_t:
@@ -1112,7 +1114,9 @@ def grown(n: cython.Py_ssize_t) -> cython.double:
 
 
 def doubledTo(n: cython.Py_ssize_t):
-    return [i * 2 for i in range(n)]
+    i: cython.Py_ssize_t
+    result: list = [i * 2 for i in range(n)]
+    return result
 
 
 def lookedUp(d: dict, k: object):
@@ -1302,4 +1306,58 @@ def floatPlusObjects(xs: list) -> cython.double:
         result += x
         result -= x * 0.5
         result *= 1.0
+    return result
+
+
+def squaresTo(n: cython.Py_ssize_t):
+    i: cython.Py_ssize_t
+    result: list = [i * i for i in range(n)]
+    return result
+
+
+def pairsTo(n: cython.int):
+    i: cython.int
+    j: cython.int
+    got = [(i, j) for i in range(n) for j in range(n) if i < j]
+    return got
+
+
+def withLengths(xs: list):
+    result: list = list()
+    for x in xs:
+        result.append(len(result))
+    return result
+
+
+def checked(x: object):
+    if x == "x":
+        raise ValueError("bad")
+    return x
+
+
+def untilBad(xs: list):
+    result: list = list()
+    try:
+        result = list()
+        for x in xs:
+            result.append(checked(x))
+    except ValueError:
+        pass
+    return result
+
+
+def fromArray():
+    a = cython.declare(cython.int[3])
+    _i0: cython.Py_ssize_t
+    x: cython.int
+    a = [1, 2, 3]
+    result: list = list()
+    for _i0 in range(3):
+        x = a[_i0]
+        result.append(x)
+    return result
+
+
+def modsOf(xs: list):
+    result: list = [x % 3 for x in xs]
     return result
