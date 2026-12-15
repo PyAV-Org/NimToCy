@@ -900,3 +900,44 @@ proc mixedSeqs(o: PyObject; n: int): PyTuple {.def.} = ((o, n, o), [n, o, n + 1]
 from py/builtins import print
 
 proc say(x: int; to: PyObject) {.def.} = print("say", x, file = to)
+
+# A local read where it may be unbound is checked, and only there.
+proc unboundAfterDel(c: bool): PyObject {.def.} =
+  var x: PyObject = 1
+  if c:
+    del x
+  x
+
+proc delInLoop(n: int): PyList {.def.} =
+  result = PyList()
+  var x: PyObject = 0
+  for i in 0 ..< n:
+    result.add x
+    del x
+
+proc delInWhile(n: int): int {.def.} =
+  var x: PyObject = 5
+  var i = 0
+  while i < n:
+    result += int(x)
+    del x
+    i += 1
+
+proc reboundAfterIf(c: bool): PyObject {.def.} =
+  var x: PyObject = 1
+  del x
+  if c:
+    x = 2
+  else:
+    raise newException(ValueError, "no")
+  x
+
+proc delInTry(c: bool): PyObject {.def.} =
+  var x: PyObject = 1
+  try:
+    del x
+    if c: raise newException(ValueError, "v")
+    x = 3
+  except ValueError:
+    discard
+  x

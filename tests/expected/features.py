@@ -1162,3 +1162,53 @@ def mixedSeqs(o: object, n: cython.Py_ssize_t):
 
 def say(x: cython.Py_ssize_t, to: object):
     print("say", x, file=to)
+
+
+def unboundAfterDel(c: c_bool):
+    x: object = 1
+    if c:
+        del x
+    return x
+
+
+def delInLoop(n: cython.Py_ssize_t):
+    result: list = list()
+    x: object = 0
+    i: cython.Py_ssize_t
+    for i in range(n):
+        result.append(x)
+        del x
+    return result
+
+
+def delInWhile(n: cython.Py_ssize_t) -> cython.Py_ssize_t:
+    x: object = 5
+    result: cython.Py_ssize_t = 0
+    i = 0
+    while i < n:
+        result += cython.cast(cython.Py_ssize_t, x)
+        del x
+        i += 1
+    return result
+
+
+def reboundAfterIf(c: c_bool):
+    x: object = 1
+    del x
+    if c:
+        x = 2
+    else:
+        raise ValueError("no")
+    return x
+
+
+def delInTry(c: c_bool):
+    x: object = 1
+    try:
+        del x
+        if c:
+            raise ValueError("v")
+        x = 3
+    except ValueError:
+        pass
+    return x

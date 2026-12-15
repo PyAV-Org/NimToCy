@@ -256,3 +256,24 @@ import io
 buf = io.StringIO()
 f.say(5, buf)
 assert buf.getvalue() == "say 5\n", buf.getvalue()
+
+
+def unbound(fn, *args):
+    try:
+        fn(*args)
+    except UnboundLocalError:
+        return True
+    return False
+
+
+assert f.unboundAfterDel(False) == 1 and unbound(f.unboundAfterDel, True)
+assert f.delInLoop(1) == [0] and unbound(f.delInLoop, 2)
+assert f.delInWhile(1) == 5 and unbound(f.delInWhile, 2)
+assert f.reboundAfterIf(True) == 2
+try:
+    f.reboundAfterIf(False)
+except ValueError:
+    pass
+else:
+    raise AssertionError
+assert f.delInTry(False) == 3 and unbound(f.delInTry, True)

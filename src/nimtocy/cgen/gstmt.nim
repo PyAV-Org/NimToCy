@@ -416,6 +416,42 @@ proc cIntVar(g: Gen; target: Expr): (string, Ty) =
     return (g.cref(ent), ent.ty)
   ("", nil)
 
+# Which locals are surely bound, so that reading one needs no check: what
+# a statement assigns is, until `del` (or an `except ... as`) unbinds it.
+proc bindNames(g: Gen; e: Expr) =
+  if g.fn.unsure > 0 or e == nil: return
+  var names: seq[string]
+  targetNames(e, names)
+  for n in names: g.fn.bound.incl n
+
+proc unbinds(body: seq[Stmt]; acc: var HashSet[string]) =
+  ## The names that `body` may unbind: its `del`s and `except ... as`.
+  for s in body:
+    case s.kind
+    of skDelete:
+      for t in s.targets:
+        var names: seq[string]
+        targetNames(t, names)
+        for n in names: acc.incl n
+    of skFuncDef, skClassDef: discard
+    else:
+      if s.kind == skTry:
+        for h in s.handlers:
+          if h.name.len > 0: acc.incl h.name
+          unbinds(h.body, acc)
+      unbinds(s.body, acc)
+      unbinds(s.orelse, acc)
+      unbinds(s.finalbody, acc)
+
+proc ends(body: seq[Stmt]): bool =
+  ## `body` never falls through to what follows it.
+  body.len > 0 and body[^1].kind in {skReturn, skRaise, skBreak, skContinue}
+
+proc withoutUnbound(g: Gen; s: Stmt): HashSet[string] =
+  var gone: HashSet[string]
+  unbinds(@[s], gone)
+  g.fn.bound - gone
+
 proc forLoop(g: Gen; target, iter: Expr; line: int; body: proc ();
              orelse: seq[Stmt] = @[]) =
   inc g.counter
@@ -551,10 +587,19 @@ proc forLoop(g: Gen; target, iter: Expr; line: int; body: proc ();
   g.release(it)
 
 proc forStmt(g: Gen; s: Stmt) =
-  let body = proc () = g.stmts(s.body)
+  let before = g.withoutUnbound(s)
+  let body = proc () =
+    g.fn.bound = before
+    g.bindNames(s.target)
+    g.stmts(s.body)
+    g.fn.bound = before
+  g.fn.bound = before
   g.forLoop(s.target, s.iter, s.line, body, s.orelse)
+  g.fn.bound = before
 
 proc whileStmt(g: Gen; s: Stmt) =
+  let before = g.withoutUnbound(s)
+  g.fn.bound = before
   inc g.counter
   let brk = "__ntc_Lbrk" & $g.counter
   let cont = "__ntc_Lcont" & $g.counter
@@ -565,10 +610,12 @@ proc whileStmt(g: Gen; s: Stmt) =
     g.release(c)
   g.fn.loops.add Loop(brk: brk, cont: cont, cleanups: g.fn.cleanups.len)
   g.stmts(s.body)
+  g.fn.bound = before
   discard g.fn.loops.pop()
   g.ln cont & ":;"
   g.close()
   if s.orelse.len > 0: g.stmts(s.orelse)
+  g.fn.bound = before
   g.ln brk & ":;"
 
 # ---------------------------------------------------------------------------
@@ -810,6 +857,7 @@ proc stmt(g: Gen; s: Stmt) =
         s.value.a.isCython("typedef") or s.value.a.isCython("union")):
       return
     g.assign(s)
+    for t in s.targets: g.bindNames(t)
   of skAnnAssign:
     if g.fn.kind == scClass:
       # a plain class: Python's annotations
@@ -822,10 +870,14 @@ proc stmt(g: Gen; s: Stmt) =
       g.chk("PyObject_SetItem(" & ann.c & ", " & g.name(s.target.s) & ", " &
         g.konst('s', text.strip()) & ") < 0", s.line)
       g.release(ann)
-    if s.value != nil: g.assign(s)
+    if s.value != nil:
+      g.assign(s)
+      g.bindNames(s.target)
   of skAugAssign: g.augAssign(s)
   of skReturn: g.returnStmt(s)
-  of skDelete: g.delStmt(s)
+  of skDelete:
+    g.delStmt(s)
+    g.fn.bound = g.withoutUnbound(s)
   of skPass: discard
   of skBreak: g.jumpLoop(true, s)
   of skContinue: g.jumpLoop(false, s)
@@ -833,16 +885,29 @@ proc stmt(g: Gen; s: Stmt) =
     let c = g.condNow(s.test)
     g.open "if (" & c.c & ") {"
     g.release(c)
+    let before = g.fn.bound
     g.stmts(s.body)
+    let inBody = g.fn.bound
+    g.fn.bound = before
     g.close()
     if s.orelse.len > 0:
       g.open "else {"
       g.stmts(s.orelse)
       g.close()
+    # (bound after it: what every way through it that goes on binds)
+    if ends(s.body):
+      if ends(s.orelse): g.fn.bound = before
+    elif not ends(s.orelse): g.fn.bound = g.fn.bound * inBody
+    else: g.fn.bound = inBody
   of skWhile: g.whileStmt(s)
   of skFor: g.forStmt(s)
-  of skTry: g.tryStmt(s)
-  of skWith: g.withStmt(s)
+  of skTry, skWith:
+    let before = g.withoutUnbound(s)
+    g.fn.bound = before
+    inc g.fn.unsure
+    if s.kind == skTry: g.tryStmt(s) else: g.withStmt(s)
+    dec g.fn.unsure
+    g.fn.bound = before
   of skRaise: g.raiseStmt(s)
   of skAssert:
     let c = g.condNow(s.test)

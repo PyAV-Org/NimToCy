@@ -14,6 +14,25 @@
 #include <math.h>
 #include <limits.h>
 
+/* None, True, False and NotImplemented are a call each under abi3t
+   (Py_GetConstantBorrowed): they are read once, when the module is made,
+   and are the same objects for as long as Python runs. */
+static PyObject *__ntc_none, *__ntc_true, *__ntc_false, *__ntc_notimpl;
+#undef Py_None
+#define Py_None __ntc_none
+#undef Py_True
+#define Py_True __ntc_true
+#undef Py_False
+#define Py_False __ntc_false
+#undef Py_NotImplemented
+#define Py_NotImplemented __ntc_notimpl
+#undef Py_IsNone
+#define Py_IsNone(x) ((x) == __ntc_none)
+#undef Py_IsTrue
+#define Py_IsTrue(x) ((x) == __ntc_true)
+#undef Py_IsFalse
+#define Py_IsFalse(x) ((x) == __ntc_false)
+
 #if defined(__GNUC__) || defined(__clang__)
 #define __ntc_likely(x) __builtin_expect(!!(x), 1)
 #define __ntc_unlikely(x) __builtin_expect(!!(x), 0)
@@ -1582,6 +1601,10 @@ static int __ntc_make_consts(__ntc_const *c) {
 
 static int __ntc_start(PyObject *m, const char *filename) {
   PyObject *types;
+  __ntc_none = Py_GetConstantBorrowed(Py_CONSTANT_NONE);
+  __ntc_true = Py_GetConstantBorrowed(Py_CONSTANT_TRUE);
+  __ntc_false = Py_GetConstantBorrowed(Py_CONSTANT_FALSE);
+  __ntc_notimpl = Py_GetConstantBorrowed(Py_CONSTANT_NOT_IMPLEMENTED);
   __ntc_m = Py_NewRef(m);
   __ntc_d = PyModule_GetDict(m);
   __ntc_filename = filename;

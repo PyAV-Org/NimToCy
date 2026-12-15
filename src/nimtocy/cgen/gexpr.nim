@@ -327,7 +327,7 @@ proc loadName(g: Gen; e: Expr): Val =
       e.s notin g.m.ents and e.s notin g.pyGlobals: "str" else: e.s
   let l = g.findLocal(name)
   if l != nil:
-    if l.ty.isObj and l.nullable:
+    if l.ty.isObj and l.nullable and name notin g.fn.bound:
       g.ln "if (__ntc_unlikely(!" & l.c & ")) { __ntc_unbound(" & cstr(name) &
         "); " & g.fail(e.line)[2 .. ^1]
     return Val(c: l.c, ty: l.ty)

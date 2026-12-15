@@ -101,6 +101,9 @@ type
     parent: Fn
     handling: int       ## > 0: in an `except` branch
     selfName: string
+    bound: HashSet[string]   ## locals surely bound here: read with no check
+    unsure: int         ## > 0: in a `try` or `with`, where what its body
+                        ## binds may not be (an exception's way out)
 
   Gen* = ref object
     prog: Program
