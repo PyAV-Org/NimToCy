@@ -18,7 +18,11 @@
 ##    `.abi3t.so`, and with each such Python every one is imported and the
 ##    `<name>_check.py` scripts are run: the same binary, with and without
 ##    the GIL. On an arm64 Mac, x86-64's compiler checks the C as well.
-## 6. Speed: `tests/bench/guard.nim`, built by the C backend and by Cython
+## 6. `nimc` (docs/nim-to-c.md), the cases it can compile so far
+##    (`nimcCases`): each must compile to C that a C compiler takes with
+##    `-Wall -Werror`, and be imported (and its `_check.py` run) with each
+##    of the Pythons of step 5.
+## 7. Speed: `tests/bench/guard.nim`, built by the C backend and by Cython
 ##    (its abi3 build, with the first such Python that has the GIL and
 ##    Cython), is timed in one process; the C backend must be no more than
 ##    `$NIMTOCY_BENCH_LIMIT` (1.2) times slower at any case. Set
@@ -254,6 +258,53 @@ block:
             " && PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 " & cmd)
           check code == 0, python.extractFilename & " " & name
           if code != 0: echo output.indent(8)
+
+      echo "nimc"
+      block nimcTests:
+        # the cases of `nimc`'s stages so far (see docs/nim-to-c.md)
+        const nimcCases = ["cints", "carrays"]
+        let nbuild = getTempDir() / "nimtocy_nimc"
+        removeDir(nbuild / "out")
+        createDir(nbuild / "out")
+        let nimcExe = nbuild / "nimc"
+        let (bout, bcode) = execCmdEx("nim c --hints:off -d:release -o:" &
+          quoteShell(nimcExe) & " " & quoteShell(root / "src/nimc.nim"))
+        check bcode == 0, "build nimc"
+        if bcode != 0:
+          echo bout.indent(8)
+          break nimcTests
+        let nimRoot = findExe("nim").expandFilename.parentDir.parentDir
+        var compiler = ""   # the nimble package of the compiler's sources
+        for d in walkDirs(getHomeDir() / ".nimble/pkgs2/nim-" & NimVersion & "-*"):
+          compiler = d
+        let env = if compiler.len > 0 and not dirExists(nimRoot / "dist"):
+                    "NIMROOT=" & quoteShell(compiler) & " " else: ""
+        for name in nimcCases:
+          let src = root / "tests/cases" / name & ".nim"
+          let (gout, gcode) = execCmdEx(env & quoteShell(nimcExe) &
+            " --outdir:" & quoteShell(nbuild / "out") & " " & quoteShell(src))
+          check gcode == 0, "nimc " & name
+          if gcode != 0:
+            echo gout.indent(8)
+            continue
+          let so = nbuild / "out" / name & ".abi3t.so"
+          let (cout, ccode) = execCmdEx(quoteShell(cc) & " " & shared &
+            " -O1 -Wall -Werror -Wno-unused -I" & quoteShell(includeDir) &
+            " -o " & quoteShell(so) & " " & quoteShell(nbuild / "out" / name & ".c"))
+          check ccode == 0, "cc nimc " & name
+          if ccode != 0:
+            echo cout.indent(8)
+            continue
+          for python in pythons:
+            let checkScript = root / "tests/cases" / name & "_check.py"
+            let cmd =
+              if fileExists(checkScript): quoteShell(python) & " " &
+                quoteShell(checkScript)
+              else: quoteShell(python) & " -c \"import " & name & "\""
+            let (output, code) = execCmdEx("cd " & quoteShell(nbuild / "out") &
+              " && PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 " & cmd)
+            check code == 0, python.extractFilename & " nimc " & name
+            if code != 0: echo output.indent(8)
 
       echo "speed"
       if getEnv("NIMTOCY_BENCH") == "0":
