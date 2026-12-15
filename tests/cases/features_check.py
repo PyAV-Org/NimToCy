@@ -389,3 +389,8 @@ sz = f.sizedRaw(7)
 assert type(sz) is f.Sized
 assert f.sizedSize(sz) == 7 and not f.sizedInited(sz)
 assert f.sizedInited(f.Sized(3)) and f.sizedSize(f.Sized(3)) == 3
+
+assert f.base3Seen(f.Sub3(4)) == (1, [])
+assert f.base3Seen(f.Sub3(4, name="x")) == (1, ["name"])
+assert f.base3Seen(f.Sub3()) == (0, [])
+assert f.quiet3Made(f.QuietSub3(2)) and f.quiet3Made(f.QuietSub3())

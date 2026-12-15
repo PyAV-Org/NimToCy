@@ -801,8 +801,29 @@ proc genClass(g: Gen; cls: ClassInfo; node: Stmt) =
   if has("__cinit__"):
     let fi = meth("__cinit__")
     let takes = fi.params.len > 1 or fi.vararg.len > 0 or fi.kwarg.len > 0
-    lines.add "  { PyObject *r = " & (if takes: "__ntc_call_td(" & fi.cwrap & ", o, a, k)"
-      else: fi.cwrap & "(o, NULL, 0, NULL)") & ";"
+    if fi.params.len == 1 and fi.vararg.len > 0 and fi.kwarg.len > 0:
+      # `__cinit__(self, *args, **kwargs)`, as a base class has one to take
+      # what its subclasses' take: the tuple given is its `args`, and a dict
+      # is made for `kwargs` only if the body reads it
+      var reads: HashSet[string]
+      # (a nested function, lambda or comprehension may read either)
+      let both = [fi.vararg, fi.kwarg].toHashSet
+      proc onStmt(s: Stmt) =
+        if s.kind in {skFuncDef, skClassDef}: reads.incl both
+      proc onExpr(e: Expr) =
+        if e.kind == ekName: reads.incl e.s
+        elif e.kind in {ekLambda, ekGenExp, ekListComp, ekSetComp, ekDictComp}:
+          reads.incl both
+      walkStmts(fi.node.body, onStmt, onExpr)
+      let va = if fi.vararg in reads: "a ? a : __ntc_empty_tuple"
+               else: "__ntc_empty_tuple"
+      lines.add "  { PyObject *vk = " & (if fi.kwarg in reads:
+        "k ? PyDict_Copy(k) : PyDict_New()" else: "Py_NewRef(Py_None)") & ";"
+      lines.add "    PyObject *r = vk ? " & fi.cbody & "(o, " & va & ", vk) : NULL;"
+      lines.add "    Py_XDECREF(vk);"
+    else:
+      lines.add "  { PyObject *r = " & (if takes: "__ntc_call_td(" & fi.cwrap & ", o, a, k)"
+        else: fi.cwrap & "(o, NULL, 0, NULL)") & ";"
     lines.add "    if (!r) { Py_DECREF(o); return NULL; }"
     lines.add "    Py_DECREF(r); }"
   lines.add "  return o;"

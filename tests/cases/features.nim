@@ -1185,3 +1185,31 @@ proc `=init`(self: Sized; size: cint = 0) =
 proc sizedRaw(n: cint): Sized {.def.} = Sized.`=new`(Sized, n)
 proc sizedSize(s: Sized): cint {.def.} = s.size
 proc sizedInited(s: Sized): bool {.def.} = s.inited
+
+# A base's `__cinit__(*args, **kwargs)` takes whatever its subclasses' do.
+type Base3* = ref object of RootObj
+  nargs: int
+  keys: PyObject
+
+proc `=cinit`(self: Base3; args: varargs[PyObject]; kwargs: PyKwargs) =
+  self.nargs = len(args)
+  self.keys = sorted(kwargs)
+
+type Sub3* = ref object of Base3
+  w: cint
+
+proc `=cinit`(self: Sub3; w: cint = 0; name: PyObject = nil) =
+  self.w = w
+
+type Quiet3* = ref object of RootObj
+  made: bool
+
+proc `=cinit`(self: Quiet3; args: varargs[PyObject]; kwargs: PyKwargs) =
+  self.made = true
+
+type QuietSub3* = ref object of Quiet3
+
+proc `=cinit`(self: QuietSub3; w: cint = 0) = discard
+
+proc base3Seen(b: Base3): PyObject {.def.} = (b.nargs, b.keys)
+proc quiet3Made(q: Quiet3): bool {.def.} = q.made

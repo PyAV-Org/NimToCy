@@ -92,6 +92,19 @@ cdef class Sized:
     cdef int size
     cdef c_bool inited
 
+cdef class Base3:
+    cdef Py_ssize_t nargs
+    cdef object keys
+
+cdef class Sub3(Base3):
+    cdef int w
+
+cdef class Quiet3:
+    cdef c_bool made
+
+cdef class QuietSub3(Quiet3):
+    pass
+
 cpdef Square newSquare(double side, str name=*)
 cpdef long long sumTo(int n)
 cdef object bump(object x, object flag, object m)

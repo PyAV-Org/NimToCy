@@ -1562,3 +1562,36 @@ def sizedSize(s: Sized) -> cython.int:
 
 def sizedInited(s: Sized) -> c_bool:
     return s.inited
+
+
+@cython.cclass
+class Base3:
+    def __cinit__(self, *args, **kwargs):
+        self.nargs = len(args)
+        self.keys = sorted(kwargs)
+
+
+@cython.cclass
+class Sub3(Base3):
+    def __cinit__(self, w: cython.int = 0, name: object = None):
+        self.w = w
+
+
+@cython.cclass
+class Quiet3:
+    def __cinit__(self, *args, **kwargs):
+        self.made = True
+
+
+@cython.cclass
+class QuietSub3(Quiet3):
+    def __cinit__(self, w: cython.int = 0):
+        pass
+
+
+def base3Seen(b: Base3):
+    return (b.nargs, b.keys)
+
+
+def quiet3Made(q: Quiet3) -> c_bool:
+    return q.made
