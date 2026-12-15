@@ -138,3 +138,37 @@ assert f.charsOf("") == [0]
 assert f.swappedPair(1, 2) == (2, 1)
 assert f.grown(3) == 8.0
 assert f.doubledTo(4) == [0, 2, 4, 6]
+
+
+class Defaulting(dict):
+    def __missing__(self, k):
+        return k * 2
+
+
+assert f.lookedUp({1: "a"}, 1) == "a"
+# (Cython takes no dict's subclass for a dict; the C backend does, and
+# keeps its __missing__)
+if f.__file__.endswith(".abi3t.so"):
+    assert f.lookedUp(Defaulting(), 21) == 42
+for d, k, exc in [({}, (1, 2), KeyError), ({}, [], TypeError), (None, 1, TypeError)]:
+    try:
+        f.lookedUp(d, k)
+    except exc as e:
+        assert exc is not KeyError or e.args == ((1, 2),), e.args
+    else:
+        raise AssertionError((d, k))
+assert f.itemAt([1, 2, 3], -1) == 3
+try:
+    f.itemAt([1], 5)
+except IndexError:
+    pass
+else:
+    raise AssertionError
+
+
+class Overriding(f.Square):
+    def area(self):
+        return 99.0
+
+
+assert f.shapeArea(Overriding()) == 99.0   # a Python subclass's override

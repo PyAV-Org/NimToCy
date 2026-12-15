@@ -856,3 +856,7 @@ proc grown(n: int): float {.def.} =
 
 when not defined(nimcheck):
   proc doubledTo(n: int): PyList {.def.} = [for i in range(n): i * 2]
+
+# d[k] of a dict: a subclass's __missing__, and None, as Python has them
+proc lookedUp(d: PyDict; k: PyObject): PyObject {.def.} = d[k]
+proc itemAt(xs: PyList; i: int): PyObject {.def.} = xs[i]

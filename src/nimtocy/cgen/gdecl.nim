@@ -290,7 +290,9 @@ proc genFunction(g: Gen; fi: FuncInfo) =
   if fi.ty.cpdef and fi.cls != nil and not fi.cls.final:
     # a Python subclass may have a method of its own by this name
     let self = fn.locals[fi.params[0].name].c
-    g.open "if (!__ntc_skip) {"
+    # (an instance of the class itself, the usual one, is told at once)
+    g.open "if (!__ntc_skip && __ntc_unlikely(Py_TYPE(" & self & ") != (PyTypeObject *)" &
+      tyVar(fi.cls) & ")) {"
     let ov = g.newTmp(objTy)
     g.ln ov & " = __ntc_override(" & self & ", (PyObject *)" & tyVar(fi.cls) &
       ", " & g.name(fi.name) & ", (PyCFunction)(void (*)(void))" & fi.cwrap & ");"

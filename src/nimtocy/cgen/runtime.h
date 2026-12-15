@@ -72,10 +72,8 @@ typedef PyObject *(*__ntc_fastfn)(PyObject *, PyObject *const *, Py_ssize_t, PyO
 static int __ntc_as_ll(PyObject *o, size_t size, long long *out, const char *tname) {
   long long v;
   int overflow = 0;
-  if (__ntc_unlikely(PyFloat_Check(o))) {
-    PyErr_Format(PyExc_TypeError, "'float' object cannot be interpreted as an integer");
-    return -1;
-  }
+  /* (a float is refused here, with Python's TypeError: only __index__ is
+     used) */
   v = PyLong_AsLongLongAndOverflow(o, &overflow);
   if (v == -1 && !overflow && PyErr_Occurred()) return -1;
   if (!overflow && size < sizeof(long long)) {
@@ -93,11 +91,7 @@ static int __ntc_as_ll(PyObject *o, size_t size, long long *out, const char *tna
 static int __ntc_as_ull(PyObject *o, size_t size, unsigned long long *out, const char *tname) {
   unsigned long long v;
   PyObject *idx;
-  if (__ntc_unlikely(PyFloat_Check(o))) {
-    PyErr_Format(PyExc_TypeError, "'float' object cannot be interpreted as an integer");
-    return -1;
-  }
-  idx = PyNumber_Index(o);
+  idx = PyNumber_Index(o);   /* (a float is refused here) */
   if (!idx) return -1;
   v = PyLong_AsUnsignedLongLong(idx);
   Py_DECREF(idx);
@@ -465,20 +459,36 @@ static PyObject *__ntc_call_star(PyObject *f, PyObject *args, PyObject *kwargs) 
 
 /* ---- items ----------------------------------------------------------- */
 
+/* o[k] of a dict, as Python gives it (KeyError(k), a tuple key in one) */
+static PyObject *__ntc_dict_getitem(PyObject *o, PyObject *k) {
+  PyObject *r;
+  int found = PyDict_GetItemRef(o, k, &r);
+  /* (the type is looked at only then: None is not a dict, and a dict's
+     subclass may have __missing__) */
+  if (__ntc_unlikely(found <= 0) && !PyDict_CheckExact(o)) {
+    if (found < 0) {
+      if (PyDict_Check(o)) return NULL;   /* (k unhashable, say) */
+      PyErr_Clear();
+    }
+    return PyObject_GetItem(o, k);
+  }
+  if (found == 0) {
+    if (PyTuple_Check(k)) {
+      PyObject *args = PyTuple_Pack(1, k);
+      if (args) { PyErr_SetObject(PyExc_KeyError, args); Py_DECREF(args); }
+    } else PyErr_SetObject(PyExc_KeyError, k);
+  }
+  return r;
+}
+
 static PyObject *__ntc_getitem_n(PyObject *o, Py_ssize_t i) {
   PyObject *k, *r;
-  if (PyList_CheckExact(o)) {
-    Py_ssize_t n = PyList_Size(o);
-    Py_ssize_t j = i < 0 ? i + n : i;
-    if (j >= 0 && j < n) return PyList_GetItemRef(o, j);
-  } else if (PyTuple_CheckExact(o)) {
-    Py_ssize_t n = PyTuple_Size(o);
-    Py_ssize_t j = i < 0 ? i + n : i;
-    if (j >= 0 && j < n) return Py_NewRef(PyTuple_GetItem(o, j));
-  }
+  /* (a list's and a tuple's own item, a negative index counted from the
+     end: as Python's o[i]) */
+  if (PyList_CheckExact(o) || PyTuple_CheckExact(o)) return PySequence_GetItem(o, i);
   k = PyLong_FromSsize_t(i);
   if (!k) return NULL;
-  r = PyObject_GetItem(o, k);
+  r = __ntc_dict_getitem(o, k);
   Py_DECREF(k);
   return r;
 }
@@ -1337,7 +1347,7 @@ static void __ntc_base_dealloc(PyTypeObject *base, PyObject *o) {
    overridden the cpdef method? Gives its bound method then. */
 static PyObject *__ntc_override(PyObject *self, PyObject *type, PyObject *name, PyCFunction own) {
   PyObject *m;
-  if (Py_IS_TYPE(self, (PyTypeObject *)type)) return NULL;
+  (void)type;   /* (self is of a subclass: its caller looked) */
   m = PyObject_GetAttr(self, name);
   if (!m) return NULL;
   if (PyCFunction_Check(m) && PyCFunction_GetFunction(m) == own) {

@@ -1111,3 +1111,11 @@ def grown(n: cython.Py_ssize_t) -> cython.double:
 
 def doubledTo(n: cython.Py_ssize_t):
     return [i * 2 for i in range(n)]
+
+
+def lookedUp(d: dict, k: object):
+    return d[k]
+
+
+def itemAt(xs: list, i: cython.Py_ssize_t):
+    return xs[i]

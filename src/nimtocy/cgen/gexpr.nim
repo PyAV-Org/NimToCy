@@ -1299,13 +1299,17 @@ proc subscript(g: Gen; e: Expr; want: Ty = nil): Val =
       g.release(obj)
       return
     let k = g.expr(e.b)
-    if k.ty.kind in {tInt, tEnum} and k.litKind != 'I':
-      result = g.objTmp("__ntc_getitem_n(" & obj.c & ", (Py_ssize_t)" & k.c &
-        ")", at)
+    if k.ty.kind in {tInt, tEnum} and k.litKind != 'I' and
+        obj.ty.builtin != "dict":
+      # (a list or a tuple is known for one when compiled, as Cython has it)
+      result = g.objTmp((if obj.ty.builtin in ["list", "tuple"]:
+        "PySequence_GetItem(" else: "__ntc_getitem_n(") & obj.c &
+        ", (Py_ssize_t)" & k.c & ")", at)
       g.release(k)
     else:
       let ko = g.toObj(k, at)
-      result = g.objTmp("PyObject_GetItem(" & obj.c & ", " & ko.c & ")", at)
+      result = g.objTmp((if obj.ty.builtin == "dict": "__ntc_dict_getitem("
+        else: "PyObject_GetItem(") & obj.c & ", " & ko.c & ")", at)
       g.release(ko)
     g.release(obj)
   else: err(e, "a `" & $obj.ty & "` is indexed")
