@@ -72,3 +72,16 @@ def sumRow() -> cython.int:
         p = row[_i0]
         result += p.x + p.y
     return result
+
+
+table = cython.declare(cython.int[4])
+i: cython.Py_ssize_t
+for i in range(4):
+    table[i] = cython.cast(cython.int, i * 10)
+
+
+total = table[3] + 1
+
+
+def tableSum() -> cython.int:
+    return table[1] + total

@@ -292,6 +292,7 @@ type
     drop: HashSet[int]            ## lines that the checker does not read
     cycleRoutines: HashSet[string]  ## the procs of its import cycle
     structs: HashSet[string]        ## C's structs, of every file read
+    topLevelProcs: bool             ## (see `checkFiles`)
     shared: bool                    ## `nimtocy_shared.nim` is written
     cycleClasses: HashSet[string]   ## the classes of its import cycle
     problems: seq[(int, int, string)]
@@ -2025,6 +2026,17 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
     # the tree.)
     mods[i].tree = parseNim(mods[i].lines.join("\n"), mods[i].file).tree
 
+const
+  topLevelProc* = "nimtocyTop"
+    ## the name of a proc that holds a top-level statement, and then the
+    ## index of its file and its line (see `checkFiles`)
+  topLevelDeclarations* = {nkEmpty, nkCommentStmt, nkPragma, nkTypeSection,
+    nkConstSection, nkProcDef, nkFuncDef, nkTemplateDef, nkMacroDef,
+    nkIteratorDef, nkConverterDef, nkMethodDef, nkImportStmt, nkFromStmt,
+    nkImportExceptStmt, nkIncludeStmt, nkExportStmt, nkVarSection,
+    nkLetSection, nkWhenStmt}
+    ## (a `when` holds declarations, to the checker)
+
 proc layOut(members: seq[Module]; imports: Imports;
             origins: var seq[Origin]): string =
   ## The module the checker reads for `members`: one file, or the files of
@@ -2249,6 +2261,16 @@ proc layOut(members: seq[Module]; imports: Imports;
           # before the converters that every later proc is kept after.)
           put(early, first, last)
           continue
+        if m.topLevelProcs and n.kind notin topLevelDeclarations:
+          # (a statement, in a proc of its own that runs where it stands:
+          # see `checkFiles`)
+          rest.add ("proc " & topLevelProc & $index & "_" & $lineOf(n) &
+            "() {.used.} =", (file, lineOf(n), 0))
+          var body: seq[(string, Origin)]
+          put(body, first, last)
+          for (text, o) in body:
+            rest.add ("  " & text, (o.file, o.line, o.shift + 2))
+          continue
         let decl = forwardDecl(n)
         if decl.len > 0: forward.add (decl, (file, lineOf(n), 0))
         put(rest, first, last)
@@ -2266,7 +2288,8 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
                  extraPaths: seq[string] = @[];
                  defines: seq[string] = @[]; cache = true;
                  imports: Imports = initTable[string, seq[(int, string)]](),
-                 runner: CheckRunner = nil): CheckResult =
+                 runner: CheckRunner = nil;
+                 topLevelProcs = false): CheckResult =
   ## Runs one `nim check` over `files`. `modules` are the other `.nim` files
   ## they import, directly or not: the checker reads a copy of each file, in
   ## which `import py/...` is rewritten (see `rewritePyImports`), and an
@@ -2281,6 +2304,11 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
   ##
   ## `runner`, if given, runs the checker in place of `nim check` (and the
   ## cache is not used).
+  ##
+  ## With `topLevelProcs`, each top-level statement other than a declaration
+  ## is a proc's body (`topLevelProc`), so that Nim's check keeps it typed,
+  ## as a top-level statement it does not: for a back end, which runs it
+  ## when the module starts.
   let support = supportDir()
   let nim = nimExe()
   let inputs = files.mapIt(absolutePath(it)).deduplicate
@@ -2315,6 +2343,7 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
   var mods: seq[Module]
   for i, f in all:
     mods.add prepare(f, sources[i])
+    mods[^1].topLevelProcs = topLevelProcs
     fstringEdits(mods[^1])
     unpackEdits(mods[^1])
     genericDotEdits(mods[^1])

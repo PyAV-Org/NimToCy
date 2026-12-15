@@ -46,3 +46,10 @@ proc sumRow*(): cint {.def.} =
     row[i].y = cint(i * i)
   for p in row:
     result += p.x + p.y
+
+var table: array[4, cint]
+for i in 0 ..< 4:
+  table[i] = cint(i * 10)
+var total = table[3] + 1   # (after the loop, which it needs)
+
+proc tableSum*(): cint {.def.} = table[1] + total

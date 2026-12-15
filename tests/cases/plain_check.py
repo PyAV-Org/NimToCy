@@ -6,4 +6,5 @@ assert p.countDown(3) == ((0 * 2 + 3) * 2 + 2) * 2 + 1
 assert p.capped(4) == 4 and p.capped(40) == 10
 assert [p.hue(c) for c in range(3)] == [0, 120, 240]
 assert p.sumRow() == (0 + 0) + (1 + 1) + (2 + 4)
+assert p.tableSum() == 10 + 31
 print("plain: all checks passed")

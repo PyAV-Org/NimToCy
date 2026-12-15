@@ -33,7 +33,7 @@ proc main() =
   if files.len == 0: quit "nimc: no files"
   let typed = Typed()
   let res = checkFiles(files, extraPaths = paths, defines = defines,
-    runner = typed.runner)
+    runner = typed.runner, topLevelProcs = true)
   if res.output.len > 0: stderr.writeLine res.output
   if res.code != 0 or typed.graph == nil: quit 1
   createDir(outdir)

@@ -4,8 +4,9 @@
 ## for Python 3.15's limited API with opaque objects (abi3t), as the C
 ## backend's are, on its runtime (cgen/runtime.h).
 
-import std/[strutils, tables, sets]
+import std/[strutils, tables, sets, algorithm]
 import compiler/[ast, options, renderer, types, msgs, int128, lineinfos]
+import ../check
 
 const runtimeH = staticRead("../cgen/runtime.h")
 
@@ -755,26 +756,20 @@ proc emitGlobal(e: var Emitter; s: PSym) =
   if s.ast != nil and s.ast.kind == nkIdentDefs and s.ast[^1].kind != nkEmpty:
     e.assignInto(name, s.typ, s.ast[^1])
 
-const declarations = {nkEmpty, nkCommentStmt, nkPragma, nkTypeSection,
-  nkConstSection, nkProcDef, nkFuncDef, nkTemplateDef, nkMacroDef,
-  nkIteratorDef, nkConverterDef, nkMethodDef, nkImportStmt, nkFromStmt,
-  nkImportExceptStmt, nkIncludeStmt, nkExportStmt, nkVarSection,
-  nkLetSection}
-
-proc topLevel*(conf: ConfigRef; n: PNode): PNode =
-  ## The first of a module's top-level statements that is not a declaration
-  ## (which nimc cannot run yet), or nil.
+proc topLevel*(conf: ConfigRef; n: PNode; inWhen = false): PNode =
+  ## The first of a module's statements that nimc cannot run yet, or nil:
+  ## one in a top-level `when` (where the checker leaves it as it is; one
+  ## that is not is in a proc of its own: see `checkFiles`).
   case n.kind
   of nkStmtList, nkStmtListExpr:
     for c in n:
-      let r = topLevel(conf, c)
+      let r = topLevel(conf, c, inWhen)
       if r != nil: return r
   of nkWhenStmt:
-    # (the checker's `when` blocks hold declarations)
     for b in n:
-      let r = topLevel(conf, b[^1])
+      let r = topLevel(conf, b[^1], true)
       if r != nil: return r
-  elif n.kind notin declarations: return n
+  elif inWhen and n.kind notin topLevelDeclarations: return n
 
 proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
                  modName, file: string;
@@ -786,12 +781,20 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
     lines: lines)
   let stray = topLevel(conf, source)
   if stray != nil:
-    e.fail(stray, "a top-level statement that is not a declaration is not " &
-      "done yet")
+    e.fail(stray, "a statement in a top-level `when` is not done yet")
   e.procNameSet.incl "__ntc_f_" & mangle(modName) & "___init"
-  e.fn = Fn(ind: 1)
+  # What runs when the module starts, in the order the module has it: its
+  # variables' values, and its top-level statements (each in a proc).
+  var starts: seq[PSym]
   for s in symbols:
-    if s.kind in {skVar, skLet} and sfGlobal in s.flags: e.emitGlobal(s)
+    if s.kind in {skVar, skLet} and sfGlobal in s.flags or
+        s.kind == skProc and s.name.s.startsWith(topLevelProc):
+      starts.add s
+  starts.sort(proc (a, b: PSym): int = cmp(a.info.line, b.info.line))
+  e.fn = Fn(ind: 1)
+  for s in starts:
+    if s.kind == skProc: e.ln e.procName(s) & "();"
+    else: e.emitGlobal(s)
   let init = e.fn.lines
   for s in symbols:
     if s.kind notin {skProc, skFunc}: continue
