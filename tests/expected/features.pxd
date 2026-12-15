@@ -88,6 +88,10 @@ cdef class Greeter:
 cdef class Gauge:
     cdef int raw
 
+cdef class Sized:
+    cdef int size
+    cdef c_bool inited
+
 cpdef Square newSquare(double side, str name=*)
 cpdef long long sumTo(int n)
 cdef object bump(object x, object flag, object m)

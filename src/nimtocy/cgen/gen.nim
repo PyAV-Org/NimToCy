@@ -199,6 +199,35 @@ proc kwTuple(g: Gen; names: seq[string]): string =
   g.setup.add result & " = PyTuple_Pack(" & $names.len & ", " &
     names.mapIt(g.name(it)).join(", ") & "); if (!" & result & ") return -1;"
 
+proc constTuple(g: Gen; e: Expr): string =
+  ## A tuple of literals (and of such tuples), made once when the module
+  ## starts, as Python and Cython make one; "" for any other.
+  var items: seq[string]
+  for a in e.list:
+    let item =
+      case a.kind
+      of ekInt: g.konst('i', a.s)
+      of ekFloat: g.konst('f', a.s)
+      of ekStr: g.konst('s', a.s)
+      of ekBytes: g.konst('b', a.s)
+      of ekConst:
+        case a.s
+        of "None": "Py_None"
+        of "True": "Py_True"
+        of "False": "Py_False"
+        else: "Py_Ellipsis"
+      of ekTuple:
+        if a.list.len == 0: "__ntc_empty_tuple" else: g.constTuple(a)
+      else: ""
+    if item.len == 0: return ""
+    items.add item
+  let key = "K" & items.join(",")
+  if key in g.consts: return g.consts[key]
+  result = "__ntc_k" & $g.consts.len
+  g.consts[key] = result
+  g.setup.add result & " = PyTuple_Pack(" & $items.len & ", " &
+    items.join(", ") & "); if (!" & result & ") return -1;"
+
 # ---------------------------------------------------------------------------
 # output and temporaries
 

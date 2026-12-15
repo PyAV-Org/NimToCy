@@ -1541,3 +1541,24 @@ def newGauge():
 def bumped(g: Gauge) -> cython.int:
     _Gauge_level_setter(g, _Gauge_level(g) + 5)
     return _Gauge_level(g)
+
+
+@cython.cclass
+class Sized:
+    def __cinit__(self, size: cython.int = 0):
+        self.size = size
+
+    def __init__(self, size: cython.int = 0):
+        self.inited = True
+
+
+def sizedRaw(n: cython.int):
+    return Sized.__new__(Sized, n)
+
+
+def sizedSize(s: Sized) -> cython.int:
+    return s.size
+
+
+def sizedInited(s: Sized) -> c_bool:
+    return s.inited

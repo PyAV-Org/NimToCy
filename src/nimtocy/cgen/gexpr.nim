@@ -497,7 +497,12 @@ proc cmp2(g: Gen; op: string; a, b: Val; line: int; asObj = false): Val =
     let oa = g.toObj(a, line)
     let ob = g.toObj(b, line)
     let t = g.newTmp(intT)
-    g.ln t & " = PySequence_Contains(" & ob.c & ", " & oa.c & ");"
+    let contains = case b.ty.builtin
+      of "dict": "__ntc_dict_contains"
+      of "set", "frozenset": "__ntc_set_contains"
+      of "str": "__ntc_str_contains"
+      else: "PySequence_Contains"
+    g.ln t & " = " & contains & "(" & ob.c & ", " & oa.c & ");"
     g.chk(t & " < 0", line)
     if oa.tmp != a.tmp: g.release(oa)
     if ob.tmp != b.tmp: g.release(ob)
@@ -1066,6 +1071,35 @@ proc call(g: Gen; e: Expr; want: Ty): Val =
         return (if ty == nil: v else: g.coerce(v, ty, at))
       err(e, "cython.declare without a value, where a value is needed")
     else: err(e, "cython." & f.s & " is not supported by the C backend")
+  # `C.__new__(C)` of an extension type: its tp_new, called as Cython
+  # calls it (no `__init__`, and no looking up of `__new__`)
+  if f.kind == ekAttr and f.s == "__new__" and e.list.len >= 1 and
+      e.names.len == 0 and not e.hasStar:
+    let ce = g.entity(f.a)
+    let ae = g.entity(e.list[0])
+    if ce != nil and ae != nil and ce.kind == enClass and ae == ce:
+      let cls = ce.cls
+      # the other arguments, in a tuple (as the type's call would give them)
+      var args = "__ntc_empty_tuple"
+      var packed: Val
+      if e.list.len > 1:
+        var vals: seq[Val]
+        for a in e.list[1 .. ^1]: vals.add g.toObj(g.expr(a), at)
+        packed = g.objTmp("PyTuple_Pack(" & $vals.len & ", " &
+          vals.mapIt(it.c).join(", ") & ")", at, tupleTy)
+        for i in countdown(vals.high, 0): g.release(vals[i])
+        args = packed.c
+      let t = g.newTmp(objTy)
+      let tobj = "(PyTypeObject *)" & tyVar(cls)
+      if cls.defined:
+        g.ln t & " = __ntc_new_" & cls.mang & "(" & tobj & ", " & args &
+          ", NULL);"
+      else:
+        g.ln t & " = ((newfunc)PyType_GetSlot(" & tobj & ", Py_tp_new))(" &
+          tobj & ", " & args & ", NULL);"
+      if e.list.len > 1: g.release(packed)
+      g.chk("!" & t, at)
+      return Val(c: t, ty: cls.ty, tmp: t, owned: true)
   # a C function, a class or a struct by name
   let ent = g.entity(f)
   if ent != nil:
@@ -1474,6 +1508,9 @@ proc display(g: Gen; e: Expr): Val =
     if e.list.len == 0:
       if e.kind == ekTuple: return Val(c: "__ntc_empty_tuple", ty: tupleTy)
       return g.objTmp("PyList_New(0)", at, listTy)
+    if e.kind == ekTuple:
+      let k = g.constTuple(e)
+      if k.len > 0: return Val(c: k, ty: tupleTy)
     var vals: seq[Val]
     for a in e.list: vals.add g.toObj(g.expr(a), a.line)
     let t = g.newTmp(objTy)

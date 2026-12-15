@@ -384,3 +384,8 @@ gg = FixedGauge()
 assert gg.level == 100
 assert f.bumped(gg) == 5, f.bumped(gg)
 assert f.bumped(f.newGauge()) == 5
+
+sz = f.sizedRaw(7)
+assert type(sz) is f.Sized
+assert f.sizedSize(sz) == 7 and not f.sizedInited(sz)
+assert f.sizedInited(f.Sized(3)) and f.sizedSize(f.Sized(3)) == 3

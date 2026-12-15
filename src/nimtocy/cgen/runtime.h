@@ -587,6 +587,24 @@ static PyObject *__ntc_call_star(PyObject *f, PyObject *args, PyObject *kwargs) 
 
 /* ---- items ----------------------------------------------------------- */
 
+/* `k in o` of what is declared a dict, set or str: an exact one's own
+   test, called straight (anything else, a subclass or None, as Python asks
+   it) */
+static int __ntc_dict_contains(PyObject *o, PyObject *k) {
+  if (__ntc_likely(PyDict_CheckExact(o))) return PyDict_Contains(o, k);
+  return PySequence_Contains(o, k);
+}
+static int __ntc_set_contains(PyObject *o, PyObject *k) {
+  if (__ntc_likely(PySet_CheckExact(o) || PyFrozenSet_CheckExact(o)))
+    return PySet_Contains(o, k);
+  return PySequence_Contains(o, k);
+}
+static int __ntc_str_contains(PyObject *o, PyObject *k) {
+  if (__ntc_likely(PyUnicode_CheckExact(o) && PyUnicode_Check(k)))
+    return PyUnicode_Contains(o, k);
+  return PySequence_Contains(o, k);
+}
+
 /* o[k] of a dict, as Python gives it (KeyError(k), a tuple key in one) */
 static PyObject *__ntc_dict_getitem(PyObject *o, PyObject *k) {
   PyObject *r;

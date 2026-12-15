@@ -1169,3 +1169,19 @@ proc newGauge(): Gauge {.def.} = Gauge()
 proc bumped(g: Gauge): cint {.def.} =
   g.level = g.level + 5
   g.level
+
+# `C.__new__(C, args)`: the type's tp_new with those arguments, which
+# `__cinit__` takes, and no `__init__`.
+type Sized* = ref object of RootObj
+  size: cint
+  inited: bool
+
+proc `=cinit`(self: Sized; size: cint = 0) =
+  self.size = size
+
+proc `=init`(self: Sized; size: cint = 0) =
+  self.inited = true
+
+proc sizedRaw(n: cint): Sized {.def.} = Sized.`=new`(Sized, n)
+proc sizedSize(s: Sized): cint {.def.} = s.size
+proc sizedInited(s: Sized): bool {.def.} = s.inited
