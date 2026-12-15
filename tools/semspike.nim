@@ -102,6 +102,18 @@ for m in graph.ifaces:
   for s in allSyms(graph, m.module):
     if s.kind notin {skProc, skFunc, skMethod, skIterator, skConverter}: continue
     echo s.name.s, ": ", typeToString(s.typ), "  (line ", s.info.line, ")"
+    if existsEnv("SPIKE_TYPES"):
+      # each parameter's type as Nim holds it: the kinds it wraps
+      for i in 1 ..< s.typ.n.len:
+        var t = s.typ.n[i].sym.typ
+        var chain = ""
+        var depth = 0
+        while t != nil and depth < 6:
+          chain.add $t.kind & (if t.sym != nil: "(" & t.sym.name.s & ")" else: "") & " "
+          t = if t.kind in {tyGenericInst, tyAlias, tyDistinct, tyPtr, tyVar,
+                            tySink}: t.skipModifier else: nil
+          inc depth
+        echo "    ", s.typ.n[i].sym.name.s, ": ", chain
     if s.ast != nil and s.ast.len > bodyPos: show(s.ast[bodyPos], 0)
 if not found: echo "no module ", module
 stderr.writeLine "errors: ", conf.errorCounter, "  sem: ",
