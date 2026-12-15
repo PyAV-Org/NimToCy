@@ -40,9 +40,7 @@ def speed(mode: Mode, *, scale: cython.int = 1) -> cython.int:
 
 
 def swapped(pairs: dict):
-    res: dict = dict()
-    for k, v in pairs.items():
-        res[v] = k
+    res = {v: k for k, v in pairs.items()}
     return res
 
 

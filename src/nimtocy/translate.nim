@@ -201,11 +201,20 @@ type
       ## Built from a half-collected module of an import cycle, so what it
       ## holds depends on the file the translation started from.
 
+  BuildKind = enum bkNone, bkList, bkSet, bkDict
+
+  Fusable = object
+    ## A list (set, dict) made empty, then filled by the loop that follows:
+    ## the two as one statement, a comprehension.
+    name: string           ## normalized
+    kind: BuildKind
+    declared: bool         ## by a `var` or `let`, not an assignment
+    stmt: PNode
+
   Translator* = object
     filename: string
     fused: HashSet[pointer]    ## the list comprehensions made of loops
-    fusable: Table[pointer, PNode]  ## a list's first statement, then a loop
-                                    ## that fills it: the two as one
+    fusable: Table[pointer, Fusable]  ## by a list's first statement
     loaded: seq[string]        ## the files of the modules it imports
     sourceLines: seq[string]   ## the file's lines, read when first needed
     dir: string                        ## directory of the input file
@@ -362,7 +371,7 @@ proc noteIter(t: var Translator; iter: PNode)
 proc noteSym(t: var Translator; n: PNode; s: Sym; why: string)
 proc setterOf(t: var Translator; target: PNode): Sym
 proc surelyPython(t: var Translator; n: PNode): bool
-proc fusedWith(t: var Translator; n: seq[PNode]; i: int): PNode
+proc fusedWith(t: var Translator; n: seq[PNode]; i: int): (PNode, int)
 proc stmtSeq(t: var Translator; n: seq[PNode]; ind: int; tail: bool)
 proc cValue(t: var Translator; n: PNode): bool
 proc noteConvert(t: var Translator; n: PNode; expected: CyType)
@@ -3860,7 +3869,15 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
           identText(defs[0]) & "'")
       (t.walrusSym, t.walrusValue) = (savedSym, savedValue)
       return
-    elif inner.kind == nkForStmt: (t.comprehension(inner, "(", ")"), atomPrec)
+    elif inner.kind == nkForStmt:
+      if cast[pointer](n) notin t.fused:
+        t.fail(n, "`(for ...)` is not Nim: write the loop that fills a " &
+          "list, `var xs = PyList()` and then `for x in ys: xs.add f(x)`; " &
+          "given only to `tuple`, `sum`, `min`, `max`, `sorted` or " &
+          "`sep.join` in the next statement, it becomes a generator " &
+          "expression there")
+        return ("()", atomPrec)
+      (t.comprehension(inner, "(", ")"), atomPrec)
     elif inner != n: t.expr(inner, expected)
     else:
       t.fail(n, "unsupported expression: statement list")
@@ -3882,6 +3899,11 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
       let mask = t.flagMask(expected, n)
       return ((if mask.len > 0: mask else: "0"), atomPrec)
     if n.len == 1 and n[0].kind == nkForStmt:
+      if cast[pointer](n) notin t.fused:
+        t.fail(n, "`{for ...}` is not Nim: write the loop, " &
+          "`var d = PyDict()` and then `for x in ys: d[k] = v` (or " &
+          "`var s = PySet()` and `s.add e`), which becomes a comprehension")
+        return ("{}", atomPrec)
       return (t.comprehension(n[0], "{", "}",
         isDict = t.typeOfExpr(n) == dictType), atomPrec)
     if n.anyIt(it.kind == nkExprColonExpr):
@@ -6463,106 +6485,170 @@ proc checkHookNames(t: var Translator; n: PNode) =
   for i in 0 ..< n.safeLen: t.checkHookNames(n[i])
 
 # ---------------------------------------------------------------------------
-# loops that build a list: list comprehensions
+# loops that build a list, set or dict: comprehensions
 
 proc mentions(n: PNode; name: string): bool =
   if n.kind in {nkIdent, nkAccQuoted}: return norm(identText(n)) == name
   for c in n:
     if mentions(c, name): return true
 
-proc isEmptyList(n: PNode): bool =
-  ## `PyList()`, or `[]`
-  (n.kind in nkCallKinds and n.len == 1 and n[0].kind == nkIdent and
-   norm(n[0].ident.s) == norm("PyList")) or (n.kind == nkBracket and n.len == 0)
+proc countMentions(n: PNode; name: string): int =
+  if n.kind in {nkIdent, nkAccQuoted}:
+    return ord(norm(identText(n)) == name)
+  for c in n: result += countMentions(c, name)
 
-proc addedTo(n: PNode; name: string): PNode =
-  ## `e` of `name.add e`, `name.append(e)` or `add(name, e)`; else nil.
+proc emptyBuild(n: PNode): BuildKind =
+  ## What `n` makes empty: `PyList()` or `[]`, `PySet()`, `PyDict()` or
+  ## `{:}`; else bkNone.
+  if n.kind in nkCallKinds and n.len == 1 and n[0].kind == nkIdent:
+    let k = norm(n[0].ident.s)
+    if k == norm("PyList"): return bkList
+    if k == norm("PySet"): return bkSet
+    if k == norm("PyDict"): return bkDict
+  if n.kind == nkBracket and n.len == 0: return bkList
+  if n.kind == nkTableConstr and n.len == 0: return bkDict
+  bkNone
+
+proc addedTo(n: PNode; name: string; methods: openArray[string]): PNode =
+  ## `e` of `name.m e`, `name.m(e)` or `m(name, e)`, `m` one of `methods`;
+  ## else nil.
   if n.kind notin nkCallKinds: return nil
   if n.len == 2 and n[0].kind == nkDotExpr and n[0][0].kind == nkIdent and
       norm(n[0][0].ident.s) == name and n[0][1].kind == nkIdent and
-      norm(n[0][1].ident.s) in ["add", "append"]:
+      norm(n[0][1].ident.s) in methods:
     return n[1]
-  if n.len == 3 and n[0].kind == nkIdent and norm(n[0].ident.s) == "add" and
+  if n.len == 3 and n[0].kind == nkIdent and norm(n[0].ident.s) in methods and
       n[1].kind == nkIdent and norm(n[1].ident.s) == name:
     return n[2]
   nil
 
-proc comprehensionBody(n: PNode; name: string): PNode =
+proc element(n: PNode; name: string; kind: BuildKind): PNode =
+  ## What one pass of the loop puts in the list, set or dict `name`, as a
+  ## comprehension's element (a dict's as `{k: v}`); else nil.
+  case kind
+  of bkList: result = addedTo(n, name, ["add", "append"])
+  of bkSet: result = addedTo(n, name, ["add"])
+  of bkDict:
+    if n.kind == nkAsgn and n[0].kind == nkBracketExpr and n[0].len == 2 and
+        n[0][0].kind == nkIdent and norm(n[0][0].ident.s) == name:
+      result = newTreeI(nkTableConstr, n.info,
+        newTreeI(nkExprColonExpr, n.info, n[0][1], n[1]))
+  of bkNone: discard
+  if result != nil and mentions(result, name): result = nil
+
+proc comprehensionBody(n: PNode; name: string; kind: BuildKind): PNode =
   ## A loop's body as a comprehension's (`[for x in xs: (if c: e)]`), when
-  ## all it does is add to the list `name`; else nil.
+  ## all it does is fill `name`; else nil.
   let b = unwrap(n)
   if b.kind == nkForStmt:
     if b.sons[0..^2].anyIt(mentions(it, name)): return nil
-    let inner = comprehensionBody(b[^1], name)
+    let inner = comprehensionBody(b[^1], name, kind)
     if inner == nil: return nil
     result = copyNode(b)
     for c in b.sons[0..^2]: result.add c
     result.add inner
   elif b.kind == nkIfStmt and b.len == 1 and b[0].kind == nkElifBranch:
     if mentions(b[0][0], name): return nil
-    let inner = comprehensionBody(b[0][1], name)
+    let inner = comprehensionBody(b[0][1], name, kind)
     if inner == nil: return nil
     result = newTreeI(nkIfStmt, b.info, newTreeI(nkElifBranch, b[0].info,
       b[0][0], inner))
   else:
-    let e = addedTo(b, name)
-    if e != nil and not mentions(e, name): result = e
+    result = element(b, name, kind)
 
 proc fuseLoops(t: var Translator; n: PNode; inTry = false) =
   ## `var xs = PyList()` and a loop that only adds to it is Python's
-  ## `xs = [f(x) for x in ys]`, which Python and Cython make faster. (After
-  ## an assignment, not a declaration, only outside a `try`: where an
-  ## exception is caught, the list the loop had made so far may be seen.)
+  ## `xs = [f(x) for x in ys]`, which Python and Cython make faster; so for
+  ## a set and a dict. (After an assignment, not a declaration, only outside
+  ## a `try`: where an exception is caught, what the loop had made so far
+  ## may be seen.)
   if n.kind in {nkSym, nkEmpty, nkNilLit} or n.kind in nkLiterals: return
   if n.kind in {nkStmtList, nkStmtListExpr}:
-    var i = 0
-    while i + 1 < n.len:
+    for i in 0 ..< n.len - 1:
       let a = n[i]
       let loop = n[i + 1]
       var name = ""
-      if a.kind == nkVarSection and a.len == 1 and a[0].kind == nkIdentDefs and
-          a[0].len == 3 and a[0][0].kind == nkIdent and isEmptyList(a[0][2]):
+      var kind = bkNone
+      if a.kind in {nkVarSection, nkLetSection} and a.len == 1 and
+          a[0].kind == nkIdentDefs and a[0].len == 3 and
+          a[0][0].kind == nkIdent:
+        kind = emptyBuild(a[0][2])
+        # (a `let` list can't be added to: Nim says so, of the loop)
+        if a.kind == nkLetSection and kind == bkList: kind = bkNone
         name = norm(a[0][0].ident.s)
-      elif a.kind == nkAsgn and a[0].kind == nkIdent and isEmptyList(a[1]) and
-          not inTry:
+      elif a.kind == nkAsgn and a[0].kind == nkIdent and not inTry:
+        kind = emptyBuild(a[1])
         name = norm(a[0].ident.s)
-      if name.len > 0 and loop.kind == nkForStmt:
-        let body = comprehensionBody(loop, name)
-        if body != nil:
-          let list = newTreeI(nkBracket, loop.info, body)
-          t.fused.incl cast[pointer](list)
-          t.fusable[cast[pointer](a)] =
-            if a.kind == nkAsgn: newTreeI(nkAsgn, a.info, a[0], list)
-            else: newTreeI(nkVarSection, a.info, newTreeI(nkIdentDefs,
-              a[0].info, a[0][0], a[0][1], list))
-      inc i
+      if kind == bkNone or loop.kind != nkForStmt: continue
+      let body = comprehensionBody(loop, name, kind)
+      if body == nil: continue
+      let made = newTreeI((if kind == bkList: nkBracket else: nkCurly),
+        loop.info, body)
+      t.fused.incl cast[pointer](made)
+      t.fusable[cast[pointer](a)] = Fusable(name: name, kind: kind,
+        declared: a.kind != nkAsgn,
+        stmt: if a.kind == nkAsgn: newTreeI(nkAsgn, a.info, a[0], made)
+              else: newTreeI(a.kind, a.info, newTreeI(nkIdentDefs,
+                a[0].info, a[0][0], a[0][1], made)))
   for i in 0 ..< n.safeLen:
     t.fuseLoops(n[i], inTry or (n.kind == nkTryStmt and i == 0))
 
-proc fusedWith(t: var Translator; n: seq[PNode]; i: int): PNode =
-  ## `n[i]` and the loop after it as one statement, when they make a list
-  ## comprehension; else nil.
-  result = t.fusable.getOrDefault(cast[pointer](n[i]))
-  if result == nil or i + 1 >= n.len: return nil
+const consumers = ["tuple", "PyTuple", "sum", "min", "max", "sorted"]
+  ## what reads each item of a list it is given, and keeps none of it: of
+  ## a generator expression, the same
+
+proc consumer(n: PNode; name: string): PNode =
+  ## The call in `n` that `name` is the one argument of, if it is one of
+  ## the `consumers` or a `sep.join`.
+  if n.kind in {nkProcDef, nkFuncDef, nkLambda, nkDo}: return nil
+  if n.kind in nkCallKinds and n.len == 2 and n[1].kind == nkIdent and
+      norm(n[1].ident.s) == name and
+      ((n[0].kind == nkIdent and norm(n[0].ident.s) in consumers.mapIt(norm(it))) or
+       (n[0].kind == nkDotExpr and n[0][1].kind == nkIdent and
+        norm(n[0][1].ident.s) == "join")):
+    return n
+  for c in n:
+    let r = consumer(c, name)
+    if r != nil: return r
+
+proc fusedWith(t: var Translator; n: seq[PNode]; i: int): (PNode, int) =
+  ## `n[i]` and the loop after it as one statement, when they make a
+  ## comprehension, and how many statements that is; else nil. A list read
+  ## once, in the statement after, by one of the `consumers`, is a
+  ## generator expression there instead.
+  let f = t.fusable.getOrDefault(cast[pointer](n[i]))
+  if f.stmt == nil or i + 1 >= n.len: return (nil, 0)
   var loop = n[i + 1]
   while loop.kind == nkForStmt:
     # what a comprehension can iterate, as a loop does
     let (mode, src) = t.iterMode(loop[^2])
     let ty = stripConst(t.typeOfExpr(src))
     if mode in ["mitems", "mpairs"] or (ty != nil and ty.kind == tkArray):
-      return nil
+      return (nil, 0)
     var body = unwrap(loop[^1])
     while body.kind == nkIfStmt: body = unwrap(body[0][1])
     loop = body
+  if f.kind == bkList and f.declared and i + 2 < n.len and
+      countMentions(n[i + 2], f.name) == 1 and
+      not n[i + 3 .. ^1].anyIt(mentions(it, f.name)):
+    let used = copyTree(n[i + 2])
+    let call = consumer(used, f.name)
+    if call != nil:
+      let made = f.stmt[^1][^1]   # the list comprehension
+      let gen = newTreeI(nkStmtListExpr, made.info, made[0])
+      t.fused.incl cast[pointer](gen)
+      call[1] = gen
+      return (used, 3)
+  (f.stmt, 2)
 
 proc stmtSeq(t: var Translator; n: seq[PNode]; ind: int; tail: bool) =
-  ## Statements, the last one in tail position if `tail`; a list and the
-  ## loop that fills it as one, a list comprehension.
+  ## Statements, the last one in tail position if `tail`; a list, set or
+  ## dict and the loop that fills it as one, a comprehension.
   var i = 0
   while i < n.len:
-    var s = t.fusedWith(n, i)
-    let last = if s != nil: i + 1 else: i
-    if s == nil: s = n[i]
+    var (s, count) = t.fusedWith(n, i)
+    if s == nil: (s, count) = (n[i], 1)
+    let last = i + count - 1
     if tail and last == n.len - 1: t.tailStmt(s, ind) else: t.stmt(s, ind)
     i = last + 1
 

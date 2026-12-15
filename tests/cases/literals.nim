@@ -25,10 +25,13 @@ proc known(self: Shelf): PyList {.def.} =
   kept
 
 proc lengths(self: Shelf): PyDict {.def.} =
-  return {for name in self.names: {name: len(name)}}
+  result = PyDict()
+  for name in self.names: result[name] = len(name)
 
 proc total(self: Shelf): PyObject {.def.} =
-  return sum((for name in self.names: len(name)))
+  var each = PyList()
+  for name in self.names: each.add len(name)
+  sum(each)
 
 proc mixed(self: Shelf): PyList {.def.} =
   return [1, "two", self.extra, (3, "four")]

@@ -684,22 +684,23 @@ proc arraySum(k: cint): int {.def.} =
   for x in arr:
     result += x
 
-# The Nim checker has no comprehensions.
-when not defined(nimcheck):
-  proc invertedPairs(d: PyDict): PyDict {.def.} = {for k, v in d: {v: k}}
-  proc afterFirst(t: PyTuple): PyList {.def.} =
-    result = PyList()
-    for i, x in t:
-      if i > 0: result.add x
-  proc rackProducts(rack: Rack): PyList {.def.} =
-    result = PyList()
-    for i, s in rack: result.add i * s.n
-  proc slotNs(slots: PyListOf[Slot]): PyList {.def.} =
-    result = PyList()
-    for s in slots: result.add s.n
-  proc dictKeys(d: PyDict): PyList {.def.} =
-    result = PyList()
-    for k in d.keys: result.add k
+# Loops that fill a list or dict: comprehensions
+proc invertedPairs(d: PyDict): PyDict {.def.} =
+  result = PyDict()
+  for k, v in d: result[v] = k
+proc afterFirst(t: PyTuple): PyList {.def.} =
+  result = PyList()
+  for i, x in t:
+    if i > 0: result.add x
+proc rackProducts(rack: Rack): PyList {.def.} =
+  result = PyList()
+  for i, s in rack: result.add i * s.n
+proc slotNs(slots: PyListOf[Slot]): PyList {.def.} =
+  result = PyList()
+  for s in slots: result.add s.n
+proc dictKeys(d: PyDict): PyList {.def.} =
+  result = PyList()
+  for k in d.keys: result.add k
 
 proc kwargLengths(kwargs: PyKwargs): int {.def.} =
   for k, v in kwargs:
@@ -1073,3 +1074,25 @@ proc modsOf(xs: PyList): PyList {.def.} =
   result = PyList()
   for x in xs:
     result.add x mod 3
+
+# A set filled by a loop is a set comprehension; a list read once, by a
+# `sum`, `tuple` or `join` in the statement after, a generator expression.
+proc longLengths(names: PyList): PySet {.def.} =
+  let got = PySet()
+  for name in names:
+    if len(name) > 1:
+      got.add len(name)
+  got
+
+proc joinedUpper(names: PyList): PyStr {.def.} =
+  var parts = PyList()
+  for name in names:
+    parts.add name.upper()
+  let s: PyStr = "-".join(parts)
+  s
+
+proc tupleAndLen(names: PyList): PyTuple {.def.} =
+  var parts = PyList()
+  for name in names:
+    parts.add name
+  (PyTuple(parts), len(parts))

@@ -24,7 +24,8 @@ class Shelf:
         return kept
 
     def lengths(self):
-        return {name: len(name) for name in self.names}
+        result: dict = {name: len(name) for name in self.names}
+        return result
 
     def total(self):
         return sum((len(name) for name in self.names))

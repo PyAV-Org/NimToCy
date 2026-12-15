@@ -148,9 +148,7 @@ def safeDiv(a: cython.int, b: cython.int) -> cython.int:
 
 def mapping():
     d = {"a": 1, "b": 2}
-    result: dict = dict()
-    for k, v in d.items():
-        result[k] = v * 10
+    result: dict = {k: v * 10 for k, v in d.items()}
     return result
 
 
@@ -891,7 +889,8 @@ def arraySum(k: cython.int) -> cython.Py_ssize_t:
 
 
 def invertedPairs(d: dict):
-    return {v: k for k, v in d.items()}
+    result: dict = {v: k for k, v in d.items()}
+    return result
 
 
 def afterFirst(t: tuple):
@@ -1361,3 +1360,18 @@ def fromArray():
 def modsOf(xs: list):
     result: list = [x % 3 for x in xs]
     return result
+
+
+def longLengths(names: list):
+    got = {len(name) for name in names if len(name) > 1}
+    return got
+
+
+def joinedUpper(names: list):
+    s: str = "-".join((name.upper() for name in names))
+    return s
+
+
+def tupleAndLen(names: list):
+    parts = [name for name in names]
+    return (tuple(parts), len(parts))
