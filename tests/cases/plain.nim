@@ -53,3 +53,33 @@ for i in 0 ..< 4:
 var total = table[3] + 1   # (after the loop, which it needs)
 
 proc tableSum*(): cint {.def.} = table[1] + total
+
+type div_t {.importc, header: "<stdlib.h>".} = object
+  quot, rem: cint
+proc c_div(a, b: cint): div_t {.importc: "div", header: "<stdlib.h>".}
+
+proc divide*(a, b: cint): (cint, cint) {.def.} =
+  let d = c_div(a, b)
+  (d.quot, d.rem)
+
+proc swapped*(p: (cint, float)): (float, cint) {.def.} = (p[1], p[0])
+
+proc pairSum*(): cint {.def.} =
+  let (q, r) = divide(17, 5)
+  q * 10 + r
+
+proc weighted*(): cint {.def.} =
+  var w: array[3, cint] = [cint(5), 6, 7]
+  for i, x in w:
+    result += cint(i) * x
+
+proc stepped*(n: cint): cint {.def.} =
+  for i in range(n, 0, -2):
+    result = result * 10 + i
+
+when limit > 5:
+  table[0] = 5
+else:
+  table[0] = 6
+
+proc first*(): cint {.def.} = table[0]

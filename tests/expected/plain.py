@@ -85,3 +85,44 @@ total = table[3] + 1
 
 def tableSum() -> cython.int:
     return table[1] + total
+
+
+def divide(a: cython.int, b: cython.int):
+    d: div_t = c_div(a, b)
+    return (d.quot, d.rem)
+
+
+def swapped(p: tuple[cython.int, cython.double]):
+    return (p[1], p[0])
+
+
+def pairSum() -> cython.int:
+    q, r = divide(17, 5)
+    return q * 10 + r
+
+
+def weighted() -> cython.int:
+    result: cython.int = 0
+    w = cython.declare(cython.int[3])
+    i: cython.Py_ssize_t
+    x: cython.int
+    w = [cython.cast(cython.int, 5), 6, 7]
+    for i in range(3):
+        x = w[i]
+        result += cython.cast(cython.int, i) * x
+    return result
+
+
+def stepped(n: cython.int) -> cython.int:
+    result: cython.int = 0
+    i: cython.Py_ssize_t
+    for i in range(n, 0, -2):
+        result = result * 10 + i
+    return result
+
+
+table[0] = 5
+
+
+def first() -> cython.int:
+    return table[0]

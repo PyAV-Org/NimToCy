@@ -2037,6 +2037,18 @@ const
     nkLetSection, nkWhenStmt}
     ## (a `when` holds declarations, to the checker)
 
+proc statementsOnly*(n: PNode): bool =
+  ## Whether a top-level `when` holds statements and no declaration: it is
+  ## then a statement itself (see `checkFiles`).
+  if n.kind != nkWhenStmt: return false
+  for b in n:
+    let body = b[^1]
+    for c in (if body.kind == nkStmtList: body.sons else: @[body]):
+      if c.kind in topLevelDeclarations and c.kind notin {nkEmpty,
+          nkCommentStmt}:
+        return false
+  true
+
 proc layOut(members: seq[Module]; imports: Imports;
             origins: var seq[Origin]): string =
   ## The module the checker reads for `members`: one file, or the files of
@@ -2261,7 +2273,8 @@ proc layOut(members: seq[Module]; imports: Imports;
           # before the converters that every later proc is kept after.)
           put(early, first, last)
           continue
-        if m.topLevelProcs and n.kind notin topLevelDeclarations:
+        if m.topLevelProcs and (n.kind notin topLevelDeclarations or
+            statementsOnly(n)):
           # (a statement, in a proc of its own that runs where it stands:
           # see `checkFiles`)
           rest.add ("proc " & topLevelProc & $index & "_" & $lineOf(n) &

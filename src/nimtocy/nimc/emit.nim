@@ -35,6 +35,8 @@ type
     constDefs: seq[string]
     procNames: Table[int, string]   ## a proc's C name, by symbol id
     typeNames: Table[int, string]   ## a struct's C name, by type id
+    tupleNames: Table[string, string]  ## a tuple's C struct, by its items'
+    helpers: HashSet[string]        ## the converters made so far
     typeDefs: seq[string]           ## the structs, each after its fields'
     globals: seq[string]            ## the module's variables
     procNameSet: HashSet[string]
@@ -119,10 +121,49 @@ proc fieldName(s: PSym): string =
 
 proc decl(e: var Emitter; t: PType; name: string; n: PNode = nil): string
 
+proc addHeader(e: var Emitter; s: PSym) =
+  ## The header that declares an `importc` symbol, included once (as Nim
+  ## includes it: a name in "" or <> is used as it is).
+  if s.annex != nil and s.annex.path != nil and
+      s.annex.path.kind in {nkStrLit .. nkTripleStrLit}:
+    let h = s.annex.path.strVal
+    let inc = if h.len > 0 and h[0] in {'"', '<'}: h else: "\"" & h & "\""
+    if inc notin e.headers: e.headers.add inc
+
+proc isImported(t: PType): bool =
+  ## A C struct that a header declares.
+  let t = t.skipTypes(abstractVar + {tyGenericInst, tyAlias})
+  t.sym != nil and sfImportc in t.sym.flags
+
+proc memberName(t: PType; f: PSym): string =
+  ## A field's C name, in the struct `t` (a tuple's, a header's or ours).
+  let t = t.skipTypes(abstractVar + {tyGenericInst, tyAlias, tyPtr, tyRef})
+  if t.kind == tyTuple: "f" & $f.position
+  elif t.isImported:
+    if sfImportc in f.flags and f.loc.snippet.len > 0: f.loc.snippet
+    else: f.name.s
+  else: fieldName(f)
+
+proc cType(e: var Emitter; t: PType; n: PNode = nil): string
+
+proc tupleName(e: var Emitter; t: PType; n: PNode): string =
+  ## The C struct of a tuple type: one for each list of item types.
+  var items: seq[string]
+  for it in t.kids: items.add e.decl(it, "", n).strip
+  let key = items.join(", ")
+  if key in e.tupleNames: return e.tupleNames[key]
+  result = "__ntc_tuple" & $e.tupleNames.len & "_" & mangle(e.modName)
+  e.tupleNames[key] = result
+  var fields: seq[string]
+  for i in 0 ..< t.kidsLen: fields.add "  " & e.decl(t[i], "f" & $i, n) & ";"
+  e.typeDefs.add "typedef struct " & result & " {\n" & fields.join("\n") &
+    "\n} " & result & ";"
+
 proc structName(e: var Emitter; t: PType; n: PNode): string =
   ## The C struct of an object, defined (after its fields' types) the first
   ## time it is asked for.
   if t.sym != nil and sfImportc in t.sym.flags:
+    e.addHeader(t.sym)
     return t.sym.loc.snippet
   let id = t.itemId.item.int
   if id in e.typeNames: return e.typeNames[id]
@@ -182,6 +223,7 @@ proc cType(e: var Emitter; t: PType; n: PNode = nil): string =
     let size = getSize(e.conf, t)
     (if signed: "int" else: "uint") & $(size * 8) & "_t"
   of tyObject: e.structName(t, n)
+  of tyTuple: e.tupleName(t, n)
   else: e.fail(n, "no C type yet for `" & typeToString(t) & "` (" & $t.kind & ")")
 
 proc decl(e: var Emitter; t: PType; name: string; n: PNode = nil): string =
@@ -384,8 +426,22 @@ proc expr(e: var Emitter; n: PNode): string =
     else: e.castTo(n.typ, e.expr(src), n)
   of nkHiddenAddr, nkAddr: "(&" & e.expr(n[0]) & ")"
   of nkHiddenDeref, nkDerefExpr: "(*" & e.expr(n[0]) & ")"
+  of nkTupleConstr:
+    var items: seq[string]
+    for it in n: items.add e.expr(if it.kind == nkExprColonExpr: it[1] else: it)
+    "((" & e.cType(n.typ, n) & "){" & items.join(", ") & "})"
+  of nkBracket:
+    # (an array's items: a compound literal, which C copies from)
+    let a = n.typ.skipTypes({tyGenericInst, tyAlias})
+    var items: seq[string]
+    for it in n: items.add e.expr(it)
+    "((" & e.decl(a, "", n).strip & "){" & items.join(", ") & "})"
   of nkBracketExpr:
     let a = n[0].typ.skipTypes(abstractVar + {tyGenericInst, tyAlias})
+    if a.kind == tyTuple:
+      if n[1].kind notin {nkIntLit .. nkUInt64Lit}:
+        e.fail(n, "a tuple's item by no constant")
+      return e.expr(n[0]) & ".f" & $n[1].intVal
     if a.kind in {tyArray, tyPtr, tyUncheckedArray}:
       var idx = e.expr(n[1])
       if a.kind == tyArray:
@@ -395,7 +451,7 @@ proc expr(e: var Emitter; n: PNode): string =
     else: e.fail(n, "indexing a `" & typeToString(a) & "` is not done yet")
   of nkPar:
     if n.len == 1: "(" & e.expr(n[0]) & ")"
-    else: e.fail(n, "a tuple is not done yet")
+    else: e.fail(n, "a tuple of no type")
   of nkStmtListExpr:
     # (what comes before the value runs first)
     for i in 0 ..< n.len - 1: e.stmt(n[i])
@@ -407,12 +463,12 @@ proc expr(e: var Emitter; n: PNode): string =
       let f = n[i]
       if f.kind != nkExprColonExpr or f[0].kind != nkSym:
         e.fail(f, "an object's field given by no name")
-      fields.add "." & fieldName(f[0].sym) & " = " & e.expr(f[1])
+      fields.add "." & memberName(n.typ, f[0].sym) & " = " & e.expr(f[1])
     "((" & name & "){" & (if fields.len == 0: "0" else: fields.join(", ")) & "})"
   of nkDotExpr:
     if n[1].kind != nkSym or n[1].sym.kind != skField:
       e.fail(n, "a field of no symbol")
-    e.expr(n[0]) & "." & fieldName(n[1].sym)
+    e.expr(n[0]) & "." & memberName(n[0].typ, n[1].sym)
   of nkCheckedFieldExpr: e.fail(n, "a field of an object's case is not done yet")
   of nkIfExpr, nkIfStmt, nkCaseStmt, nkBlockExpr, nkBlockStmt:
     # (a value made by statements: into a temporary, first)
@@ -435,7 +491,7 @@ proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
   let t = s.typ.skipTypes({tyGenericInst, tyAlias, tySink})
   if value == nil or value.kind == nkEmpty:
     # Nim's variables start out zeroed
-    if t.kind in {tyArray, tyObject}: e.ln e.decl(s.typ, name, n) & " = {0};"
+    if t.kind in {tyArray, tyObject, tyTuple}: e.ln e.decl(s.typ, name, n) & " = {0};"
     else: e.ln e.decl(s.typ, name, n) & " = 0;"
   elif t.kind == tyArray:
     e.ln e.decl(s.typ, name, n) & ";"
@@ -515,8 +571,38 @@ proc branches(e: var Emitter; n: PNode; each: proc (e: var Emitter; b: PNode)) =
     dec e.fn.ind
     e.ln "}"
 
+proc pairsLoop(e: var Emitter; n: PNode) =
+  ## `for i, x in a`, over an array: its indexes and items.
+  let call = n[2]
+  let a = call[1].typ.skipTypes(abstractVar + {tyGenericInst, tyAlias})
+  if a.kind != tyArray: e.fail(n, "a `for` over a `" & typeToString(a) & "` is not done yet")
+  let len = toInt64(lengthOrd(e.conf, a))
+  let first = toInt64(firstOrd(e.conf, a.indexType))
+  let (k, p) = (e.tmp, e.tmp)
+  let (iv, xv) = (n[0].sym, n[1].sym)
+  let item = a.elementType
+  e.ln "{"
+  inc e.fn.ind
+  e.ln e.decl(item, "*" & p, n) & " = " & e.expr(call[1]) & ";"
+  e.ln "for (Py_ssize_t " & k & " = 0; " & k & " < " & $len & "; " & k & "++) {"
+  e.ln "  " & e.decl(iv.typ, e.localName(iv), n) & " = " &
+    e.castTo(iv.typ, k & " + " & $first, n) & ";"
+  if xv.typ.kind in {tyVar, tyLent}:
+    e.ln "  " & e.decl(item, "*" & e.localName(xv), n) & " = &" & p & "[" & k & "];"
+  else:
+    e.ln "  " & e.decl(item, e.localName(xv), n) & " = " & p & "[" & k & "];"
+  e.body(n[3])
+  e.ln "}"
+  dec e.fn.ind
+  e.ln "}"
+
 proc forStmt(e: var Emitter; n: PNode) =
   ## A `for` over system's iterators of numbers and of an array's items.
+  if n.len == 4 and n[0].kind == nkSym and n[1].kind == nkSym and
+      n[2].kind in nkCallKinds and n[2][0].kind == nkSym and
+      n[2][0].sym.name.s in ["pairs", "mpairs"]:
+    e.pairsLoop(n)
+    return
   if n.len != 3 or n[0].kind != nkSym: e.fail(n, "a `for` of several variables is not done yet")
   let v = n[0].sym
   let call = n[1]
@@ -564,6 +650,18 @@ proc forStmt(e: var Emitter; n: PNode) =
     dec e.fn.ind
     e.ln "}"
     return
+  of "range":
+    if not fromCy(it): e.fail(n, "a `for` over `range` is not done yet")
+    # Python's: up to `stop`, or down to it by a step below zero
+    let (a, b) = if call.len == 2: ("0", e.expr(call[1]))
+                 else: (e.expr(call[1]), e.expr(call[2]))
+    let step = if call.len > 3: e.expr(call[3]) else: "1"
+    let st = e.tmp
+    e.ln "for (Py_ssize_t " & k & " = (Py_ssize_t)" & a & ", " & stop &
+      " = (Py_ssize_t)" & b & ", " & st & " = (Py_ssize_t)" & step & "; " &
+      st & " > 0 ? " & k & " < " & stop & " : " & k & " > " & stop & "; " &
+      k & " += " & st & ") {"
+    e.ln "  " & e.decl(v.typ, name, n) & " = " & e.castTo(v.typ, k, n) & ";"
   else: e.fail(n, "a `for` over `" & it.name.s & "` is not done yet")
   e.body(n[2])
   e.ln "}"
@@ -577,6 +675,16 @@ proc stmt(e: var Emitter; n: PNode) =
   of nkLetSection, nkVarSection:
     for d in n:
       if d.kind == nkCommentStmt: continue
+      if d.kind == nkVarTuple:
+        # `let (a, b) = value`: each from its item of the value
+        let t = e.tmp
+        e.ln e.decl(d[^1].typ, t, d) & " = " & e.expr(d[^1]) & ";"
+        for i in 0 ..< d.len - 2:
+          if d[i].kind != nkSym: e.fail(d, "a tuple's item into no symbol")
+          let v = d[i].sym
+          if v.name.s == "_": continue
+          e.ln e.decl(v.typ, e.localName(v), d) & " = " & t & ".f" & $i & ";"
+        continue
       if d.kind != nkIdentDefs or d.len != 3:
         e.fail(d, "unpacking in a declaration is not done yet")
       var target = d[0]
@@ -657,14 +765,73 @@ proc hasPragma(s: PSym; names: openArray[string]): bool =
         (if head.kind == nkSym: head.sym.name.s else: head.ident.s) in names:
       return true
 
-type Kind = enum kInt, kFloat, kBool, kOther
+type Kind = enum kInt, kFloat, kBool, kTuple, kOther
 
 proc kindOf(t: PType): Kind =
   case t.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind
   of tyInt .. tyInt64, tyUInt .. tyUInt64, tyChar, tyEnum: kInt
   of tyFloat .. tyFloat64: kFloat
   of tyBool: kBool
+  of tyTuple: kTuple
   else: kOther
+
+proc box(e: var Emitter; t: PType; c: string; n: PNode): string
+proc unbox(e: var Emitter; t: PType; o, dst, fail: string; n: PNode): string
+
+proc tupleHelpers(e: var Emitter; t: PType; n: PNode): string =
+  ## The tuple's struct, and the C functions that make a Python tuple of
+  ## one and convert one back, as Cython does a ctuple.
+  let tt = t.skipTypes(abstractRange + {tyGenericInst, tyAlias})
+  result = e.cType(tt, n)
+  if result in e.helpers: return
+  e.helpers.incl result
+  let k = tt.kidsLen
+  var b = @["static PyObject *__ntc_box_" & result & "(" & result & " v) {",
+    "  PyObject *it[" & $k & "] = {0}, *r = NULL;"]
+  for i in 0 ..< k:
+    b.add "  if (!(it[" & $i & "] = " & e.box(tt[i], "v.f" & $i, n) & ")) goto done;"
+  b.add "  r = PyTuple_Pack(" & $k & ", " &
+    (block: (var xs: seq[string]; (for i in 0 ..< k: xs.add "it[" & $i & "]"); xs.join(", "))) & ");"
+  b.add "  done:"
+  for i in 0 ..< k: b.add "  Py_XDECREF(it[" & $i & "]);"
+  b.add "  return r;\n}"
+  var u = @["static int __ntc_unbox_" & result & "(PyObject *o, " & result & " *out) {",
+    "  if (__ntc_ctuple_check(o, " & $k & ") < 0) return -1;"]
+  for i in 0 ..< k:
+    u.add "  " & e.unbox(tt[i], "PyTuple_GetItem(o, " & $i & ")", "out->f" & $i,
+      "return -1", n)
+  u.add "  return 0;\n}"
+  e.protos.add "static PyObject *__ntc_box_" & result & "(" & result & " v);"
+  e.protos.add "static int __ntc_unbox_" & result & "(PyObject *o, " & result & " *out);"
+  e.bodies.add b.join("\n")
+  e.bodies.add u.join("\n")
+
+proc box(e: var Emitter; t: PType; c: string; n: PNode): string =
+  ## A new Python object of the C value `c` (NULL, with an exception set,
+  ## when Python has no memory for it).
+  case kindOf(t)
+  of kInt: "__NTC_FROM_INT(" & e.cType(t, n) & ", " & c & ")"
+  of kFloat: "PyFloat_FromDouble((double)" & c & ")"
+  of kBool: "PyBool_FromLong(" & c & ")"
+  of kTuple: "__ntc_box_" & e.tupleHelpers(t, n) & "(" & c & ")"
+  of kOther: e.fail(n, "a `" & typeToString(t) & "` for Python is not done yet")
+
+proc unbox(e: var Emitter; t: PType; o, dst, fail: string; n: PNode): string =
+  ## The statement that converts the object `o` to `dst`, as Cython does,
+  ## or does `fail`.
+  let ct = e.cType(t, n)
+  case kindOf(t)
+  of kInt: "__NTC_AS_INT(" & ct & ", " & o & ", " & dst & ", " & fail & ");"
+  of kFloat:
+    "{ double __ntc_d = PyFloat_AsDouble(" & o & "); if (__ntc_d == -1 && " &
+      "PyErr_Occurred()) " & fail & "; " & dst & " = (" & ct & ")__ntc_d; }"
+  of kBool:
+    "{ int __ntc_b = PyObject_IsTrue(" & o & "); if (__ntc_b < 0) " & fail &
+      "; " & dst & " = __ntc_b; }"
+  of kTuple:
+    "if (__ntc_unbox_" & e.tupleHelpers(t, n) & "(" & o & ", &" & dst &
+      ") < 0) " & fail & ";"
+  of kOther: e.fail(n, "a `" & typeToString(t) & "` from Python is not done yet")
 
 proc emitWrapper(e: var Emitter; s: PSym) =
   ## A def proc's Python function: its arguments parsed and converted as
@@ -684,20 +851,9 @@ proc emitWrapper(e: var Emitter; s: PSym) =
     let v = "__ntc_v" & $i
     let ct = e.cType(p.typ, t.n[i])
     L.add "  " & e.decl(p.typ, v, t.n[i]) & ";"
+    discard ct
     let o = "__ntc_a[" & $(i - 1) & "]"
-    var c: string
-    case kindOf(p.typ)
-    of kInt:
-      c = "__NTC_AS_INT(" & ct & ", " & o & ", " & v & ", goto __ntc_Lerr);"
-    of kFloat:
-      c = v & " = (" & ct & ")PyFloat_AsDouble(" & o & "); if (" & v &
-        " == -1 && PyErr_Occurred()) goto __ntc_Lerr;"
-    of kBool:
-      c = "{ int __ntc_t = PyObject_IsTrue(" & o & "); if (__ntc_t < 0) goto __ntc_Lerr; " &
-        v & " = __ntc_t; }"
-    of kOther:
-      e.fail(p.ast, "a def proc's parameter of `" & typeToString(p.typ) &
-        "` is not done yet")
+    var c = e.unbox(p.typ, o, v, "goto __ntc_Lerr", t.n[i])
     if hasDefault:
       let saved = e.fn
       let d = e.expr(p.ast)
@@ -726,15 +882,8 @@ proc emitWrapper(e: var Emitter; s: PSym) =
     body.add "  " & call & ";"
     body.add "  return Py_NewRef(Py_None);"
   else:
-    let rt = e.cType(ret, s.ast)
     body.add "  { " & e.decl(ret, "__ntc_r", s.ast) & " = " & call & ";"
-    case kindOf(ret)
-    of kInt: body.add "    return __NTC_FROM_INT(" & rt & ", __ntc_r); }"
-    of kFloat: body.add "    return PyFloat_FromDouble((double)__ntc_r); }"
-    of kBool: body.add "    return PyBool_FromLong(__ntc_r); }"
-    of kOther:
-      e.fail(s.ast, "a def proc's result of `" & typeToString(ret) &
-        "` is not done yet")
+    body.add "    return " & e.box(ret, "__ntc_r", s.ast) & "; }"
   body.add "  __ntc_Lerr:;"
   body.add "  __ntc_traceback(" & cstr(s.name.s) & ", " & line & ");"
   body.add "  return NULL;"
@@ -766,9 +915,10 @@ proc topLevel*(conf: ConfigRef; n: PNode; inWhen = false): PNode =
       let r = topLevel(conf, c, inWhen)
       if r != nil: return r
   of nkWhenStmt:
-    for b in n:
-      let r = topLevel(conf, b[^1], true)
-      if r != nil: return r
+    if not statementsOnly(n):   # (one of statements is a proc's)
+      for b in n:
+        let r = topLevel(conf, b[^1], true)
+        if r != nil: return r
   elif inWhen and n.kind notin topLevelDeclarations: return n
 
 proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
@@ -799,13 +949,7 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
   for s in symbols:
     if s.kind notin {skProc, skFunc}: continue
     if sfImportc in s.flags:
-      # a C function: its header declares it (as Nim includes it: a name
-      # in "" or <> is used as it is)
-      if s.annex != nil and s.annex.path != nil and
-          s.annex.path.kind in {nkStrLit .. nkTripleStrLit}:
-        let h = s.annex.path.strVal
-        let inc = if h.len > 0 and h[0] in {'"', '<'}: h else: "\"" & h & "\""
-        if inc notin e.headers: e.headers.add inc
+      e.addHeader(s)   # (a C function: its header declares it)
       continue
     if s.magic != mNone or s.ast == nil or s.ast.len <= bodyPos: continue
     if s.isGenericRoutine or s.ast[genericParamsPos].kind != nkEmpty:
