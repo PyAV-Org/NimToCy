@@ -1568,9 +1568,8 @@ static PyObject *__ntc_super(PyObject *cls, PyObject *self) {
 
 /* tp_new of a class whose base is not one of ours: the base's own */
 static PyObject *__ntc_base_new(PyTypeObject *base, PyTypeObject *t, PyObject *args, PyObject *kwds) {
-  newfunc f = (newfunc)PyType_GetSlot(base, Py_tp_new);
   if (base == &PyBaseObject_Type) return ((allocfunc)PyType_GetSlot(t, Py_tp_alloc))(t, 0);
-  return f(t, args, kwds);
+  return ((newfunc)PyType_GetSlot(base, Py_tp_new))(t, args, kwds);
 }
 
 static void __ntc_base_dealloc(PyTypeObject *base, PyObject *o) {
