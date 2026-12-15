@@ -408,7 +408,10 @@ proc genWrapper(g: Gen; fi: FuncInfo) =
     $nkwonly & ", " & cstr(required) & ", __ntc_a, " &
     (if fi.vararg.len > 0: "&__ntc_va" else: "NULL") & ", " &
     (if fi.kwarg.len > 0: "&__ntc_vk" else: "NULL") & ") < 0"
-  if n > 0 and nkwonly == 0 and fi.vararg.len == 0 and fi.kwarg.len == 0:
+  if n == 0 and fi.vararg.len == 0 and fi.kwarg.len == 0:
+    # nothing to take: parsed only to say what was given too many
+    g.chk("(__ntc_kwnames || __ntc_nargs != 0) && " & parse, line)
+  elif n > 0 and nkwonly == 0 and fi.vararg.len == 0 and fi.kwarg.len == 0:
     # the usual call, every argument by position: no parsing
     var copies: seq[string]
     for i in 0 ..< n: copies.add "__ntc_a[" & $i & "] = __ntc_args[" & $i & "];"
