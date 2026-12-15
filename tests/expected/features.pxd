@@ -70,6 +70,12 @@ cdef class Dial:
 
 ctypedef void (*LogCallback)(int level, va_list args) noexcept nogil
 
+cdef class Stepper:
+    cdef int n
+
+cdef class Walker:
+    cdef int n
+
 cpdef Square newSquare(double side, str name=*)
 cpdef long long sumTo(int n)
 cdef object bump(object x, object flag, object m)

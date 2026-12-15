@@ -954,3 +954,37 @@ from cpython/memoryview import PyMemoryView_FromObject, PyMemoryView_Check
 proc viewOf(o: PyObject): PyObject {.def.} =
   result = PyMemoryView_FromObject(o)
   assert PyMemoryView_Check(result)
+
+# len() of a memory view
+proc viewLen(o: PyObject): int {.def.} =
+  let v: MemoryView[Const[uint8]] = o
+  if csize_t(len(v)) < 2:
+    raise ValueError(&"too short: {len(v)}")
+  len(v)
+
+# A method two classes have, one as an iterator: of a value of either, a
+# loop over it is Python's own lookup.
+type
+  Stepper* = ref object of RootObj
+    n: cint
+  Walker* = ref object of RootObj
+    n: cint
+
+proc walk(self: Stepper): PyList {.def.} =
+  result = PyList()
+  result.add 1
+
+iterator steppers(self: Walker, args: varargs[PyObject]): PyObject {.def.} =
+  for a in args:
+    yield a
+
+iterator walk(self: Walker, args: varargs[PyObject]): PyObject {.def.} =
+  for s in self.steppers(*args):
+    for x in s.walk():
+      yield x
+
+# a C string compared with an object: as the object Cython makes of it
+proc sameName(p: ptr Const[cchar]; value: PyObject): bool =
+  p != nil and p == value and value == p
+
+proc namedLike(value: PyObject): bool {.def.} = sameName("abc", value)

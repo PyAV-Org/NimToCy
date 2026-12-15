@@ -197,6 +197,9 @@ proc `==`*(a: string; b: bool): bool {.error: "type mismatch: a `str` is never e
 proc `==`*(a: bool; b: string): bool {.error: "type mismatch: a `bool` is never equal to a `str`".}
 # (but any Python object may be a `str`)
 proc `==`*(a: string; b: PyObject): bool = discard
+proc `==`*(a: ptr cchar; b: PyObject): bool = discard
+  ## a C string and an object: the string as Cython makes it one
+proc `==`*(a: PyObject; b: ptr cchar): bool = discard
 proc `==`*(a: string; b: PyDyn): bool = discard
 proc `==`*(a: PyDyn; b: string): bool = discard
 proc `==`*[T: PyInt | PyFloat | PyBool | PyBytes | PyList | PyDict | PySet | PyTuple](a: string; b: T): bool {.error: "type mismatch: a `str` is never equal to another of Python's builtin types".}
@@ -659,6 +662,8 @@ template `.()`*(s: char; field: untyped; args: varargs[untyped]): PyDyn =
   pyResult()
 proc `not`*[T: enum](x: T): cint = discard   ## `flags and not FLAG`: C's `~`
 proc pyView*[T](x: auto): ptr UncheckedArray[T] = discard
+proc len*[T](v: ptr UncheckedArray[T]): int = discard
+  ## `len(v)` of a memory view: its first dimension, as Python's
   ## `let v: MemoryView[T] = obj`, which the checker writes as
   ## `= pyView[T] obj`: the buffer of a Python object, or of a class's.
 # (`view = obj` of a view declared before: a converter cannot be of any

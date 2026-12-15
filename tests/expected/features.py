@@ -1227,3 +1227,39 @@ def viewOf(o: object):
     result: object = PyMemoryView_FromObject(o)
     assert PyMemoryView_Check(result)
     return result
+
+
+def viewLen(o: object) -> cython.Py_ssize_t:
+    v: cython.const[uint8_t][:] = o
+    if cython.cast(cython.size_t, len(v)) < 2:
+        raise ValueError(f"too short: {len(v)}")
+    return len(v)
+
+
+@cython.cclass
+class Stepper:
+    def walk(self):
+        result: list = list()
+        result.append(1)
+        return result
+
+
+@cython.cclass
+class Walker:
+    def steppers(self, *args):
+        for a in args:
+            yield a
+
+    def walk(self, *args):
+        for s in self.steppers(*args):
+            for x in s.walk():
+                yield x
+
+
+@cython.cfunc
+def sameName(p: cython.pointer[cython.const[cython.char]], value: object) -> c_bool:
+    return p != cython.NULL and p == value and value == p
+
+
+def namedLike(value: object) -> c_bool:
+    return sameName("abc", value)

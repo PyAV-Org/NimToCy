@@ -302,3 +302,17 @@ else:
 
 
 assert bytes(f.viewOf(b"abc")) == b"abc"
+
+
+assert f.viewLen(b"abcd") == 4
+try:
+    f.viewLen(b"a")
+except ValueError as e:
+    assert str(e) == "too short: 1", e
+else:
+    raise AssertionError
+assert list(f.Walker().walk(f.Stepper(), f.Stepper())) == [1, 1]
+
+
+assert f.namedLike(b"abc") is True
+assert f.namedLike(b"x") is False

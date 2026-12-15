@@ -978,9 +978,10 @@ proc sharedMembers(mods: var seq[Module]; root: string) =
   for m in mods:
     for (name, _) in m.classes: classNames.incl name
   var owners: Table[string, HashSet[string]]
+  var iters: HashSet[string]   # (a name that is an iterator of a class)
   for m in mods:
     for n in m.tree:
-      if n.kind in {nkProcDef, nkFuncDef, nkMethodDef} and
+      if n.kind in {nkProcDef, nkFuncDef, nkMethodDef, nkIteratorDef} and
           n[paramsPos].kind == nkFormalParams and n[paramsPos].len > 1 and
           n[paramsPos][1].kind == nkIdentDefs and
           n[paramsPos][1][^2].kind == nkIdent and
@@ -990,6 +991,7 @@ proc sharedMembers(mods: var seq[Module]; root: string) =
         if name.len > 0 and name.allCharsInSet(IdentChars):
           owners.mgetOrPut(name, initHashSet[string]()).incl(
             n[paramsPos][1][^2].ident.s)
+          if n.kind == nkIteratorDef: iters.incl name
   var names: seq[string]
   for name, classes in owners:
     if classes.len > 1: names.add name
@@ -1001,6 +1003,11 @@ proc sharedMembers(mods: var seq[Module]; root: string) =
     text.add "when not compiles(" & written(name) & "(PyDyn())):\n" &
       "  proc " & written(name) & "*(self: PyDyn; args: " &
       "varargs[PyObject, toPy]): PyDyn {.used, discardable.} = discard\n"
+    if name in iters and name notin ["items", "pairs"]:
+      # (and so is a loop over it: Nim would take a class's iterator first.
+      # cy.nim has a loop over any value's `items` and `pairs` already.)
+      text.add "iterator " & written(name) & "*(self: PyDyn; args: " &
+        "varargs[PyObject, toPy]): PyDyn {.used.} = discard\n"
   createDir(root)
   writeFile(root / "nimtocy_shared.nim", text)
   for m in mods.mitems: m.shared = true
