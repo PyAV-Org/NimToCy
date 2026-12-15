@@ -171,6 +171,9 @@ type
     decls: seq[Hoisted]
     used: HashSet[string]
     globals: HashSet[string]   ## names declared `global`
+    assignedGlobals: seq[string]
+      ## the module's variables the proc assigns, which Python must be
+      ## told are global
     ret: CyType
     usesResult: bool
     tmpCounter: int
@@ -5359,6 +5362,12 @@ proc checkAssignable(t: var Translator; target: PNode) =
     case n.kind
     of nkIdent, nkAccQuoted:
       let s = t.lookup(identText(n))
+      let k = norm(identText(n))
+      if n == target and t.fn.active and s != nil and s.kind == syVar and
+          s == t.globals.getOrDefault(k) and k notin t.fn.globals and
+          s.outName notin t.fn.assignedGlobals and
+          not (1 .. t.scopes.high).toSeq.anyIt(k in t.scopes[it]):
+        t.fn.assignedGlobals.add s.outName   # a module's variable, rebound
       if s != nil and s.kind == syParam and s.typ != nil and s.typ.byRef:
         return   # a `var` parameter: the caller's variable
       if s != nil and s.kind == syParam and s.sink:
@@ -6371,6 +6380,8 @@ proc emitProc(t: var Translator; info: ProcInfo; ind: int) =
       if leading == i and not words(value).anyIt(it in declType and
           it notin folded): inc leading
     for w in words(line): seen.incl w
+  if t.fn.assignedGlobals.len > 0:
+    t.emit(ind + 1, "global " & t.fn.assignedGlobals.join(", "))
   # the declarations that open the body stay ahead of the bare ones
   t.lines.add bodyLines[0 ..< leading]
   if leading > 0: bodyLines.delete(0 .. leading - 1)

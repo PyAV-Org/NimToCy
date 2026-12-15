@@ -1,0 +1,9 @@
+import plain as p
+
+assert p.walk(0) == 0 and p.walk(4) == 16
+assert p.callCount() == 2
+assert p.countDown(3) == ((0 * 2 + 3) * 2 + 2) * 2 + 1
+assert p.capped(4) == 4 and p.capped(40) == 10
+assert [p.hue(c) for c in range(3)] == [0, 120, 240]
+assert p.sumRow() == (0 + 0) + (1 + 1) + (2 + 4)
+print("plain: all checks passed")
