@@ -1793,9 +1793,6 @@ proc collectProc(t: var Translator; n: PNode; pushed: Table[string, PNode];
           "class, as Cython requires; mark " & owner.name &
           " {.final.}, or make the method cdef")
       info.decorators.add "@cython.final"
-    of "cdivision":
-      t.fail(n, "`{.cdivision.}` is gone: `div` and `mod` are C's " &
-        "already, as Nim's are")
     of "binding": info.decorators.add "@cython.binding(True)"
     of "property": info.decorators.add "@property"
     of "classmethod":
