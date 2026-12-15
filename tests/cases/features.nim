@@ -941,3 +941,9 @@ proc delInTry(c: bool): PyObject {.def.} =
   except ValueError:
     discard
   x
+
+# a list's own methods, and a subclass's
+proc indexOf(xs: PyList; x: PyObject): PyObject {.def.} = xs.index(x)
+
+when not defined(nimcheck):
+  proc noSuchMethod(xs: PyList): PyObject {.def.} = xs.frobnicate()

@@ -91,6 +91,14 @@ typedef PyObject *(*__ntc_fastfn)(PyObject *, PyObject *const *, Py_ssize_t, PyO
 /* Methods of a str and a dict that C does in one call, as Cython has them.
    Any other object (a subclass, or None) is asked for its method by name,
    with Python's own errors. */
+/* args[0].name(args[1:]) of a builtin type tp: its own method um, when
+   args[0] is a tp and not a subclass's (which may have its own) */
+static PyObject *__ntc_call_meth(PyObject *um, PyTypeObject *tp, PyObject *name,
+                                 PyObject *const *args, size_t n, PyObject *kw) {
+  if (um && Py_IS_TYPE(args[0], tp)) return PyObject_Vectorcall(um, args, n, kw);
+  return PyObject_VectorcallMethod(name, args, n, kw);
+}
+
 static PyObject *__ntc_callm(PyObject *name, PyObject *o, PyObject *a, PyObject *b) {
   PyObject *v[3] = {o, a, b};
   return PyObject_VectorcallMethod(name, v, 1 + (a != NULL) + (b != NULL), NULL);

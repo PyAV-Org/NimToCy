@@ -894,10 +894,18 @@ proc methodCall(g: Gen; e: Expr; obj: Val; meth: string): Val =
   else:
     let (vals, kw) = g.pyArgs(e, @[])
     let t = g.newTmp(objTy)
+    var tobj = ""
+    for (b, tn) in builtinTypeObjs:
+      if b == obj.ty.builtin: tobj = tn
+    # (of a list, a dict and the like: the type's own method, which it asks
+    # for once, as Cython does; a subclass's is asked for by name)
+    let call = if tobj.len > 0:
+        "__ntc_call_meth(" & g.typeMethod(obj.ty.builtin, meth) & ", &" & tobj &
+          ", " & g.name(meth) & ", "
+      else: "PyObject_VectorcallMethod(" & g.name(meth) & ", "
     g.ln "{ PyObject *__ntc_a[" & $(vals.len + 1) & "] = {" &
-      (@[obj.c] & vals.mapIt(it.c)).join(", ") & "}; " & t &
-      " = PyObject_VectorcallMethod(" & g.name(meth) & ", __ntc_a, " &
-      $(e.list.len + 1) & ", " & kw & "); }"
+      (@[obj.c] & vals.mapIt(it.c)).join(", ") & "}; " & t & " = " & call &
+      "__ntc_a, " & $(e.list.len + 1) & ", " & kw & "); }"
     g.chk("!" & t, e.line)
     for i in countdown(vals.high, 0): g.release(vals[i])
     result = Val(c: t, ty: objTy, tmp: t, owned: true)

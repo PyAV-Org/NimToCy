@@ -174,6 +174,23 @@ proc konst(g: Gen; kind: char; s: string): string =
 
 proc name(g: Gen; s: string): string = g.konst('n', s)
 
+const builtinTypeObjs = {"list": "PyList_Type", "dict": "PyDict_Type",
+  "str": "PyUnicode_Type", "bytes": "PyBytes_Type", "set": "PySet_Type",
+  "tuple": "PyTuple_Type", "bytearray": "PyByteArray_Type"}
+
+proc typeMethod(g: Gen; builtin, meth: string): string =
+  ## A builtin type's own method, looked up once when the module starts (or
+  ## NULL, for one the type has not: the call then asks by name)
+  let key = "M" & builtin & "." & meth
+  if key in g.consts: return g.consts[key]
+  result = "__ntc_k" & $g.consts.len
+  g.consts[key] = result
+  var tobj = ""
+  for (b, t) in builtinTypeObjs:
+    if b == builtin: tobj = t
+  g.setup.add result & " = PyObject_GetAttr((PyObject *)&" & tobj & ", " &
+    g.name(meth) & "); if (!" & result & ") PyErr_Clear();"
+
 proc kwTuple(g: Gen; names: seq[string]): string =
   let key = "T" & names.join(",")
   if key in g.consts: return g.consts[key]

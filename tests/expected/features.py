@@ -1212,3 +1212,11 @@ def delInTry(c: c_bool):
     except ValueError:
         pass
     return x
+
+
+def indexOf(xs: list, x: object):
+    return xs.index(x)
+
+
+def noSuchMethod(xs: list):
+    return xs.frobnicate()

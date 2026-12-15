@@ -277,3 +277,25 @@ except ValueError:
 else:
     raise AssertionError
 assert f.delInTry(False) == 3 and unbound(f.delInTry, True)
+
+
+class Indexed(list):
+    def index(self, x):
+        return "own"
+
+
+assert f.indexOf([3, 4, 5], 5) == 2
+if f.__file__.endswith(".abi3t.so"):
+    assert f.indexOf(Indexed([1]), 1) == "own"
+try:
+    f.indexOf([1], 9)
+except ValueError:
+    pass
+else:
+    raise AssertionError
+try:
+    f.noSuchMethod([1])
+except AttributeError as e:
+    assert "frobnicate" in str(e), e
+else:
+    raise AssertionError
