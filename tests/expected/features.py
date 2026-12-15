@@ -1011,3 +1011,28 @@ class Countdown:
 
 def countdownName():
     return Countdown.__qualname__
+
+
+@cython.cclass
+class Dial:
+    @staticmethod
+    def fresh(turns: cython.int):
+        """A dial turned `turns` times.
+
+        >>> Dial.fresh(2).turned
+        2
+        """
+        result: Dial = Dial()
+        result.turns = turns
+        return result
+
+    @property
+    def turned(self) -> cython.int:
+        """How many times it was turned.
+
+        >>> Dial.fresh(3).turned
+        3
+
+        :type: int
+        """
+        return self.turns

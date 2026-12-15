@@ -116,6 +116,8 @@ type
     pyGlobals: HashSet[string]         ## names the module itself binds
     classes: seq[ClassInfo]            ## its extension types, in order
     classNodes: Table[string, Stmt]
+    statics: Table[string, seq[FuncInfo]]  ## an extension type's static
+                                           ## methods, by its name
     modVars: seq[Entity]               ## C variables the .py alone declares
     counter: int
     structConv: HashSet[string]

@@ -95,6 +95,13 @@ proc directive(prog: Program; text: string): string =
     case value
     of "ascii", "default", "utf8", "utf-8": prog.cStringUtf8 = true
     else: return "c_string_encoding is ascii or utf8, not: " & parts[1]
+  of "autotestdict", "autotestdict.cdef", "autotestdict.all":
+    if value notin ["true", "false"]:
+      return parts[0] & " is True or False, not: " & parts[1]
+    case parts[0]
+    of "autotestdict": prog.noTestDict = value == "false"
+    of "autotestdict.cdef": prog.testDictCdef = value == "true"
+    else: prog.testDictAll = value == "true"
   of "language_level", "binding", "embedsignature", "auto_pickle",
       "emit_code_comments", "freethreading_compatible":
     discard   # (nothing they change here)

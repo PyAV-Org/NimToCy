@@ -386,6 +386,7 @@ The input is the translator's own output, so the semantics are the ones describe
 
 - `-I:DIR` names a directory of `.pxd` files that the run does not generate, like `cython -I`.
 - `--directive:c_string_type=str --directive:c_string_encoding=utf8` are Cython's directives of those names: a `char *` becomes a `str`, and a `str` a `char *`.
+- As Cython does, each module has a `__test__` of the docstrings with examples (`autotestdict`, which `--directive:autotestdict=False` turns off), so doctest finds the examples of an extension type's properties.
 - Tracebacks cite the generated `.py`, by function and line.
 
 What differs from a module that Cython compiled:

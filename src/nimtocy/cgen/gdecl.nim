@@ -1022,6 +1022,10 @@ proc genClass(g: Gen; cls: ClassInfo; node: Stmt) =
       continue
     if fi.name in slotNames or fi.name in unarySlots or fi.name in richOps:
       continue
+    if fi.isStatic:
+      # set when the type is made (see `classInit`)
+      g.statics.mgetOrPut(cls.name, @[]).add fi
+      continue
     var isBin = false
     for stem in binarySlots.keys:
       if fi.name in ["__" & stem & "__", "__r" & stem & "__", "__i" & stem & "__"]:
@@ -1116,6 +1120,11 @@ proc classInit(g: Gen; cls: ClassInfo): seq[string] =
   result.add "  if (!" & T & ") return -1;"
   result.add "  " & offVar(cls) & " = __ntc_data_offset(" & T & ");"
   result.add "  if (" & offVar(cls) & " < 0) return -1;"
+  for fi in g.statics.getOrDefault(cls.name):
+    let doc = docOf(fi.node.body)
+    result.add "  if (__ntc_add_static(" & T & ", __ntc_func_new(" & fi.cwrap &
+      ", " & g.name(fi.name) & ", " & g.konst('s', fi.qual) & ", " &
+      (if doc.len > 0: g.konst('s', doc) else: "NULL") & ", NULL)) < 0) return -1;"
   if cls.base != nil:
     result.add "  memcpy(&__ntc_V_" & mang & ", " &
       (if cls.base.defined: "&__ntc_V_" & cls.base.mang
@@ -1135,6 +1144,79 @@ proc classInit(g: Gen; cls: ClassInfo): seq[string] =
 
 # ---------------------------------------------------------------------------
 # the module
+
+proc testDict(g: Gen; module: Module): string =
+  ## Cython's `__test__` (its autotestdict directive): of each function and
+  ## method whose docstring has examples (`>>>`), "path (line n)": the
+  ## docstring. doctest finds there what it would not otherwise, such as
+  ## the examples of an extension type's property. "" when the module
+  ## binds `__test__` itself.
+  const excluded = ["__cinit__", "__dealloc__", "__richcmp__", "__nonzero__",
+    "__bool__", "__len__", "__contains__"]
+  if g.prog.noTestDict: return ""
+  var kv: seq[string]
+  var own = false
+  proc binds(e: Expr): bool =
+    e != nil and ((e.kind == ekName and e.s == "__test__") or
+      e.list.anyIt(binds(it)))
+  proc walk(body: seq[Stmt]; cls: Stmt) =
+    for s in body:
+      case s.kind
+      of skFuncDef:
+        if s.name == "__test__" and cls == nil: own = true
+        if s.body.anyIt(it.kind == skGlobal and "__test__" in it.names):
+          own = true
+        let doc = docOf(s.body)
+        if doc.len == 0 or not (g.prog.testDictAll or ">>>" in doc): continue
+        var fi: FuncInfo
+        var path = s.name
+        if cls == nil:
+          fi = g.funcs.getOrDefault(s.name)
+        elif g.classNodes.getOrDefault(cls.name) == cls:
+          for key in [cls.name & "." & s.name, cls.name & "." & s.name & "="]:
+            let m = g.methods.getOrDefault(key)
+            if m != nil and m.node == s: fi = m
+          if fi != nil and fi.isProperty:
+            path = cls.name & "." & s.name & ".__get__"
+          elif fi != nil and fi.setterOf.len > 0:
+            path = cls.name & "." & fi.setterOf & ".__set__"
+          elif s.name in excluded: continue
+          else: path = cls.name & "." & s.name
+        else: path = cls.name & "." & s.name
+        if fi != nil and fi.node == s and fi.kind == fkCfunc and
+            not (g.prog.testDictCdef or g.prog.testDictAll):
+          continue
+        # (the line of its first decorator, as Cython's position of it)
+        let line = if s.decorators.len > 0: s.decorators[0].line else: s.line
+        kv.add g.konst('s', path & " (line " & $line & ")")
+        kv.add g.konst('s', doc)
+      of skClassDef:
+        if s.name == "__test__" and cls == nil: own = true
+        walk(s.body, s)
+      of skAssign:
+        if cls == nil and s.targets.anyIt(binds(it)): own = true
+      of skAnnAssign, skAugAssign, skFor:
+        if cls == nil and binds(s.target): own = true
+        walk(s.body, cls); walk(s.orelse, cls)
+      of skImport, skImportFrom:
+        if cls == nil and s.aliases.anyIt((if it.asname.len > 0: it.asname
+                                           else: it.name) == "__test__"):
+          own = true
+      of skIf, skWhile:
+        walk(s.body, cls); walk(s.orelse, cls)
+      of skTry:
+        walk(s.body, cls)
+        for h in s.handlers: walk(h.body, cls)
+        walk(s.orelse, cls); walk(s.finalbody, cls)
+      of skWith:
+        if cls == nil and s.items.anyIt(binds(it.vars)): own = true
+        walk(s.body, cls)
+      else: discard
+  walk(module.body, nil)
+  if own: return ""
+  if kv.len == 0: return "  if (__ntc_set_tests(NULL, 0) < 0) return -1;"
+  "  {\n    PyObject *__ntc_kv[] = {" & kv.join(", ") & "};\n" &
+    "    if (__ntc_set_tests(__ntc_kv, " & $kv.len & ") < 0) return -1;\n  }"
 
 proc collect(g: Gen; module: Module) =
   ## What the module declares for C, before any of it is compiled.
@@ -1487,6 +1569,8 @@ proc compileModule*(prog: Program; modName, pySrc, pyFile: string): string =
     o.add "  if (PyDict_SetItemString(__ntc_d, \"__doc__\", " & docConst &
       ") < 0) return -1;"
   o.add execBody
+  let tests = g.testDict(module)
+  if tests.len > 0: o.add tests
   o.add "  return 0;"
   o.add "  __ntc_Lret:;"
   o.add "  return 0;"

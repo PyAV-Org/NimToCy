@@ -108,3 +108,13 @@ assert list(f.Countdown(3)) == [3, 2, 1]
 assert f.Countdown(4)(2) == 8 and f.Countdown(7) // 2 == 3
 assert format(f.Countdown(1), "x") == "countdown:x"
 assert f.countdownName() == "Countdown"
+
+# doctest finds the examples of a static method (which knows its module)
+# and of a property (in the module's `__test__`), as in Cython's build
+import doctest
+fresh = f.Dial.__dict__["fresh"]
+assert type(fresh) is staticmethod and fresh.__func__.__module__ == "features"
+assert sorted(k.split(" (line ")[0] for k in f.__test__) == [
+    "Dial.fresh", "Dial.turned.__get__"]
+r = doctest.testmod(f)
+assert r.failed == 0 and r.attempted == 3, r

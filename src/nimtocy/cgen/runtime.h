@@ -944,6 +944,33 @@ static PyObject *__ntc_func_new(__ntc_fastfn fn, PyObject *name, PyObject *qualn
 }
 #define __NTC_CLOSURE(f) (__NTC_BOX(__NTC_FUNC(f)->closure)->data)
 
+/* Gives an extension type the static method f (a reference it takes):
+   `staticmethod(f)`, of a function that knows its module, as Cython's
+   does. (One of the method table's has a `__module__` of None.) */
+static int __ntc_add_static(PyObject *type, PyObject *f) {
+  PyObject *sm = NULL, *cls;
+  int r = -1;
+  if (!f) return -1;
+  cls = PyObject_GetAttrString(__ntc_builtins, "staticmethod");
+  if (cls) sm = __ntc_call1(cls, f);
+  if (sm) r = PyObject_SetAttr(type, __NTC_FUNC(f)->name, sm);
+  Py_XDECREF(sm); Py_XDECREF(cls); Py_DECREF(f);
+  return r;
+}
+
+/* The module's `__test__`, as Cython's autotestdict makes it: n keys and
+   values, in turn. */
+static int __ntc_set_tests(PyObject *const *kv, Py_ssize_t n) {
+  PyObject *t = PyDict_New();
+  Py_ssize_t i;
+  int r = 0;
+  if (!t) return -1;
+  for (i = 0; i + 1 < n && r == 0; i += 2) r = PyDict_SetItem(t, kv[i], kv[i + 1]);
+  if (r == 0) r = PyDict_SetItemString(__ntc_d, "__test__", t);
+  Py_DECREF(t);
+  return r;
+}
+
 /* ---- generators ------------------------------------------------------ */
 
 /* resume(frame, sent): the next value, or NULL: it raised, or has ended

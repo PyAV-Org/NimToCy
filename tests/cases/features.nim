@@ -764,3 +764,23 @@ proc `=call`(self: Countdown; by: cint): cint = self.left * by
 proc `=floordiv`(self: Countdown; other: cint): cint = self.left div other
 proc `=format`(self: Countdown; spec: PyStr): PyStr = "countdown:" & spec
 proc countdownName(): PyObject {.def.} = Countdown.`=qualname`
+
+# doctest finds the examples of a static method, and of an extension type's
+# property (in the module's `__test__`)
+type Dial* = ref object of RootObj
+  turns: cint
+
+proc fresh(cls: typedesc[Dial]; turns: cint): Dial {.def, staticmethod.} =
+  ## A dial turned `turns` times.
+  ##
+  ## >>> Dial.fresh(2).turned
+  ## 2
+  result = Dial()
+  result.turns = turns
+
+proc turned(self: Dial): cint {.def, property.} =
+  ## How many times it was turned.
+  ##
+  ## >>> Dial.fresh(3).turned
+  ## 3
+  self.turns

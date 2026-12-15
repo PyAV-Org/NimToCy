@@ -112,6 +112,8 @@ type
     cStringStr*: bool           ## Cython's c_string_type=str: a `char *`
                                 ## becomes a str, not bytes
     cStringUtf8*: bool          ## c_string_encoding=utf8: and a str a `char *`
+    noTestDict*: bool           ## autotestdict=False: no `__test__`
+    testDictCdef*, testDictAll*: bool  ## autotestdict.cdef, autotestdict.all
 
   CgenError* = object of CatchableError
 
