@@ -551,6 +551,55 @@ fail:
 }
 
 /* `a, *rest, z = seq`: out has before + 1 + after places */
+/* for k, v in d.items(), as Cython has it: an exact dict is walked with
+   PyDict_Next, which is told by a length of 0 or more, and anything else
+   (a subclass of dict, say) through its items' iterator */
+static PyObject *__ntc_items_iter(PyObject *o, PyObject *meth, Py_ssize_t *len) {
+  PyObject *r, *it;
+  if (PyDict_CheckExact(o)) {
+    *len = PyDict_Size(o);
+    return Py_NewRef(o);
+  }
+  *len = -1;
+  r = PyObject_VectorcallMethod(meth, &o, 1, NULL);
+  if (!r) return NULL;
+  it = PyObject_GetIter(r);
+  Py_DECREF(r);
+  return it;
+}
+
+/* its next key and value: 1, or 0 at the end, or -1 */
+static int __ntc_items_next(PyObject *src, Py_ssize_t len, Py_ssize_t *pos,
+                            PyObject **k, PyObject **v) {
+  PyObject *kk, *vv;
+  int r;
+  if (len < 0) {
+    PyObject *item, *u[2];
+    r = PyIter_NextItem(src, &item);
+    if (r <= 0) return r;
+    r = __ntc_unpack(item, 2, u);
+    Py_DECREF(item);
+    if (r < 0) return -1;
+    *k = u[0];
+    *v = u[1];
+    return 1;
+  }
+  /* (under the dict's lock, which a free-threaded Python asks of
+     PyDict_Next: its items are borrowed until they are taken) */
+  Py_BEGIN_CRITICAL_SECTION(src);
+  if (PyDict_Size(src) != len) r = -1;
+  else {
+    r = PyDict_Next(src, pos, &kk, &vv);
+    if (r) {
+      *k = Py_NewRef(kk);
+      *v = Py_NewRef(vv);
+    }
+  }
+  Py_END_CRITICAL_SECTION();
+  if (r < 0) PyErr_SetString(PyExc_RuntimeError, "dictionary changed size during iteration");
+  return r;
+}
+
 static int __ntc_unpack_star(PyObject *seq, Py_ssize_t before, Py_ssize_t after, PyObject **out) {
   PyObject *l = PySequence_List(seq);
   Py_ssize_t n, i;

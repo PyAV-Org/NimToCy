@@ -860,3 +860,16 @@ when not defined(nimcheck):
 # d[k] of a dict: a subclass's __missing__, and None, as Python has them
 proc lookedUp(d: PyDict; k: PyObject): PyObject {.def.} = d[k]
 proc itemAt(xs: PyList; i: int): PyObject {.def.} = xs[i]
+
+# for k, v in d.items(): an exact dict's own, a subclass's items(), and a
+# dict that grows on the way
+proc itemPairs(d: PyDict; stopAt: PyObject): PyList {.def.} =
+  result = PyList()
+  for k, v in d:
+    if k == stopAt:
+      break
+    result.add (k, v)
+
+proc growWhileWalking(d: PyDict) {.def.} =
+  for k, v in d:
+    d[$k & "!"] = v

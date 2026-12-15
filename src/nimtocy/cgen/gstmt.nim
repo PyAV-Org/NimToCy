@@ -465,6 +465,44 @@ proc forLoop(g: Gen; target, iter: Expr; line: int; body: proc ();
     if orelse.len > 0: g.stmts(orelse)
     g.ln brk & ":;"
     return
+  # a dict's items, walked with PyDict_Next as Cython walks them: a tuple
+  # for each pair is not made (its keys or values alone are walked faster
+  # by its iterator)
+  if iter.kind == ekCall and iter.list.len == 0 and iter.names.len == 0 and
+      iter.a.kind == ekAttr and iter.a.s == "items" and
+      g.typeOf(iter.a.a).builtin == "dict" and target.kind in {ekTuple, ekList} and
+      target.list.len == 2 and target.list.allIt(it.kind != ekStarred):
+    let d = g.toObj(g.expr(iter.a.a), line)
+    let n = g.newTmp(ssizeTy)
+    let pos = g.newTmp(ssizeTy)
+    let src = g.objTmp("__ntc_items_iter(" & d.c & ", " & g.name("items") &
+      ", &" & n & ")", line)
+    g.release(d)
+    g.ln pos & " = 0;"
+    g.flush()
+    let k = g.newTmp(objTy)
+    let v = g.newTmp(objTy)
+    let r = g.newTmp(intT)
+    g.freeTmp(r, intT)
+    g.open "for (;;) {"
+    g.ln r & " = __ntc_items_next(" & src.c & ", " & n & ", &" & pos & ", &" & k &
+      ", &" & v & ");"
+    g.chk(r & " < 0", line)
+    g.ln "if (!" & r & ") break;"
+    g.assignTo(target.list[0], Val(c: k, ty: objTy, tmp: k, owned: true), line)
+    g.assignTo(target.list[1], Val(c: v, ty: objTy, tmp: v, owned: true), line)
+    g.flush()
+    g.fn.loops.add Loop(brk: brk, cont: cont, cleanups: g.fn.cleanups.len)
+    body()
+    discard g.fn.loops.pop()
+    g.ln cont & ":;"
+    g.close()
+    if orelse.len > 0: g.stmts(orelse)
+    g.ln brk & ":;"
+    g.freeTmp(n, ssizeTy)
+    g.freeTmp(pos, ssizeTy)
+    g.release(src)
+    return
   let iv = g.expr(iter)
   let tl = if target.kind == ekName: g.findLocal(target.s) else: nil
   if tl != nil and tl.ty.isUcs4 and iv.ty.kind == tObj and iv.ty.builtin == "str":

@@ -172,3 +172,23 @@ class Overriding(f.Square):
 
 
 assert f.shapeArea(Overriding()) == 99.0   # a Python subclass's override
+
+
+assert f.itemPairs({1: "a", 2: "b"}, None) == [(1, "a"), (2, "b")]
+assert f.itemPairs({1: "a", 2: "b", 3: "c"}, 2) == [(1, "a")]
+assert f.itemPairs({}, None) == []
+try:
+    f.growWhileWalking({1: 2})
+except RuntimeError as e:
+    assert "changed size" in str(e), e
+else:
+    raise AssertionError
+
+
+class Reversed(dict):
+    def items(self):
+        return reversed(list(super().items()))
+
+
+if f.__file__.endswith(".abi3t.so"):
+    assert f.itemPairs(Reversed({1: "a", 2: "b"}), None) == [(2, "b"), (1, "a")]

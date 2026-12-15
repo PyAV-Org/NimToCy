@@ -1119,3 +1119,17 @@ def lookedUp(d: dict, k: object):
 
 def itemAt(xs: list, i: cython.Py_ssize_t):
     return xs[i]
+
+
+def itemPairs(d: dict, stopAt: object):
+    result: list = list()
+    for k, v in d.items():
+        if k == stopAt:
+            break
+        result.append((k, v))
+    return result
+
+
+def growWhileWalking(d: dict):
+    for k, v in d.items():
+        d[str(k) + "!"] = v
