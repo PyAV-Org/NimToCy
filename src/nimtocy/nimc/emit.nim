@@ -5,7 +5,7 @@
 ## backend's are, on its runtime (cgen/runtime.h).
 
 import std/[strutils, tables, sets]
-import compiler/[ast, options, renderer, types, msgs, int128]
+import compiler/[ast, options, renderer, types, msgs, int128, lineinfos]
 
 const runtimeH = staticRead("../cgen/runtime.h")
 
@@ -27,12 +27,25 @@ type
     headers: seq[string]
     protos, bodies: seq[string]
     exports: seq[string]
+    defs: seq[string]               ## what puts each def proc in the module
+    consts: OrderedTable[string, string]   ## a constant's C variable, by
+                                           ## its kind and text
+    constDefs: seq[string]
     procNames: Table[int, string]   ## a proc's C name, by symbol id
+    lines: Table[string, seq[(string, int)]]
+      ## where each line of a file Nim read is from (see `checkFiles`)
     fn: Fn
 
 proc fail(e: Emitter; n: PNode; msg: string) {.noreturn.} =
   let where = if n != nil: toFileLineCol(e.conf, n.info) & " " else: ""
   raise newException(NimcError, where & "nimc: " & msg)
+
+proc srcLine(e: Emitter; info: TLineInfo): int =
+  ## The line of the source file, where Nim read the checker's copy of it.
+  result = info.line.int
+  let path = toFullPath(e.conf, info.fileIndex)
+  if path in e.lines and result in 1 .. e.lines[path].len:
+    result = e.lines[path][result - 1][1]
 
 proc cstr(s: string): string =
   result = "\""
@@ -136,6 +149,19 @@ proc decl(e: Emitter; t: PType; name: string; n: PNode = nil): string =
     if c.endsWith("*"): c & name else: c & " " & name
 
 proc isVoid(t: PType): bool = t == nil or t.kind == tyVoid
+
+proc konst(e: var Emitter; kind: char; s: string): string =
+  ## The C variable of a constant made when the module starts (see
+  ## `__ntc_make_consts`): 'n' an interned name, 's' a str.
+  let key = kind & s
+  if key in e.consts: return e.consts[key]
+  result =
+    if kind == 'n' and s.len < 60 and s.allCharsInSet({'a'..'z', 'A'..'Z',
+        '0'..'9', '_'}): "__ntc_n_" & s
+    else: "__ntc_k" & $e.consts.len
+  e.consts[key] = result
+  e.constDefs.add "{&" & result & ", '" & kind & "', " & cstr(s) & ", " &
+    $s.len & "},"
 
 # ---------------------------------------------------------------------------
 # names
@@ -428,10 +454,111 @@ proc emitProc(e: var Emitter; s: PSym) =
     e.exports.add "  if (__ntc_export(" & cstr(s.name.s) & ", (void *)" & name &
       ", " & cstr(e.signature(s, "", names = false)) & ") < 0) return -1;"
 
+proc hasPragma(s: PSym; names: openArray[string]): bool =
+  if s.ast == nil or s.ast.len <= pragmasPos: return false
+  for p in s.ast[pragmasPos]:
+    let head = if p.kind == nkExprColonExpr: p[0] else: p
+    if head.kind in {nkSym, nkIdent} and
+        (if head.kind == nkSym: head.sym.name.s else: head.ident.s) in names:
+      return true
+
+type Kind = enum kInt, kFloat, kBool, kOther
+
+proc kindOf(t: PType): Kind =
+  case t.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind
+  of tyInt .. tyInt64, tyUInt .. tyUInt64, tyChar, tyEnum: kInt
+  of tyFloat .. tyFloat64: kFloat
+  of tyBool: kBool
+  else: kOther
+
+proc emitWrapper(e: var Emitter; s: PSym) =
+  ## A def proc's Python function: its arguments parsed and converted as
+  ## Cython's are, the C function called, its result boxed.
+  let name = e.procName(s)
+  let w = name.replace("__ntc_f_", "__ntc_w_")
+  let t = s.typ
+  let n = t.n.len - 1
+  let line = $e.srcLine(s.info)
+  var L: seq[string]
+  var names, required, conv, args: seq[string]
+  for i in 1 .. n:
+    let p = t.n[i].sym
+    names.add "&" & e.konst('n', p.name.s)
+    let hasDefault = p.ast != nil and p.ast.kind != nkEmpty
+    required.add(if hasDefault: "0" else: "1")
+    let v = "__ntc_v" & $i
+    let ct = e.cType(p.typ, t.n[i])
+    L.add "  " & e.decl(p.typ, v, t.n[i]) & ";"
+    let o = "__ntc_a[" & $(i - 1) & "]"
+    var c: string
+    case kindOf(p.typ)
+    of kInt:
+      c = "__NTC_AS_INT(" & ct & ", " & o & ", " & v & ", goto __ntc_Lerr);"
+    of kFloat:
+      c = v & " = (" & ct & ")PyFloat_AsDouble(" & o & "); if (" & v &
+        " == -1 && PyErr_Occurred()) goto __ntc_Lerr;"
+    of kBool:
+      c = "{ int __ntc_t = PyObject_IsTrue(" & o & "); if (__ntc_t < 0) goto __ntc_Lerr; " &
+        v & " = __ntc_t; }"
+    of kOther:
+      e.fail(p.ast, "a def proc's parameter of `" & typeToString(p.typ) &
+        "` is not done yet")
+    if hasDefault:
+      let saved = e.fn
+      let d = e.expr(p.ast)
+      e.fn = saved
+      c = "if (" & o & ") { " & c & " } else " & v & " = " & d & ";"
+    conv.add "  " & c
+    args.add v
+  let ret = t.returnType
+  var head: seq[string]
+  head.add "static PyObject **const __ntc_an_" & w[8 .. ^1] & "[] = {" &
+    (if n == 0: "NULL" else: names.join(", ")) & "};"
+  head.add "static PyObject *" & w & "(PyObject *__ntc_self, PyObject *const *__ntc_args, Py_ssize_t __ntc_nargs, PyObject *__ntc_kwnames) {"
+  head.add "  PyObject *__ntc_a[" & $max(n, 1) & "];"
+  let parse = "__ntc_parse(" & cstr(s.name.s) & ", __ntc_args, __ntc_nargs, __ntc_kwnames, __ntc_an_" &
+    w[8 .. ^1] & ", 0, " & $n & ", 0, " & cstr(required.join) & ", __ntc_a, NULL, NULL) < 0"
+  var body = head & L
+  if n == 0:
+    body.add "  if (__ntc_unlikely((__ntc_kwnames || __ntc_nargs != 0) && " & parse & ")) goto __ntc_Lerr;"
+  else:
+    body.add "  if (__ntc_likely(!__ntc_kwnames && __ntc_nargs == " & $n & ")) {"
+    for i in 0 ..< n: body.add "    __ntc_a[" & $i & "] = __ntc_args[" & $i & "];"
+    body.add "  } else if (__ntc_unlikely(" & parse & ")) goto __ntc_Lerr;"
+  body.add conv
+  let call = name & "(" & args.join(", ") & ")"
+  if ret.isVoid:
+    body.add "  " & call & ";"
+    body.add "  return Py_NewRef(Py_None);"
+  else:
+    let rt = e.cType(ret, s.ast)
+    body.add "  { " & e.decl(ret, "__ntc_r", s.ast) & " = " & call & ";"
+    case kindOf(ret)
+    of kInt: body.add "    return __NTC_FROM_INT(" & rt & ", __ntc_r); }"
+    of kFloat: body.add "    return PyFloat_FromDouble((double)__ntc_r); }"
+    of kBool: body.add "    return PyBool_FromLong(__ntc_r); }"
+    of kOther:
+      e.fail(s.ast, "a def proc's result of `" & typeToString(ret) &
+        "` is not done yet")
+  body.add "  __ntc_Lerr:;"
+  body.add "  __ntc_traceback(" & cstr(s.name.s) & ", " & line & ");"
+  body.add "  return NULL;"
+  body.add "}"
+  e.bodies.add body.join("\n")
+  let qual = e.konst('s', s.name.s)
+  e.defs.add "  { PyObject *f = __ntc_func_new(" & w & ", " & e.konst('n', s.name.s) &
+    ", " & qual & ", NULL, NULL);"
+  e.defs.add "    if (!f || PyDict_SetItem(__ntc_d, " & e.konst('n', s.name.s) &
+    ", f) < 0) { Py_XDECREF(f); return -1; }"
+  e.defs.add "    Py_DECREF(f); }"
+
 proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
-                 modName, file: string): string =
-  ## The C of `module`, whose top-level symbols are `symbols`.
-  var e = Emitter(conf: conf, module: module, modName: modName, file: file)
+                 modName, file: string;
+                 lines: Table[string, seq[(string, int)]]): string =
+  ## The C of `module`, whose top-level symbols are `symbols`. `lines` maps
+  ## the lines of the checker's copies to the source's.
+  var e = Emitter(conf: conf, module: module, modName: modName, file: file,
+    lines: lines)
   for s in symbols:
     if s.kind notin {skProc, skFunc}: continue
     if sfImportc in s.flags:
@@ -447,17 +574,25 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
     if s.isGenericRoutine or s.ast[genericParamsPos].kind != nkEmpty:
       continue   # (made for each use)
     e.emitProc(s)
+    if s.hasPragma(["def", "py", "cpdef"]): e.emitWrapper(s)
   var o: seq[string]
   o.add "/* Generated by nimc from " & file & "; do not edit. */"
   o.add runtimeH
   for h in e.headers: o.add "#include " & h
+  if e.consts.len > 0:
+    var vars: seq[string]
+    for v in e.consts.values: vars.add v
+    o.add "static PyObject *" & vars.join(", *") & ";"
   o.add e.protos
   o.add e.bodies
-  o.add "static __ntc_const __ntc_consts[] = {\n  {NULL, 0, NULL, 0}\n};"
+  o.add "static __ntc_const __ntc_consts[] = {"
+  for d in e.constDefs: o.add "  " & d
+  o.add "  {NULL, 0, NULL, 0}\n};"
   o.add "static int __ntc_exec(PyObject *__ntc_module) {"
   o.add "  if (__ntc_start(__ntc_module, " & cstr(file) & ") < 0) return -1;"
   o.add "  if (__ntc_make_consts(__ntc_consts) < 0) return -1;"
   o.add e.exports
+  o.add e.defs
   o.add "  return 0;\n}"
   let short = modName.split('.')[^1]
   o.add "PyABIInfo_VAR(__ntc_abi);"

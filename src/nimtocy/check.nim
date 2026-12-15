@@ -169,6 +169,9 @@ type
     output*: string         ## the compiler's messages, with the files' own paths
     code*: int              ## its exit code
     failed*: seq[string]    ## the files (absolute paths) that have errors
+    lines*: Table[string, seq[(string, int)]]
+      ## for each file Nim read (by its absolute path), the file and line
+      ## each of its lines is from
 
 proc mirrored(root, file: string): string =
   ## Where the checker's copy of `file` (an absolute path) is, below `root`.
@@ -2447,6 +2450,11 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
       failed.incl m.file
   result.output = lines.join("\n")
   result.code = code
+  for copy, where in origins:
+    var m: seq[(string, int)]
+    for o in where: m.add (o.file, o.line)
+    result.lines[copy] = m
+    result.lines[expandFilename(copy)] = m
   for f in all:
     if f in failed: result.failed.add f
   if code != 0 and result.failed.len == 0:
