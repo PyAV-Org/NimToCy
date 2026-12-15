@@ -183,17 +183,17 @@ Stage 0 lists them and picks one for each.
    keep their operations (done: 80a9203); the `{.c: ...}` pragma, with
    errors and references, on the procs Stages 1 and 2 use. `--check` must
    pass as before.
-1. **C-only code.** Module init, procs on C scalars, pointers, arrays,
-   structs and enums, and `importc`. Target: `cints`, `carrays`. Built
-   (`src/nimc.nim`, `src/nimtocy/nimc/`), with `def` procs over C's
-   numbers; `nimble test` runs `cints`, `carrays`, `scalars` and `plain`
-   with it. Module variables take their value from the typed declaration
-   Nim keeps on each. A check doesn't keep other top-level statements
-   typed, so for `nimc` the checker puts each in a proc of its own
-   (`nimtocyTop…`), which the module calls when it starts. Left: a
-   statement inside a top-level `when` (an error for now), object
-   variants and inheritance, `importc` structs, tuples, and iterators
-   other than system's counting ones and an array's items.
+1. **C-only code.** Done (`src/nimc.nim`, `src/nimtocy/nimc/`). Procs on
+   C scalars, pointers, arrays, structs (ours and a header's), enums and
+   tuples; `importc` procs; `def` procs over C's numbers and tuples of
+   them, converted as Cython converts them; loops over ranges, cy.nim's
+   `range` and arrays. Module variables take their value from the typed
+   declaration Nim keeps on each. A check doesn't keep other top-level
+   statements typed, so for `nimc` the checker puts each (a `when` of
+   statements too) in a proc of its own (`nimtocyTop…`), which the module
+   calls when it starts. `nimble test` runs `cints`, `carrays`, `scalars`
+   and `plain` with it. Not here because the translator has none of them
+   either: object variants, and objects that inherit without `ref`.
 2. **Python objects.** `PyObject`, `PyList`, `PyDict`, `PyStr`, and `def`
    procs with their wrappers. Also exceptions, `{.raises.}`, `try`, `with`,
    f-strings.
