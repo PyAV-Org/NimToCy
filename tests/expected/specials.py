@@ -64,3 +64,15 @@ def sizeOf(b: Bag) -> cython.Py_ssize_t:
 class Tally(Bag):
     def __lt__(self, other: Bag) -> c_bool:
         return self.tag > other.tag
+
+
+def made(t: cython.int):
+    return Bag(t)
+
+
+def madeBy(t: cython.int):
+    return Bag(tag=t)
+
+
+def listOf(b: Bag):
+    return list(b)

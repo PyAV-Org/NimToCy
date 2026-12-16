@@ -1054,7 +1054,11 @@ type PyClassOf*[T] = object
   ## imported from Python, the checker reads `C` where a value is expected
   ## as `CPyClass`, which it declares as a `PyClassOf[C]`.
 
-template `()`*[T](c: PyClassOf[T]; args: varargs[untyped]): T = pyMade(T)
+proc pyMadeBy*[T](cls: typedesc[T]; call: PyDyn): T {.discardable.} = discard
+  ## `C(args)`: `call`, the class's call, which makes a `C`. (It keeps the
+  ## arguments, for a back end to pass.)
+template `()`*[T](c: PyClassOf[T]; args: varargs[untyped]): T =
+  pyMadeBy(T, pyOp(3, c, _, args))
 # (What a class's attribute or method gives is taken for an instance, as an
 # enum's member or an alternate constructor is: still any Python object.
 # One of Python's special names, `C.`=qualname``, is any Python object.)

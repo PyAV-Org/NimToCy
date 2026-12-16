@@ -48,3 +48,9 @@ proc sizeOf*(b: Bag): int {.def.} = len(b)
 type Tally* = ref object of Bag
 
 proc `=lt`(self: Tally; other: Bag): bool = self.tag > other.tag
+
+proc made*(t: cint): Bag {.def.} = Bag(t)
+
+proc madeBy*(t: cint): Bag {.def.} = Bag(tag = t)
+
+proc listOf*(b: Bag): PyList {.def.} = PyList(b)

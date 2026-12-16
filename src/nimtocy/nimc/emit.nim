@@ -719,10 +719,8 @@ proc made(e: var Emitter; n: PNode): string =
   of "set": e.objTmp("PySet_New(NULL)", n)
   of "tuple": e.objTmp("PyTuple_New(0)", n)
   else:
-    let c = e.classOfType(t)
-    if c == nil: e.fail(n, "a new `" & typeToString(t) & "` is not done yet")
-    # (a class's: called, as Python makes one)
-    e.objTmp("PyObject_CallNoArgs(" & c.tyVar & ")", n)
+    # (`C.name(args)` of a class: what it gives is not known)
+    e.fail(n, "a new `" & typeToString(t) & "` is not done yet")
 
 type DynArg = object
   kind: char      ## 'p' positional, 'k' keyword, '*' `*x`, '%' `**x`
@@ -925,6 +923,16 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     return e.unboxed(ret, r, n)
   case s.name.s
   of "pyMade": e.made(n)
+  of "pyMadeBy":
+    # `C(args)`: the class called, as Python makes one; an empty builtin
+    # made at once
+    let args = e.dynArgs(n[2][2])
+    let c = e.classOfType(n.typ)
+    if c != nil: return e.dynCall(c.tyVar, "", "", args, n)
+    if args.len == 0: return e.made(n)
+    let b = builtinOf(n.typ)
+    if b.len == 0: e.fail(n, "a new `" & typeToString(n.typ) & "` is not done yet")
+    e.dynCall(typeObj(b), "", "", args, n)
   of "pyCallMethod": e.callMethod(n)
   of "pyCall": e.dynCall(e.obj(n[1]), "", "", e.dynArgs(n[2]), n)
   of "pyGetAttr":

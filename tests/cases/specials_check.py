@@ -44,4 +44,9 @@ class Sub(m.Bag):
         return 99
 
 assert len(Sub()) == 99 and m.sizeOf(Sub()) == 99
+assert m.made(4).tag == 4 and m.madeBy(6).tag == 6 and m.made(0).tag == 0
+b3 = m.Bag(1)
+b3(5)
+b3(6)
+assert m.listOf(b3) == [5, 6]
 print("specials: all checks passed")
