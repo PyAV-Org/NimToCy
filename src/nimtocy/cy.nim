@@ -1095,16 +1095,18 @@ macro pyAssignEach*(targets, value: untyped): untyped =
   held[0].copyLineInfo(value)
   result.add held
   for i, t in targets:
+    # (`whole[i]` made here, not by `quote`, which binds `[]` to this
+    # module's: a Nim tuple's item is then Nim's, a C value)
+    let item = nnkBracketExpr.newTree(whole, newLit(i))
     if t.kind == nnkIdent:
       let fresh = quote do:
         when not compiles((`t` = default(typeof(`t`)))):
           when `whole` is tuple:
-            var `t` = `whole`[`i`]
+            var `t` = `item`
           else:
             var `t`: PyDyn
       result.add fresh
-    result.add quote do:
-      `t` = `whole`[`i`]
+    result.add nnkAsgn.newTree(t, item)
 
 macro pyAssignOne*(target, value: untyped): untyped =
   ## `name = value`, which the checker writes as `pyAssignOne name, value`
