@@ -68,3 +68,6 @@ proc f(n: cint): cint =
         result += 1
       result += 10
     result += 100
+
+proc results*(n: cint): (cint, cint, cint, cint, cint, cint) {.def.} =
+  (a(n), b(n), c(n), d(n), e(n), f(n))

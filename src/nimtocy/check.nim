@@ -1063,6 +1063,15 @@ proc unpackEdits(m: var Module) =
           source[0].kind == nkDotExpr and source[0][1].kind == nkIdent and
           source[0][1].ident.s == "items":
         nested = true
+      # (`for x in items`, of a variable named `items`, which hides the
+      # iterator Nim calls for it: cy.nim's, by its module's name)
+      if not nested and source.kind == nkIdent and
+          source.ident.s in ["items", "pairs"] and
+          lineOf(source) in 1 .. lines.len and
+          lines[lineOf(source) - 1].continuesWith(source.ident.s, colOf(source) - 1):
+        let it = (if n.len - 2 == 2: "pairs" else: "items")
+        edits.add (lineOf(source), colOf(source) - 1, 0, "cy." & it & "(")
+        edits.add (lineOf(source), colOf(source) - 1 + source.ident.s.len, 0, ")")
       # (`for a in xs` and `for a, b in xs` are Nim's own, of any type)
       if nested or n.len - 2 >= 3:
         let one = n.len - 2 == 1
@@ -1126,7 +1135,11 @@ proc unpackEdits(m: var Module) =
               let stop = closing(lines, tl, tc)
               value = if stop[0] == tl: "default(" &
                 lines[tl - 1][tc .. stop[1]] & ")" else: ""
-            if value.len > 0:
+            if value.len > 0 and said == "bytearray" and vc > 0 and
+                lines[vl - 1][vc - 1] == ' ':
+              # (the error at the `nil`: the call starts there)
+              edits.add (vl, vc - 1, 4, "(pyNilIs" & said & "(); " & value & ")")
+            elif value.len > 0:
               edits.add (vl, vc, 3, "(pyNilIs" & said & "(); " & value & ")")
           var head = def[^2]
           if head.kind == nkBracketExpr and head.len > 1: head = head[0]
@@ -1321,7 +1334,7 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
       for c in n: walk(c, inType)
     of nkIdent:
       if inType and n.ident.s == "bytearray" and textAt(n, "bytearray"):
-        edits.add (lineOf(n), colOf(n) - 1, 9, "PyObject")
+        edits.add (lineOf(n), colOf(n) - 1, 9, "Bytearray")
       elif n.ident.s == "cuchar" and textAt(n, "cuchar"):
         # C's `unsigned char` is a small integer (Nim's is a `char`)
         edits.add (lineOf(n), colOf(n) - 1, 6, "uint8")
@@ -1825,6 +1838,20 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
           let (l, c) = (lineOf(ty[0]), colOf(ty[0]) - 1)
           if l in 1 .. m.lines.len and m.lines[l - 1].continuesWith("typedesc[", c):
             edits.add (l, c, 8, "PyClassOf")
+      if m.topLevelProcs and n[genericParamsPos].kind == nkEmpty and
+          n[bodyPos].kind != nkEmpty and n[pragmasPos].kind == nkPragma and
+          n[pragmasPos].anyIt((if it.kind in {nkExprColonExpr, nkCall} and it.len > 0:
+            it[0] else: it).kind == nkIdent and
+            (if it.kind in {nkExprColonExpr, nkCall} and it.len > 0: it[0]
+             else: it).ident.s in ["def", "py", "cpdef"]):
+        # (for a back end, `auto` in a `def` proc is any Python object, as
+        # the translator has it: else the proc is generic, and Nim types
+        # its body only as it is called)
+        for d in params.sons[1 .. ^1]:
+          if d.kind == nkIdentDefs and d[^2].kind == nkIdent and d[^2].ident.s == "auto":
+            let (l, c) = (lineOf(d[^2]), colOf(d[^2]) - 1)
+            if l in 1 .. m.lines.len and m.lines[l - 1].continuesWith("auto", c):
+              edits.add (l, c, 4, "PyObject")
       block sole:
         # A body that is one expression, when Nim finds a mistake in it,
         # ends Nim's reading of the module ("illformed AST"): with a

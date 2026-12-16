@@ -243,7 +243,7 @@ def _label(obj: object):
     return "item"
 
 
-Item.label = property(_label)
+itemLabel = property(_label)
 
 
 @cython.cfunc

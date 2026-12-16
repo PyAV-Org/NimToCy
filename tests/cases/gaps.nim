@@ -191,7 +191,7 @@ proc styled(self: Item, name: PyStr, kwargs: PyKwargs = nil): Item {.def.} =
 proc `_ label`(obj: PyObject): PyStr {.def.} =
   return "item"
 
-Item.label = property(`_ label`)
+let itemLabel = property(`_ label`)   # (a cdef class takes no new attribute)
 
 proc dressed(self: Item, other: PyObject): PyObject {.def.} =
   let seen: PySetOf[PyStr] = PySet()

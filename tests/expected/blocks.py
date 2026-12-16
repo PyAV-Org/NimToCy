@@ -108,3 +108,7 @@ def f(n: cython.int) -> cython.int:
         if skipped: continue
         result += 100
     return result
+
+
+def results(n: cython.int):
+    return (a(n), b(n), c(n), d(n), e(n), f(n))

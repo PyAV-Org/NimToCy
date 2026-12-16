@@ -806,7 +806,7 @@ def rigged(x: cython.int) -> cython.int:
 @cython.no_gc_clear
 @cython.cclass
 class Keeper:
-    items: list
+    items: object
     loop: list
 
     def __dealloc__(self):

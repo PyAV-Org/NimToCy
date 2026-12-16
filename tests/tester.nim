@@ -262,7 +262,7 @@ block:
       echo "nimc"
       block nimcTests:
         # the cases of `nimc`'s stages so far (see docs/nim-to-c.md)
-        const nimcCases = ["cints", "carrays", "scalars", "plain", "objects", "raising", "calls", "comprehensions", "counters", "dispatch", "specials", "iters", "pyclasses", "statics", "hooks", "pyextras", "docs", "closures", "idioms"]
+        const nimcCases = ["cints", "carrays", "scalars", "plain", "objects", "raising", "calls", "comprehensions", "counters", "dispatch", "specials", "iters", "pyclasses", "statics", "hooks", "pyextras", "docs", "closures", "idioms", "classes", "blocks", "literals", "forms", "gaps", "narrow", "features"]
         let nbuild = getTempDir() / "nimtocy_nimc"
         removeDir(nbuild / "out")
         createDir(nbuild / "out")
@@ -281,7 +281,8 @@ block:
                     "NIMROOT=" & quoteShell(compiler) & " " else: ""
         # (and the modules that use each other, each group in one run)
         const nimcGroups = [@["mods_base", "mods_use"], @["ring_a", "ring_b"],
-          @["shapes", "tiles", "shapes_use"], @["cnums", "cnums_use"]]
+          @["shapes", "tiles", "shapes_use"], @["cnums", "cnums_use"],
+          @["ways", "ways_use"]]
         var groups: seq[seq[string]]
         for name in nimcCases: groups.add @[name]
         groups.add nimcGroups
@@ -290,7 +291,7 @@ block:
           for name in group:
             srcs.add " " & quoteShell(root / "tests/cases" / name & ".nim")
           let (gout, gcode) = execCmdEx(env & quoteShell(nimcExe) &
-            " --outdir:" & quoteShell(nbuild / "out") & srcs)
+            " -d:nimtocyTest --outdir:" & quoteShell(nbuild / "out") & srcs)
           check gcode == 0, "nimc " & group.join(" ")
           if gcode != 0:
             echo gout.indent(8)

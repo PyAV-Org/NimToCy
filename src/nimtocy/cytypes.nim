@@ -19,6 +19,9 @@ type
   PyBool* = ref object of PyObject
   PySlice* = ref object of PyObject   ## `slice`, as `isinstance` tests it
   PyByteArray* = ref object of PyObject   ## `bytearray`, as `isinstance` tests it
+  Bytearray* = PyByteArray
+    ## the type `bytearray`, as the checker writes it (of the same length, so
+    ## that its errors' columns are the source's)
   PyDyn* = ref object of PyObject
     ## what a Python object's attribute, item or call gives: any object,
     ## taken for whatever class is expected of it

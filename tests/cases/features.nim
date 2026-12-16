@@ -615,7 +615,7 @@ proc rigged(x: cint): cint {.def.} =
 # {.noGcClear.}: the GC leaves the fields of a Keeper in a cycle, so
 # `=destroy` may still use them.
 type Keeper {.noGcClear.} = ref object of RootObj
-  items: PyList
+  items: PyObject   # (the list itself, shared: a `PyList` field takes a copy)
   loop: PyList
 
 proc `=destroy`(self: Keeper) =
@@ -897,10 +897,9 @@ proc plusMinus(o: PyObject; c: int): PyTuple {.def.} =
 
 # a str's and a dict's methods
 # (Nim's own find, for a string, is the one --check sees)
-when not defined(nimcheck):
-  proc strCalls(s, x: PyStr): PyTuple {.def.} =
-    (s.startswith(x), s.endswith("z"), s.find(x), s.rfind(x), s.count(x),
-     s.replace(x, "-"), x.join(["a", "b"]), s.split(), s.split(x))
+proc strCalls(s, x: PyStr): PyTuple {.def.} =
+  (s.startswith(x), s.endswith("z"), s.find(x), s.rfind(x), s.count(x),
+   s.replace(x, "-"), x.join(["a", "b"]), s.split(), s.split(x))
 
 proc dictGets(d: PyDict; k: PyObject): PyTuple {.def.} = (d.get(k), d.get(k, 7))
 
@@ -956,8 +955,7 @@ proc delInTry(c: bool): PyObject {.def.} =
 # a list's own methods, and a subclass's
 proc indexOf(xs: PyList; x: PyObject): PyObject {.def.} = xs.index(x)
 
-when not defined(nimcheck):
-  proc noSuchMethod(xs: PyList): PyObject {.def.} = xs.frobnicate()
+proc noSuchMethod(xs: PyList): PyObject {.def.} = xs.frobnicate()
 
 # Cython's cpython.memoryview
 from cpython/memoryview import PyMemoryView_FromObject, PyMemoryView_Check

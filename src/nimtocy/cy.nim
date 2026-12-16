@@ -170,6 +170,8 @@ proc `==`*(a: PyObject; b: bool): bool {.capi: "PyObject_RichCompareBool(#1, #2,
 proc `==`*(a: bool; b: PyObject): bool {.capi: "PyObject_RichCompareBool(#1, #2, Py_EQ)".} = discard
 proc `==`*(a: SomeInteger | SomeFloat; b: PyObject): bool {.capi: "PyObject_RichCompareBool(#1, #2, Py_EQ)".} = discard
   ## (else Nim takes `a` for a `bool`, by `cToBool`)
+proc `<`*(a: SomeInteger | SomeFloat; b: PyObject): bool {.capi: "PyObject_RichCompareBool(#1, #2, Py_LT)".} = discard
+proc `<=`*(a: SomeInteger | SomeFloat; b: PyObject): bool {.capi: "PyObject_RichCompareBool(#1, #2, Py_LE)".} = discard
 proc `==`*[T: enum](a: T; b: bool): bool {.error: "type mismatch: comparison of an integer and a `bool`".}
 proc `==`*[T: enum](a: bool; b: T): bool {.error: "type mismatch: comparison of a `bool` and an integer".}
 proc `==`*[T: enum; P](a: T; b: ptr P): bool {.error: "type mismatch: comparison of an integer and a pointer".}
@@ -553,7 +555,7 @@ proc dict*(args: varargs[PyObject, toPy]): PyDict {.capiBuiltin: "dict".} = disc
 proc list*(args: varargs[PyObject, toPy]): PyList {.capiBuiltin: "list".} = discard
 proc frozenset*(args: varargs[PyObject, toPy]): PyObject {.capiBuiltin: "frozenset".} = discard
 proc bytes*(args: varargs[PyObject, toPy]): PyBytes {.capiBuiltin: "bytes".} = discard
-proc bytearray*(args: varargs[PyObject, toPy]): PyObject {.capiBuiltin: "bytearray".} = discard
+proc bytearray*(args: varargs[PyObject, toPy]): PyByteArray {.capiBuiltin: "bytearray".} = discard
 proc memoryview*(args: varargs[PyObject, toPy]): PyObject {.capiBuiltin: "memoryview".} = discard
 
 converter toFloat*(x: PyObject): float = discard
@@ -1387,11 +1389,18 @@ template pyUnpack*[S](x: tuple): untyped = x   ## (a tuple is Nim's to unpack)
 iterator pairs*[T](a: PyListOf[T]): (int, T) = discard
   ## `enumerate`: an index and an item
 proc add*(a: PyList; x: auto) {.capi: "PyList_Append(#1, #2)".} = discard
-proc keys*(a: PyDict): PyList = discard
-proc values*(a: PyDict): PyList = discard
+proc incl*(a: PySet; x: auto) {.capi: "PySet_Add(#1, #2)".} = discard
+  ## `s.incl x`: Python's `s.add(x)`
+proc excl*(a: PySet; x: auto) {.capi: "(PySet_Discard(#1, #2) < 0 ? -1 : 0)".} = discard
+  ## `s.excl x`: Python's `s.discard(x)`
+proc find*(s, sub: PyStr): int {.capi: "PyUnicode_Find(#1, #2, 0, PY_SSIZE_T_MAX, 1)".} = discard
+  ## `s.find(sub)`, Python's (else system's generic `find` takes a `str`)
+proc keys*(a: PyDict): PyList {.capi: "PyDict_Keys(#1)".} = discard
+proc values*(a: PyDict): PyList {.capi: "PyDict_Values(#1)".} = discard
 proc toTable*[K, V](pairs: openArray[(K, V)]): PyDict = discard
   ## `{k: v, ...}.toTable` is a dict literal.
-proc toTable*(d: PyDict): PyDict = discard
+proc toTable*(d: PyDict): PyDict {.capi: "Py_NewRef(#1)".} = discard
+  ## (the dict literal itself, as the translator writes it)
 
 macro pySpread*(call: varargs[untyped]): untyped =
   ## `f(a, *args, **kwargs)`, which the checker writes as
@@ -1655,15 +1664,22 @@ template global*(names: varargs[untyped]) = discard
   ## `global name`: the proc assigns to the module's variable
 proc pyDelItem*[O, K](o: O; key: K) = discard   ## `del o[key]`
 proc pyDelAttr*[O](o: O; name: static[string]) = discard   ## `del o.name`
+proc pyDelName*[T](x: var T) = discard   ## `del x`, of a local: unbinds it
 macro del*(targets: varargs[untyped]): untyped =
   ## `del o[key]`, `del o.name` (each a call that a back end that reads the
-  ## typed tree, nimc, sees), and `del name`, which only unbinds it.
+  ## typed tree, nimc, sees), and `del name`, which unbinds it.
   result = newStmtList()
   for t in targets:
     if t.kind == nnkBracketExpr and t.len == 2:
       result.add newCall(bindSym"pyDelItem", t[0], t[1])
     elif t.kind == nnkDotExpr and t[1].kind in {nnkIdent, nnkAccQuoted}:
       result.add newCall(bindSym"pyDelAttr", t[0], newLit(pyDynName(t[1])))
+    elif t.kind == nnkIdent:
+      # (of a variable: a module's constant, or a loop's name past it, is
+      # only unbound)
+      let call = newCall(bindSym"pyDelName", t)
+      result.add quote do:
+        when compiles(`call`): `call`
   if result.len == 0: result.add nnkDiscardStmt.newTree(newEmptyNode())
 proc yieldFrom*[T](source: T) = discard
   ## `yield from source` (a call, which a back end that reads the typed
