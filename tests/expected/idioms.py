@@ -364,6 +364,15 @@ def cutAt(data: bytes, k: cython.Py_ssize_t):
     return result
 
 
+def charsAt(data: bytes, i: cython.Py_ssize_t):
+    """`p[i]` of a `ptr cchar`: C's char"""
+    p: cython.pointer[cython.char] = data
+    c: cython.char = p[i]
+    d: cython.char = ord('\x00') if i + 1 >= len(data) else p[i + 1]
+    result: str = f"{cython.cast(cython.Py_ssize_t, c)},{cython.cast(cython.Py_ssize_t, d)}"
+    return result
+
+
 def castLen(data: bytes) -> cython.size_t:
     """`cast[ptr cchar](b)` of bytes: its buffer, as Cython's `<char *>b`"""
     return strlen(cython.cast(cython.pointer[cython.char], data))

@@ -1279,6 +1279,8 @@ converter cEnumToInt*(x: enum): cint = discard        ## an enum is an `int`
 
 proc `[]`*[T](p: ptr T; i: SomeInteger): var T = p[]
   ## C's `p[i]`
+proc `[]`*(p: ptr cchar; i: int): var cchar = p[]
+  ## (C's too: else `PyBytes`'s, by `charsToBytes`, matches `i` better)
 # C's pointer arithmetic: typed as C types it, and no more checked than C
 # checks it (a pointer does not say how much it points at).
 proc `+`*[T](p: ptr T; n: SomeInteger): ptr T = discard
