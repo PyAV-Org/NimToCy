@@ -118,4 +118,20 @@ class Sub2(m.Pt):
     pass
 assert Sub2(x=1).sum() == 8 and type(Sub2(1)) is Sub2
 assert m.Bare().nOf() == 0 and m.Bare(1, k=2).nOf() == 0
+assert m.Sized(3).nk() == 31 and m.Sized(3, k=4).nk() == 34
+s2 = m.Sized2(3, 4)
+assert s2.nk() == 34 and s2.mOf() == 107
+for args, kw in [((), {}), ((1, 2, 3), {}), ((1,), {"w": 2}), (("a",), {})]:
+    for cls in (m.Sized, m.Sized2):
+        try:
+            cls(*args, **kw)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError((cls, args, kw))
+class SubS(m.Sized2):
+    def __init__(self, n, k):
+        super().__init__(n, k)
+        self.extra = 1
+assert SubS(2, 3).mOf() == 105 and SubS(2, k=3).nk() == 23
 print("fastpaths ok")

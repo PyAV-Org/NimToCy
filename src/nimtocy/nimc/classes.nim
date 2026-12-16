@@ -872,6 +872,12 @@ proc classStruct(e: var Emitter; c: ClassInfo) =
     " *)((char *)(o) + __ntc_off_" & c.mang & "))"
   e.typeDefs.add lines.join("\n")
 
+proc kwargsCinit(s: PSym): bool =
+  ## Is `s`, a `=cinit`, of `*args, **kwargs` alone (which takes the
+  ## call's tuple and a dict)?
+  let ps = s.typ.n
+  ps.len == 4 and ps[2].typ.kind == tyVarargs and typeToString(ps[3].typ) == "PyKwargs"
+
 proc emitClass(e: var Emitter; c: ClassInfo) =
   ## The type's slots and spec (see `classInit` for its making).
   let m = c.mang
@@ -887,40 +893,55 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
     L.add "static struct __ntc_vt_" & m & " __ntc_V_" & m & " = {" &
       c.impls.mapIt(if e.homeFile(it) == e.ownFile: e.procName(it) else: "NULL").join(", ") & "};"
 
-  # tp_new: the base's, the fields' objects None, and `=cinit`
-  L.add "static PyObject *__ntc_new_" & m & "(PyTypeObject *t, PyObject *a, PyObject *k) {"
-  if c.base == nil:
-    L.add "  PyObject *o = __ntc_base_new(&PyBaseObject_Type, t, a, k);"
-  else:
-    L.add "  PyObject *o = __ntc_new_" & c.base.mang & "(t, a, k);"
-  L.add "  if (!o) return NULL;"
-  if c.slots.len > 0: L.add "  " & vtab(c, "o") & " = &__ntc_V_" & m & ";"
-  L.add "  {"
-  L.add pdecl
-  for f in c.fields:
-    if f.holds: L.add "  " & p & "->" & fieldName(f) & " = Py_NewRef(Py_None);"
-  L.add "  }"
-  if c.cinit != nil:
-    let w = e.procName(c.cinit).replace("__ntc_f_", "__ntc_w_")
-    # (one that takes `self` alone leaves the arguments to `=init`)
-    let takes = c.cinit.typ.n.len > 2
-    let ps = c.cinit.typ.n
-    if ps.len == 4 and ps[2].typ.kind == tyVarargs and
-        typeToString(ps[3].typ) == "PyKwargs":
-      # (`*args, **kwargs` alone: the call's tuple, and a dict of its own,
-      # as Cython passes them)
-      L.add "  { PyObject *va = a ? Py_NewRef(a) : PyTuple_New(0);"
-      L.add "    PyObject *kw = k ? PyDict_Copy(k) : PyDict_New();"
-      L.add "    int r = va && kw ? " & e.procName(c.cinit) & "(o, va, kw) : -1;"
-      L.add "    Py_XDECREF(va); Py_XDECREF(kw);"
-      L.add "    if (r < 0) { Py_DECREF(o); return NULL; } }"
+  # tp_new: the base's, the fields' objects None, and `=cinit`; and, of
+  # a class whose bases are all this module's, its form of a vectorcall's
+  # arguments (`__ntc_newv_`), for its own vectorcall (see below)
+  var vecNew = true
+  block:
+    var b = c
+    while b != nil:
+      if b.home != e.modName or (b.cinit != nil and kwargsCinit(b.cinit)):
+        vecNew = false
+      b = b.base
+  for vec in (if vecNew: @[false, true] else: @[false]):
+    let (fn, params, args) =
+      if vec: ("__ntc_newv_", "(PyTypeObject *t, PyObject *const *a, Py_ssize_t n, PyObject *k)", "(t, a, n, k)")
+      else: ("__ntc_new_", "(PyTypeObject *t, PyObject *a, PyObject *k)", "(t, a, k)")
+    L.add "static PyObject *" & fn & m & params & " {"
+    if c.base == nil:
+      L.add "  PyObject *o = " & (if vec: "((allocfunc)PyType_GetSlot(t, Py_tp_alloc))(t, 0);"
+        else: "__ntc_base_new(&PyBaseObject_Type, t, a, k);")
     else:
-      L.add "  { PyObject *r = " & (if takes: "__ntc_call_td(" & w & ", o, a, k)"
-        else: w & "(o, NULL, 0, NULL)") & ";"
-      L.add "    if (!r) { Py_DECREF(o); return NULL; }"
-      L.add "    Py_DECREF(r); }"
-  L.add "  return o;"
-  L.add "}"
+      L.add "  PyObject *o = " & fn & c.base.mang & args & ";"
+    L.add "  if (!o) return NULL;"
+    if c.slots.len > 0: L.add "  " & vtab(c, "o") & " = &__ntc_V_" & m & ";"
+    L.add "  {"
+    L.add pdecl
+    for f in c.fields:
+      if f.holds: L.add "  " & p & "->" & fieldName(f) & " = Py_NewRef(Py_None);"
+    L.add "  }"
+    if c.cinit != nil:
+      let w = e.procName(c.cinit).replace("__ntc_f_", "__ntc_w_")
+      # (one that takes `self` alone leaves the arguments to `=init`)
+      let takes = c.cinit.typ.n.len > 2
+      if kwargsCinit(c.cinit):
+        # (`*args, **kwargs` alone: the call's tuple, and a dict of its own,
+        # as Cython passes them)
+        L.add "  { PyObject *va = a ? Py_NewRef(a) : PyTuple_New(0);"
+        L.add "    PyObject *kw = k ? PyDict_Copy(k) : PyDict_New();"
+        L.add "    int r = va && kw ? " & e.procName(c.cinit) & "(o, va, kw) : -1;"
+        L.add "    Py_XDECREF(va); Py_XDECREF(kw);"
+        L.add "    if (r < 0) { Py_DECREF(o); return NULL; } }"
+      else:
+        let call =
+          if not takes: w & "(o, NULL, 0, NULL)"
+          elif vec: w & "(o, a, n, k)"
+          else: "__ntc_call_td(" & w & ", o, a, k)"
+        L.add "  { PyObject *r = " & call & ";"
+        L.add "    if (!r) { Py_DECREF(o); return NULL; }"
+        L.add "    Py_DECREF(r); }"
+    L.add "  return o;"
+    L.add "}"
   slots.add "{Py_tp_new, __ntc_new_" & m & "}"
   if c.init != nil:
     let w = e.procName(c.init).replace("__ntc_f_", "__ntc_w_")
@@ -931,24 +952,20 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
     L.add "  return 0;"
     L.add "}"
     slots.add "{Py_tp_init, __ntc_init_" & m & "}"
-  # tp_vectorcall, as Cython's: `C(args)` of the class itself made and its
-  # `__init__` called of the call's own arguments (of no tuple, no dict),
-  # where no `=cinit` of its takes them; a subclass's is `type`'s call
-  var argFree = true
+  # tp_vectorcall, as Cython's: `C(args)` of the class itself made, by its
+  # `=cinit`s, and its `__init__` called, of the call's own arguments (of
+  # no tuple, no dict); a subclass's is `type`'s call
   var initOf: ClassInfo = nil
   var b = c
   while b != nil:
-    if b.home != e.modName or (b.cinit != nil and b.cinit.typ.n.len > 2):
-      argFree = false
-      break
     if initOf == nil and b.init != nil: initOf = b
     b = b.base
-  if argFree:
+  if vecNew:
     L.add "static PyObject *__ntc_vc_" & m &
       "(PyObject *t, PyObject *const *args, size_t nargsf, PyObject *kwnames) {"
     L.add "  PyObject *o;"
     L.add "  if (t != " & c.tyVar & ") return __ntc_type_vcall(t, args, nargsf, kwnames);"
-    L.add "  o = __ntc_new_" & m & "((PyTypeObject *)t, __ntc_empty_tuple, NULL);"
+    L.add "  o = __ntc_newv_" & m & "((PyTypeObject *)t, args, PyVectorcall_NARGS(nargsf), kwnames);"
     L.add "  if (!o) return NULL;"
     if initOf != nil:
       let w = e.procName(initOf.init).replace("__ntc_f_", "__ntc_w_")

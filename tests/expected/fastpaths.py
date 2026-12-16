@@ -180,3 +180,35 @@ def _Bare_nOf(self: Bare) -> cython.Py_ssize_t:
 def made3(x: cython.Py_ssize_t) -> cython.Py_ssize_t:
     p: Pt3 = Pt3(x)
     return _Pt_sum(p) + p.z
+
+
+@cython.cclass
+class Sized:
+    def __cinit__(self, n: cython.Py_ssize_t, k: cython.Py_ssize_t = 1):
+        self.n = n
+        self.k = k
+
+    def nk(self) -> cython.Py_ssize_t:
+        return _Sized_nk(self)
+
+
+@cython.cfunc
+def _Sized_nk(self: Sized) -> cython.Py_ssize_t:
+    return self.n * 10 + self.k
+
+
+@cython.cclass
+class Sized2(Sized):
+    def __cinit__(self, n: cython.Py_ssize_t, k: cython.Py_ssize_t = 1):
+        self.m = n + k
+
+    def __init__(self, n: cython.Py_ssize_t, k: cython.Py_ssize_t = 1):
+        self.m += 100
+
+    def mOf(self) -> cython.Py_ssize_t:
+        return _Sized2_mOf(self)
+
+
+@cython.cfunc
+def _Sized2_mOf(self: Sized2) -> cython.Py_ssize_t:
+    return self.m

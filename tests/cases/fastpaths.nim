@@ -96,3 +96,17 @@ proc nOf(self: Bare): int {.def.} = self.n
 proc made3(x: int): int {.def.} =
   let p = Pt3(x)
   p.sum() + p.z
+
+# (a `=cinit` of the call's arguments, a base's too, of the vectorcall's)
+type Sized* = ref object of RootObj
+  n*, k*: int
+proc `=cinit`(self: Sized; n: int; k: int = 1) =
+  self.n = n
+  self.k = k
+proc nk(self: Sized): int {.def.} = self.n * 10 + self.k
+
+type Sized2* = ref object of Sized
+  m*: int
+proc `=cinit`(self: Sized2; n: int; k: int = 1) = self.m = n + k
+proc `=init`(self: Sized2; n: int; k: int = 1) = self.m += 100
+proc mOf(self: Sized2): int {.def.} = self.m

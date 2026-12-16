@@ -10,6 +10,15 @@ cdef class Pt3(Pt):
 cdef class Bare:
     cdef Py_ssize_t n
 
+cdef class Sized:
+    cdef Py_ssize_t n
+    cdef Py_ssize_t k
+
+cdef class Sized2(Sized):
+    cdef Py_ssize_t m
+
 cdef Py_ssize_t _Pt_sum(Pt self)
 cdef Py_ssize_t _Pt3_zOf(Pt3 self)
 cdef Py_ssize_t _Bare_nOf(Bare self)
+cdef Py_ssize_t _Sized_nk(Sized self)
+cdef Py_ssize_t _Sized2_mOf(Sized2 self)
