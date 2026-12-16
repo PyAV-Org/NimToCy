@@ -1419,7 +1419,7 @@ proc capiCall(e: var Emitter; n: PNode; s: PSym; pattern: string): string =
   else:
     let t = e.cVar(e.cType(ret, n))
     e.ln t & " = " & code & ";"
-    e.chk(t & " == -1 && PyErr_Occurred()", n)
+    e.chk(t & " == " & e.castTo(ret, "-1", n) & " && PyErr_Occurred()", n)
     t
 
 proc made(e: var Emitter; n: PNode; t: PType = nil): string =
@@ -2452,7 +2452,7 @@ proc resultOf(e: var Emitter; call: string; s: PSym; n: PNode): string =
     e.ln t & " = " & call & ";"
     case ret.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind
     of tyInt .. tyUInt64, tyChar, tyEnum:
-      e.chk(t & " == -1 && PyErr_Occurred()", n)
+      e.chk(t & " == " & e.castTo(ret, "-1", n) & " && PyErr_Occurred()", n)
     else: e.chk("PyErr_Occurred()", n)
     t
 
@@ -4843,7 +4843,7 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
     body.add "  { " & e.decl(ret, "__ntc_r", s.ast) & " = " & call & ";"
     if fallible:
       body.add "    if (" & (case kindOf(ret)
-        of kInt, kFloat: "__ntc_r == -1 && PyErr_Occurred()"
+        of kInt, kFloat: "__ntc_r == " & e.castTo(ret, "-1", s.ast) & " && PyErr_Occurred()"
         else: "PyErr_Occurred()") & ") goto __ntc_Ldone;"
     body.add "    __ntc_res = " & e.box(ret, "__ntc_r", s.ast) & "; }"
   body.add "  goto __ntc_Ldone;"

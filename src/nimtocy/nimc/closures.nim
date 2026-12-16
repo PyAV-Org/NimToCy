@@ -157,6 +157,7 @@ proc closureCall(e: var Emitter; n: PNode): string =
     let v = e.cVar(r)
     e.ln v & " = " & call & ";"
     case ret.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind
-    of tyInt .. tyUInt64, tyChar, tyEnum: e.chk(v & " == -1 && PyErr_Occurred()", n)
+    of tyInt .. tyUInt64, tyChar, tyEnum:
+      e.chk(v & " == " & e.castTo(ret, "-1", n) & " && PyErr_Occurred()", n)
     else: e.chk("PyErr_Occurred()", n)
     v

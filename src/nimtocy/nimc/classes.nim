@@ -1025,7 +1025,7 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
         L.add "  " & e.decl(ret, "r", get.ast) & " = " & call & ";"
         if get.id in e.fallible:
           L.add "  if (" & (case kindOf(ret)
-            of kInt, kFloat: "r == -1 && PyErr_Occurred()"
+            of kInt, kFloat: "r == " & e.castTo(ret, "-1", get.ast) & " && PyErr_Occurred()"
             else: "PyErr_Occurred()") & ") return NULL;"
         L.add "  return " & e.box(ret, "r", get.ast) & ";"
       L.add "}"
