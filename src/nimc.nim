@@ -111,7 +111,7 @@ proc main() =
     if getEnv("NIMC_DUMP").len > 0:
       # (each proc's typed body, as nimc reads it)
       for s in syms:
-        if s.kind in {skProc, skFunc} and s.ast != nil and s.ast.len > bodyPos:
+        if s.kind in {skProc, skFunc, skMethod, skIterator} and s.ast != nil and s.ast.len > bodyPos:
           stderr.writeLine "proc ", s.name.s, ":\n", renderTree(s.ast[bodyPos]).indent(2)
     try:
       emitters.add (f, prepare(run, typed.conf, m, syms,

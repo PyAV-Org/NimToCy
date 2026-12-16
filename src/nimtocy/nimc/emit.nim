@@ -3554,7 +3554,13 @@ proc assignsFirst(body: PNode; sym: PSym): bool =
     var i = 0
     while i < b.len - 1 and b[i].kind in {nkEmpty, nkCommentStmt}: inc i
     b = b[i]
-  b.kind in {nkAsgn, nkFastAsgn} and b[0].kind == nkSym and b[0].sym.id == sym.id
+  proc returns(n: PNode): bool =
+    if n.kind == nkReturnStmt: return true
+    for i in 0 ..< n.safeLen:
+      if returns(n[i]): return true
+  # (not of a value that may return first, as `result = (...; return; x)`)
+  b.kind in {nkAsgn, nkFastAsgn} and b[0].kind == nkSym and b[0].sym.id == sym.id and
+    not returns(b[1])
 
 proc epilogue(e: var Emitter; fallible: bool; what: string; errValue, ret: string) =
   ## The end of a function that holds objects or may raise: where an error

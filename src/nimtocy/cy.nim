@@ -465,6 +465,9 @@ proc pyLit*[T](made: T; items: varargs[PyArg]): T = discard
 proc pyComprehension*[T](made: T): T = discard
   ## What a comprehension makes (its loops are read before it).
 
+proc pyNones*(k: int): PyDyn {.capi: "__ntc_nones($1)".} = discard
+  ## `[nil, ...]`, of `k` Nones: a list of nothing yet
+
 macro `@~`*(lit: untyped): untyped =
   ## A Python literal. The checker writes `@~` before each `[...]`, `{...}`
   ## and comprehension: `[for x in xs: e]`, `{for k, v in d: {k: v}}`,
@@ -477,7 +480,7 @@ macro `@~`*(lit: untyped): untyped =
     var none = true
     for it in lit:
       if it.kind != nnkNilLit: none = false
-    if none: return newCall(bindSym"PyDyn")
+    if none: return newCall(bindSym"pyNones", newLit(lit.len))
   for it in lit:
     # (`[Red: 1, Green: 2]`: Nim's array by its indices)
     if lit.kind == nnkBracket and it.kind == nnkExprColonExpr: return lit
@@ -1003,7 +1006,7 @@ macro pyIfDyn*(e: untyped): untyped =
     for k, other in fitted:
       let v = nnkWhenStmt.newTree(
         nnkElifBranch.newTree(infix(types[k], "is", bindSym"PyDyn"),
-          newCall(ident"default", T)),
+          newCall(ident"pyAs", T, other[^1].copyNimTree)),   # (its value, as a `T`)
         nnkElse.newTree(other[^1]))
       v.copyLineInfo(other[^1])
       other[^1] = v

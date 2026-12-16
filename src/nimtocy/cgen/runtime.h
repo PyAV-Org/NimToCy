@@ -485,6 +485,14 @@ static int __ntc_typetest(PyObject *o, PyObject *tp) {
   return -1;
 }
 
+static PyObject *__ntc_nones(Py_ssize_t k) {
+  /* `[None] * k`: a list of `k` Nones */
+  PyObject *l = PyList_New(k);
+  if (!l) return NULL;
+  for (Py_ssize_t i = 0; i < k; i++) PyList_SetItem(l, i, Py_NewRef(Py_None));
+  return l;
+}
+
 static int __ntc_exacttest(PyObject *o, PyObject *tp) {
   if (o == Py_None || Py_IS_TYPE(o, (PyTypeObject *)tp)) return 0;
   /* (a subclass is taken too: Python's code may hand one over) */
