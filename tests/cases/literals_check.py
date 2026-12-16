@@ -25,4 +25,5 @@ except KeyError as e:
 else:
     raise AssertionError("no KeyError")
 assert literals.grid(2) == {(0, 0): 0, (0, 1): 1, (1, 0): 2, (1, 1): 3}
+assert literals.backslashed() == b"abc\\"
 print("literals ok")

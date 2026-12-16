@@ -95,3 +95,7 @@ def grid(n: cython.int):
         for x in range(n):
             cells[y, x] = y * n + x
     return cells
+
+
+def backslashed():
+    return b"abc\\"

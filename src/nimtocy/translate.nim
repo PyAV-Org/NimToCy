@@ -3291,6 +3291,9 @@ proc bytesLit(s: string): string =
     if s[i] == '\\' and i + 1 < s.len:
       body.add s[i] & s[i+1]
       i += 2
+    elif s[i] == '\\':
+      body.add "\\\\"   # (last: itself, not the closing quote's escape)
+      inc i
     else:
       if s[i] == '"': body.add '\\'
       body.add s[i]
