@@ -235,11 +235,13 @@ proc specialSlots(e: var Emitter; c: ClassInfo; L, slots: var seq[string]) =
   var done: HashSet[string]
   var wrappers: Table[string, string]
   for name, s in c.specials:
-    wrappers[name] = e.procName(s).replace("__ntc_f_", "__ntc_w_")
+    wrappers[name] = if name == "__iter__": e.procName(s)   # (the generator's maker)
+                     else: e.procName(s).replace("__ntc_f_", "__ntc_w_")
   proc has(name: string): bool = name in wrappers
   proc w(name: string): string =
     done.incl name
     wrappers[name]
+  if has("__iter__"): slots.add "{Py_tp_iter, " & w("__iter__") & "}"
   for (name, slot) in unarySlots:
     if has(name):
       L.add "static PyObject *__ntc_sl_" & m & name & "(PyObject *o) { return " &

@@ -46,6 +46,8 @@ type
     unwind: seq[Unwind]
     loops: int
     loopScopes: seq[int]    ## how many statements were open as each loop began
+    gen: bool               ## a generator's: its variables are its frame's
+    resumes: int            ## (a generator's) its `yield`s so far
 
   ClassInfo = ref object
     ## One of the module's classes (see classes.nim).
@@ -383,6 +385,39 @@ proc localName(e: var Emitter; s: PSym): string =
     result = base & "_" & $k
   e.fn.used.incl result
   e.fn.names[id] = result
+
+proc declName(d: string): string =
+  ## The name that a C declaration declares (`int *v_x[3]` is `v_x`).
+  var s = d
+  let eq = s.find(" = ")
+  if eq >= 0: s = s[0 ..< eq]
+  s = s.strip(chars = {';', ' '})
+  let br = s.find('[')
+  if br >= 0: s = s[0 ..< br]
+  var i = s.high
+  while i >= 0 and s[i] in IdentChars: dec i
+  s[i + 1 .. ^1]
+
+proc hoist(e: var Emitter; decl, init: string): string =
+  ## The C that declares a variable, with `init` ("{0}": zeroed). In a
+  ## generator, where it outlives a `yield`, the frame has it, and this
+  ## gives it its value.
+  if not e.fn.gen:
+    return decl & (if init.len > 0: " = " & init else: "") & ";"
+  e.fn.decls.add decl & ";"
+  let name = declName(decl)
+  if init == "{0}": "memset(&" & name & ", 0, sizeof(" & name & "));"
+  elif init.len > 0: name & " = " & init & ";"
+  else: ";"
+
+proc forInit(e: var Emitter; ctype: string; vars: openArray[(string, string)]): string =
+  ## A `for`'s first part, which declares `vars` (the frame's, in a
+  ## generator).
+  var parts: seq[string]
+  for (v, init) in vars:
+    parts.add v & " = " & init
+    if e.fn.gen: e.fn.decls.add ctype & " " & v & ";"
+  (if e.fn.gen: "" else: ctype & " ") & parts.join(", ")
 
 # ---------------------------------------------------------------------------
 # expressions
@@ -1174,7 +1209,7 @@ proc expr(e: var Emitter; n: PNode): string =
   of nkIfExpr, nkIfStmt, nkCaseStmt, nkBlockExpr, nkBlockStmt:
     # (a value made by statements: into a temporary, first)
     let t = e.tmp
-    e.ln e.decl(n.typ, t, n) & ";"
+    e.ln e.hoist(e.decl(n.typ, t, n), "")
     e.assignInto(t, n.typ, n)
     t
   else: e.fail(n, "no C yet for " & $n.kind)
@@ -1205,13 +1240,13 @@ proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
     return
   if value == nil or value.kind == nkEmpty:
     # Nim's variables start out zeroed
-    if t.kind in {tyArray, tyObject, tyTuple}: e.ln e.decl(s.typ, name, n) & " = {0};"
-    else: e.ln e.decl(s.typ, name, n) & " = 0;"
+    if t.kind in {tyArray, tyObject, tyTuple}: e.ln e.hoist(e.decl(s.typ, name, n), "{0}")
+    else: e.ln e.hoist(e.decl(s.typ, name, n), "0")
   elif t.kind == tyArray:
-    e.ln e.decl(s.typ, name, n) & ";"
+    e.ln e.hoist(e.decl(s.typ, name, n), "")
     e.ln "memcpy(" & name & ", " & e.expr(value) & ", sizeof(" & name & "));"
   else:
-    e.ln e.decl(s.typ, name, n) & " = " & e.expr(value) & ";"
+    e.ln e.hoist(e.decl(s.typ, name, n), e.expr(value))
 
 proc branches(e: var Emitter; n: PNode; each: proc (e: var Emitter; b: PNode))
 
@@ -1371,7 +1406,7 @@ proc branches(e: var Emitter; n: PNode; each: proc (e: var Emitter; b: PNode)) =
   ## An `if` or `case`, with `each` for what each branch does.
   if n.kind == nkCaseStmt:
     let sel = e.tmp
-    e.ln e.decl(n[0].typ, sel, n) & " = " & e.expr(n[0]) & ";"
+    e.ln e.hoist(e.decl(n[0].typ, sel, n), e.expr(n[0]))
     var first = true
     for i in 1 ..< n.len:
       let b = n[i]
@@ -1424,7 +1459,7 @@ proc pyLoop(e: var Emitter; src: PNode; vars: seq[PSym]; body, n: PNode) =
   ## A `for` over a Python object, as Python's: an iterator, and each item
   ## it gives, unpacked into several names (each converted to its type).
   for v in vars:
-    if vars.len == 1 and not isPy(v.typ):
+    if vars.len == 1 and not isPy(v.typ) and builtinOf(src.typ) in ["str", "bytes"]:
       e.fail(n, "a `for` over a `str`'s characters is not done yet")
   let iter = e.objVar
   e.push
@@ -1454,7 +1489,7 @@ proc pyLoop(e: var Emitter; src: PNode; vars: seq[PSym]; body, n: PNode) =
   for i, v in vars:
     if isPy(v.typ): e.checked(holders[i], v.typ, n)
     else:
-      e.ln e.decl(v.typ, e.localName(v), n) & ";"
+      e.ln e.hoist(e.decl(v.typ, e.localName(v), n), "")
       e.ln e.unbox(v.typ, holders[i], e.localName(v), e.failGoto(n), n)
   dec e.fn.ind
   e.body(body)
@@ -1476,14 +1511,14 @@ proc pairsLoop(e: var Emitter; n: PNode) =
   let item = a.elementType
   e.ln "{"
   inc e.fn.ind
-  e.ln e.decl(item, "*" & p, n) & " = " & e.expr(call[1]) & ";"
-  e.ln "for (Py_ssize_t " & k & " = 0; " & k & " < " & $len & "; " & k & "++) {"
-  e.ln "  " & e.decl(iv.typ, e.localName(iv), n) & " = " &
-    e.castTo(iv.typ, k & " + " & $first, n) & ";"
+  e.ln e.hoist(e.decl(item, "*" & p, n), e.expr(call[1]))
+  e.ln "for (" & e.forInit("Py_ssize_t", [(k, "0")]) & "; " & k & " < " & $len & "; " & k & "++) {"
+  e.ln "  " & e.hoist(e.decl(iv.typ, e.localName(iv), n),
+    e.castTo(iv.typ, k & " + " & $first, n))
   if xv.typ.kind in {tyVar, tyLent}:
-    e.ln "  " & e.decl(item, "*" & e.localName(xv), n) & " = &" & p & "[" & k & "];"
+    e.ln "  " & e.hoist(e.decl(item, "*" & e.localName(xv), n), "&" & p & "[" & k & "]")
   else:
-    e.ln "  " & e.decl(item, e.localName(xv), n) & " = " & p & "[" & k & "];"
+    e.ln "  " & e.hoist(e.decl(item, e.localName(xv), n), p & "[" & k & "]")
   e.body(n[3])
   e.ln "}"
   dec e.fn.ind
@@ -1520,18 +1555,18 @@ proc forStmt(e: var Emitter; n: PNode) =
   case it.name.s
   of "..<":
     let t = e.decl(v.typ, "", n).strip
-    e.ln "for (" & t & " " & k & " = " & e.expr(call[1]) & ", " & stop & " = " &
-      e.expr(call[2]) & "; " & k & " < " & stop & "; " & k & "++) {"
-    e.ln "  " & e.decl(v.typ, name, n) & " = " & k & ";"
+    e.ln "for (" & e.forInit(t, [(k, e.expr(call[1])), (stop, e.expr(call[2]))]) &
+      "; " & k & " < " & stop & "; " & k & "++) {"
+    e.ln "  " & e.hoist(e.decl(v.typ, name, n), k)
   of "..", "countup", "countdown":
     # (Nim's count in an `int`, past the end, which C would overflow in T)
     let down = it.name.s == "countdown"
     let step = if call.len > 3: e.expr(call[3]) else: "1"
-    e.ln "for (Py_ssize_t " & k & " = (Py_ssize_t)" & e.expr(call[1]) & ", " &
-      stop & " = (Py_ssize_t)" & e.expr(call[2]) & "; " & k &
+    e.ln "for (" & e.forInit("Py_ssize_t", [(k, "(Py_ssize_t)" & e.expr(call[1])),
+      (stop, "(Py_ssize_t)" & e.expr(call[2]))]) & "; " & k &
       (if down: " >= " else: " <= ") & stop & "; " & k &
       (if down: " -= " else: " += ") & "(Py_ssize_t)" & step & ") {"
-    e.ln "  " & e.decl(v.typ, name, n) & " = " & e.castTo(v.typ, k, n) & ";"
+    e.ln "  " & e.hoist(e.decl(v.typ, name, n), e.castTo(v.typ, k, n))
   of "items", "mitems":
     if isPy(call[1].typ):
       e.pyLoop(call[1], @[v], n[2], n)
@@ -1543,16 +1578,16 @@ proc forStmt(e: var Emitter; n: PNode) =
     let item = a.elementType
     e.ln "{"
     inc e.fn.ind
-    e.ln e.decl(item, "*" & p, n) & " = " & e.expr(call[1]) & ";"
-    e.ln "for (Py_ssize_t " & k & " = 0; " & k & " < " & $len & "; " & k & "++) {"
+    e.ln e.hoist(e.decl(item, "*" & p, n), e.expr(call[1]))
+    e.ln "for (" & e.forInit("Py_ssize_t", [(k, "0")]) & "; " & k & " < " & $len & "; " & k & "++) {"
     if v.typ.kind in {tyVar, tyLent}:
       # (`lent T` or `var T`: the item itself, which Nim reads through `[]`)
-      e.ln "  " & e.decl(item, "*" & name, n) & " = &" & p & "[" & k & "];"
+      e.ln "  " & e.hoist(e.decl(item, "*" & name, n), "&" & p & "[" & k & "]")
     elif item.skipTypes({tyGenericInst, tyAlias}).kind == tyArray:
-      e.ln "  " & e.decl(item, name, n) & ";"
+      e.ln "  " & e.hoist(e.decl(item, name, n), "")
       e.ln "  memcpy(" & name & ", " & p & "[" & k & "], sizeof(" & name & "));"
     else:
-      e.ln "  " & e.decl(item, name, n) & " = " & p & "[" & k & "];"
+      e.ln "  " & e.hoist(e.decl(item, name, n), p & "[" & k & "]")
     e.body(n[2])
     e.ln "}"
     dec e.fn.ind
@@ -1565,11 +1600,11 @@ proc forStmt(e: var Emitter; n: PNode) =
                  else: (e.expr(call[1]), e.expr(call[2]))
     let step = if call.len > 3: e.expr(call[3]) else: "1"
     let st = e.tmp
-    e.ln "for (Py_ssize_t " & k & " = (Py_ssize_t)" & a & ", " & stop &
-      " = (Py_ssize_t)" & b & ", " & st & " = (Py_ssize_t)" & step & "; " &
+    e.ln "for (" & e.forInit("Py_ssize_t", [(k, "(Py_ssize_t)" & a),
+      (stop, "(Py_ssize_t)" & b), (st, "(Py_ssize_t)" & step)]) & "; " &
       st & " > 0 ? " & k & " < " & stop & " : " & k & " > " & stop & "; " &
       k & " += " & st & ") {"
-    e.ln "  " & e.decl(v.typ, name, n) & " = " & e.castTo(v.typ, k, n) & ";"
+    e.ln "  " & e.hoist(e.decl(v.typ, name, n), e.castTo(v.typ, k, n))
   else: e.fail(n, "a `for` over `" & it.name.s & "` is not done yet")
   e.body(n[2])
   e.ln "}"
@@ -1923,12 +1958,12 @@ proc stmt0(e: var Emitter; n: PNode) =
       if d.kind == nkVarTuple:
         # `let (a, b) = value`: each from its item of the value
         let t = e.tmp
-        e.ln e.decl(d[^1].typ, t, d) & " = " & e.expr(d[^1]) & ";"
+        e.ln e.hoist(e.decl(d[^1].typ, t, d), e.expr(d[^1]))
         for i in 0 ..< d.len - 2:
           if d[i].kind != nkSym: e.fail(d, "a tuple's item into no symbol")
           let v = d[i].sym
           if v.name.s == "_": continue
-          e.ln e.decl(v.typ, e.localName(v), d) & " = " & t & ".f" & $i & ";"
+          e.ln e.hoist(e.decl(v.typ, e.localName(v), d), t & ".f" & $i)
         continue
       if d.kind != nkIdentDefs or d.len != 3:
         e.fail(d, "unpacking in a declaration is not done yet")
@@ -1937,6 +1972,17 @@ proc stmt0(e: var Emitter; n: PNode) =
       if target.kind != nkSym: e.fail(d, "a declaration of no symbol")
       e.declareLocal(target.sym, d[2], d)
   of nkAsgn, nkFastAsgn, nkSinkAsgn: e.assign(n[0], n[1])
+  of nkYieldStmt:
+    # (a generator's: its value given, and its body left, to go on here)
+    if not e.fn.gen: e.fail(n, "a `yield` outside a class's `items`")
+    inc e.fn.resumes
+    let k = e.fn.resumes
+    e.push
+    e.ln "__ntc_y = Py_NewRef(" & e.obj(n[0]) & ");"
+    e.pop
+    e.ln "__ntc_F->__ntc_state = " & $k & "; return __ntc_y;"
+    e.ln "__ntc_R" & $k & ":;"
+    e.chk("!__ntc_sent", n)   # (an exception thrown in)
   of nkReturnStmt:
     if n[0].kind != nkEmpty:
       if n[0].kind in {nkAsgn, nkFastAsgn, nkSinkAsgn}: e.stmt(n[0])
@@ -2205,6 +2251,71 @@ proc emitProc(e: var Emitter; s: PSym) =
     e.exports.add "  if (__ntc_export(" & cstr(s.name.s) & ", (void *)" & name &
       ", " & cstr(e.signature(s, "", names = false)) & ") < 0) return -1;"
 
+proc emitGenerator(e: var Emitter; s: PSym; cls: ClassInfo) =
+  ## A class's `items` iterator, as Python's `__iter__`: a function that
+  ## makes a generator (the runtime's), whose frame has the iterator's
+  ## variables, and the function that runs its body from one `yield` to
+  ## the next. (Each variable's name is its frame's in that function.)
+  e.fn = Fn(scopes: @[@[]], errLabel: "__ntc_Lerr", sym: s, gen: true, full: true)
+  let name = e.procName(s)
+  let stem = name[8 .. ^1]
+  let t = s.typ
+  if t.n.len != 2: e.fail(s.ast, "a class's `items` of more than `self`")
+  let self = e.localName(t.n[1].sym)
+  e.fn.decls.add "PyObject *" & self & ";"
+  e.fn.objVars.add self
+  e.fn.ind = 1
+  e.stmt(s.ast[bodyPos])
+  let fr = "struct __ntc_fr_" & stem
+  var names: seq[string]
+  var L = @[fr & " {", "  int __ntc_state;"]
+  for d in e.fn.decls:
+    let eq = d.find(" = ")
+    L.add "  " & (if eq >= 0: d[0 ..< eq] & ";" else: d)
+    names.add declName(d)
+  L.add "};"
+  L.add "static int __ntc_tr_" & stem & "(void *__ntc_f, visitproc visit, void *arg) {"
+  L.add "  " & fr & " *__ntc_F = (" & fr & " *)__ntc_f;"
+  for o in e.fn.objVars: L.add "  Py_VISIT(__ntc_F->" & o & ");"
+  L.add "  return 0;"
+  L.add "}"
+  L.add "static void __ntc_cl_" & stem & "(void *__ntc_f) {"
+  L.add "  " & fr & " *__ntc_F = (" & fr & " *)__ntc_f;"
+  for o in e.fn.objVars: L.add "  Py_CLEAR(__ntc_F->" & o & ");"
+  L.add "}"
+  for v in names: L.add "#define " & v & " (__ntc_F->" & v & ")"
+  L.add "static PyObject *__ntc_rs_" & stem & "(void *__ntc_f, PyObject *__ntc_sent) {"
+  L.add "  " & fr & " *__ntc_F = (" & fr & " *)__ntc_f;"
+  L.add "  int __ntc_ln = " & $e.srcLine(s.info) & ";"
+  L.add "  PyObject *__ntc_y;"
+  L.add "  switch (__ntc_F->__ntc_state) {"
+  L.add "    case 0: break;"
+  for i in 1 .. e.fn.resumes: L.add "    case " & $i & ": goto __ntc_R" & $i & ";"
+  L.add "    default: return NULL;"
+  L.add "  }"
+  L.add "  if (!__ntc_sent) goto __ntc_Lerr;"
+  L.add e.fn.lines
+  L.add "  goto __ntc_Lend;"
+  L.add "  __ntc_Lend:;"
+  L.add "  __ntc_F->__ntc_state = -1;"
+  L.add "  return NULL;"
+  L.add "  __ntc_Lerr:;"
+  L.add "  __ntc_F->__ntc_state = -1;"
+  L.add "  __ntc_gen_error();"
+  L.add "  __ntc_traceback(" & cstr(cls.name & ".__iter__") & ", __ntc_ln);"
+  L.add "  return NULL;"
+  L.add "}"
+  for v in names: L.add "#undef " & v
+  L.add "static PyObject *" & name & "(PyObject *self) {"
+  L.add "  " & fr & " *__ntc_F = (" & fr & " *)PyMem_Calloc(1, sizeof(" & fr & "));"
+  L.add "  if (!__ntc_F) return PyErr_NoMemory();"
+  L.add "  __ntc_F->" & self & " = Py_NewRef(self);"
+  L.add "  return __ntc_gen_new(__ntc_rs_" & stem & ", __ntc_F, __ntc_tr_" & stem &
+    ", __ntc_cl_" & stem & ", " & e.konst('n', "__iter__") & ", " &
+    e.konst('s', cls.name & ".__iter__") & ");"
+  L.add "}"
+  e.bodies.add L.join("\n")
+
 proc hasPragma(s: PSym; names: openArray[string]): bool =
   if s.ast == nil or s.ast.len <= pragmasPos: return false
   for p in s.ast[pragmasPos]:
@@ -2442,9 +2553,6 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
         not s.isGenericRoutine and s.ast[genericParamsPos].kind == nkEmpty:
       procs.add s
   e.findClasses(symbols, source)
-  for s in symbols:
-    if s.kind == skIterator and s.name.s == "items" and e.methodClass(s) != nil:
-      e.fail(s.ast, "a class's `items` (`__iter__`) is not done yet")
   for s in procs:
     let c = e.methodClass(s)
     if c == nil: continue
@@ -2472,6 +2580,11 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
   for d in e.fn.decls: init.add "  " & d
   init.add e.fn.lines
   for s in symbols:
+    if s.kind == skIterator and s.name.s == "items" and e.methodClass(s) != nil:
+      # (a class's: Python's `__iter__`)
+      e.emitGenerator(s, e.methodClass(s))
+      e.methodClass(s).specials["__iter__"] = s
+      continue
     if s.kind notin {skProc, skFunc, skMethod} or sfDispatcher in s.flags:
       continue
     if sfImportc in s.flags:

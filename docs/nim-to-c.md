@@ -231,8 +231,10 @@ Stage 0 lists them and picks one for each.
    Special methods (the `specials` case) fill the type's slots, each
    calling the method's Python function as the C backend's do; Nim's
    call of one is Python's operation, as the translator writes it, so a
-   subclass's is found. Still to do: `items` (`__iter__`), the buffer
-   protocol, descriptors, `pow`, Python classes.
+   subclass's is found. A class's `items` (the `iters` case) is
+   `__iter__`, a generator of the runtime's: its variables, and any C
+   variable that may outlive a `yield`, are its frame's. Still to do:
+   the buffer protocol, descriptors, `pow`, Python classes.
 4. **Iterators and closures.** Generators; closures over locals; lambdas.
 5. **Modules.** Imports between modules: C functions and types, imported
    at module start as today. PyAV builds.
