@@ -1675,8 +1675,7 @@ proc apply(lines: var seq[string]; edits: seq[Edit]) =
     lines[l - 1] = lines[l - 1][0 ..< c] & text &
       lines[l - 1][min(c + cut, lines[l - 1].len) .. ^1]
 
-proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string;
-                     typedStatics: bool) =
+proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
   ## Rewrites each module for the classes it uses as values: its own, those
   ## it imports from the others (with their `CPyClass`), and Python's.
   var byFile: Table[string, int]
@@ -1812,14 +1811,13 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string;
           n[paramsPos].kind != nkFormalParams:
         continue
       let params = n[paramsPos]
-      if typedStatics and params.len > 1 and params[1].kind == nkIdentDefs and
+      if params.len > 1 and params[1].kind == nkIdentDefs and
           n[bodyPos].kind != nkEmpty:
         # `cls: typedesc[C]`, of a class of the module's: a static or
         # class method, whose class is a value (`PyClassOf[C]`), which a
         # class method may be given a subclass for. So its body is
         # Nim's to check (a proc of a `typedesc` is a generic one), and
-        # `C.f(x)` calls it. (Only for nimc, which compiles the body: the
-        # translator's check leaves it, unread, as it always has.)
+        # `C.f(x)` calls it.
         let ty = params[1][^2]
         if ty.kind == nkBracketExpr and ty.len == 2 and
             ty[0].kind == nkIdent and ty[0].ident.s == "typedesc" and
@@ -2406,10 +2404,7 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
   sharedMembers(mods, root)
   callbackEdits(mods)
   kwargsEdits(mods)
-  # (NIMTOCY_TYPED_STATICS: the translator's check too, which will be so
-  # once PyAV's static methods check)
-  classesAsValues(mods, imports, root, typedStatics = runner != nil or
-    getEnv("NIMTOCY_TYPED_STATICS").len > 0)
+  classesAsValues(mods, imports, root)
   for c, members in cycles(all, imports):
     let path = root / ("nimtocy_cycle" & $c & ".nim")
     var where: seq[Origin]

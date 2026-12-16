@@ -255,8 +255,6 @@ Stage 0 lists them and picks one for each.
    `super(C, self)`. Docstrings (the `docs` case) are the source's doc
    comments, as the translator reads them. What is left of classes is
    the translator's errors: `=new` and `=del` of an extension type.
-   Typing static methods for the translator's own check waits on PyAV's
-   (`NIMTOCY_TYPED_STATICS` turns it on).
 4. **Iterators and closures.** Generators; closures over locals; lambdas.
 5. **Modules.** Imports between modules: C functions and types, imported
    at module start as today. PyAV builds.
