@@ -83,6 +83,7 @@ assert idioms.applied(21) == 42
 assert idioms.nulAt(b"ab\x00c") == 2
 assert idioms.castLen(b"abc") == 3
 assert idioms.scaled(1.5, 3) == 4
+assert idioms.sameWidth(64, 64) and not idioms.sameWidth(64, 32) and not idioms.sameWidth(1, True + 1)
 assert idioms.isFalse(False) and not idioms.isFalse(0) and not idioms.isFalse(None)
 assert idioms.ownAbs(-2) == 2 and idioms.plainAbs(-3) == 3
 import operator, builtins

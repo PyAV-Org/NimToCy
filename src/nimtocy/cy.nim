@@ -168,6 +168,8 @@ proc `<=`*(a: bool; b: SomeInteger): bool {.error: "type mismatch: comparison of
 # (A Python object and a `bool` compare as Python's; an enum is its integer.)
 proc `==`*(a: PyObject; b: bool): bool {.capi: "PyObject_RichCompareBool(#1, #2, Py_EQ)".} = discard
 proc `==`*(a: bool; b: PyObject): bool {.capi: "PyObject_RichCompareBool(#1, #2, Py_EQ)".} = discard
+proc `==`*(a: SomeInteger | SomeFloat; b: PyObject): bool {.capi: "PyObject_RichCompareBool(#1, #2, Py_EQ)".} = discard
+  ## (else Nim takes `a` for a `bool`, by `cToBool`)
 proc `==`*[T: enum](a: T; b: bool): bool {.error: "type mismatch: comparison of an integer and a `bool`".}
 proc `==`*[T: enum](a: bool; b: T): bool {.error: "type mismatch: comparison of a `bool` and an integer".}
 proc `==`*[T: enum; P](a: T; b: ptr P): bool {.error: "type mismatch: comparison of an integer and a pointer".}

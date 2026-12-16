@@ -284,6 +284,10 @@ proc isFalse*(x: PyObject): bool {.def.} =
   ## `x is false` of an object: Python's `is`
   x is false
 
+proc sameWidth*(w: int64, o: PyObject): bool {.def.} =
+  ## a C integer `==` an object: Python's, not as `bool`s
+  w == o
+
 proc castLen*(data: PyBytes): csize_t {.def.} =
   ## `cast[ptr cchar](b)` of bytes: its buffer, as Cython's `<char *>b`
   strlen(cast[ptr cchar](data))

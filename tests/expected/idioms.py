@@ -390,6 +390,11 @@ def isFalse(x: object) -> c_bool:
     return x is False
 
 
+def sameWidth(w: int64_t, o: object) -> c_bool:
+    """a C integer `==` an object: Python's, not as `bool`s"""
+    return w == o
+
+
 def castLen(data: bytes) -> cython.size_t:
     """`cast[ptr cchar](b)` of bytes: its buffer, as Cython's `<char *>b`"""
     return strlen(cython.cast(cython.pointer[cython.char], data))
