@@ -4986,8 +4986,11 @@ proc varSection(t: var Translator; n: PNode; ind: int) =
           elif rhs.len == 0 and typ != nil and "noinit" notin nd.pragmas and
               stripConst(typ).kind in {tkPrim, tkPtr, tkNamed}:
             # Nim zeroes it, each time; Cython leaves a C local as it was
+            # (cast for a named type: a C enum takes no `0`)
             let dv = defaultValue(typ)
-            if dv.len > 0: t.emit(ind, outName & " = " & dv)
+            if dv.len > 0:
+              t.emit(ind, outName & " = " & (if stripConst(typ).kind == tkNamed:
+                "cython.cast(" & pyAnn(stripConst(typ)) & ", " & dv & ")" else: dv))
         else:
           let outName = t.declareModule(nd.name, if typ != nil: typ else: inferred)
           if n.kind == nkLetSection:

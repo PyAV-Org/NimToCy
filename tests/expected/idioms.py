@@ -676,3 +676,9 @@ def earlyOut() -> cython.Py_ssize_t:
     return 1
     x = 2
     return x
+
+
+def unsetMood() -> cython.int:
+    m: Mood = cython.cast(Mood, 0)
+    result: cython.int = 1 if m == Mood.low else 2
+    return result

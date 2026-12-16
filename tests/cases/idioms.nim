@@ -500,3 +500,8 @@ proc earlyOut*(): int {.def.} =
   var x = 2
   return x
   {.pop.}
+
+# a C enum without a value is its first member, 0 (Cython wants it cast)
+proc unsetMood*(): cint {.def.} =
+  var m: Mood
+  result = (if m == Mood.low: 1 else: 2)
