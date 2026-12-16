@@ -385,6 +385,11 @@ def plainAbs(x: object):
     return abs(x)
 
 
+def isFalse(x: object) -> c_bool:
+    """`x is false` of an object: Python's `is`"""
+    return x is False
+
+
 def castLen(data: bytes) -> cython.size_t:
     """`cast[ptr cchar](b)` of bytes: its buffer, as Cython's `<char *>b`"""
     return strlen(cython.cast(cython.pointer[cython.char], data))

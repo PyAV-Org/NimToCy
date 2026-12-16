@@ -280,6 +280,10 @@ proc ownAbs*(x: PyObject): PyObject {.def.} =
 proc plainAbs*(x: PyObject): PyObject {.def.} =
   builtins.abs(x)
 
+proc isFalse*(x: PyObject): bool {.def.} =
+  ## `x is false` of an object: Python's `is`
+  x is false
+
 proc castLen*(data: PyBytes): csize_t {.def.} =
   ## `cast[ptr cchar](b)` of bytes: its buffer, as Cython's `<char *>b`
   strlen(cast[ptr cchar](data))

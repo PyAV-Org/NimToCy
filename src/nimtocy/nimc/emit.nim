@@ -1541,9 +1541,17 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
   if s.name.s in ["=@=", "!@="] and n.len == 3 and
       not (isPy(n[1].typ) and isPy(n[2].typ)) and
       (not isPy(n[1].typ) or not isPy(n[2].typ)):
-    # (`p is nil` of a C pointer: C's)
+    # (`p is nil` of a C pointer: C's; `o is false` of an object: Python's
+    # `is` of the bool)
+    let objSide = isPy(n[1].typ) or isPy(n[2].typ)
     proc side(e: var Emitter; x: PNode): string =
-      if x.typ.skipTypes(abstractInst).kind == tyNil: "NULL" else: e.expr(x)
+      if x.typ.skipTypes(abstractInst).kind == tyNil: "NULL"
+      elif objSide and not isPy(x.typ) and
+          x.typ.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind == tyBool:
+        if x.kind == nkSym and x.sym.kind == skEnumField:
+          (if x.sym.position == 0: "Py_False" else: "Py_True")
+        else: "(" & e.expr(x) & " ? Py_True : Py_False)"
+      else: e.expr(x)
     return "(" & e.side(n[1]) & (if s.name.s == "=@=": " == " else: " != ") &
       e.side(n[2]) & ")"
   if s.name.s == "len" and n.len == 2 and
