@@ -4771,10 +4771,10 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
       let noneOk = e.orNoneParam(s, p.name.s) or
         hasDefault and p.ast.kind == nkNilLit
       c = (if tp.len > 0: "if (__ntc_argtest(" & o & ", " & tp &
-        ", " & (if noneOk: "1" else: "0") & ", " & cstr(p.name.s) & ") < 0) goto __ntc_Lerr; " else: "") &
+        ", " & (if noneOk: "1" else: "0") & ", " & cstr(p.name.s) & ") < 0) { goto __ntc_Lerr; } " else: "") &
         v & " = " & o & ";"
     else:
-      c = e.unbox(p.typ, o, v, "goto __ntc_Lerr", t.n[i])
+      c = e.unbox(p.typ, o, v, "{ goto __ntc_Lerr; }", t.n[i])
     if hasDefault:
       var d = ""
       if isPy(p.typ):
