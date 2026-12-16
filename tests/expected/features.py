@@ -165,6 +165,29 @@ def shadow(flag: c_bool) -> cython.int:
     return result
 
 
+def shadowNamed() -> cython.int:
+    x: cython.int = 1
+    x_2: cython.int = 2
+    result: cython.int = x_2
+    x_2_2: cython.int = 0
+    result += x_2_2 + x
+    return result
+
+
+def zeroed(n: cython.int) -> cython.int:
+    result: cython.int = 0
+    i: cython.int
+    y: cython.int
+    p: cython.pointer[cython.int]
+    for i in range(n):
+        y = 0
+        p = cython.NULL
+        if p == cython.NULL:
+            result += y
+        y = 7
+    return result
+
+
 def whileLoop(limit: cython.int) -> cython.int:
     n: Count = 0
     while True:

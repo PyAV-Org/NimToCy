@@ -122,6 +122,23 @@ proc shadow(flag: bool): cint {.def.} =
     var x: cdouble = 2.5
     result = cint(x * 2)
 
+# `x_2` names the shadowing `x`: a local of that name is another variable
+proc shadowNamed(): cint {.def.} =
+  var x: cint = 1
+  block:
+    var x: cint = 2
+    result = x
+  var x_2: cint   # (Nim's 0, not the shadowing x's 2)
+  result += x_2 + x
+
+# a C local without a value is Nim's zero, each time it is declared
+proc zeroed(n: cint): cint {.def.} =
+  for i in 0 ..< n:
+    var y: cint
+    var p: ptr cint
+    if p == nil: result += y
+    y = 7
+
 proc whileLoop(limit: cint): cint {.def.} =
   var n: Count = 0
   while true:

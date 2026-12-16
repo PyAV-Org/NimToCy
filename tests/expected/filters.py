@@ -24,7 +24,7 @@ def logLevel(level: cython.int) -> cython.void:
 
 @cython.cfunc
 def filterInfo(f: cython.pointer[cython.const[lib.AVFilter]]) -> dict:
-    total: cython.uint
+    total: cython.uint = 0
     with cython.nogil:
         total = padCount(f)
         if total == 0:

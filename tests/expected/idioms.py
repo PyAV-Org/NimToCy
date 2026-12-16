@@ -94,7 +94,7 @@ def cLength(s: object) -> cython.int:
 
 
 def utf8Size(s: str) -> cython.Py_ssize_t:
-    size: cython.Py_ssize_t
+    size: cython.Py_ssize_t = 0
     PyUnicode_AsUTF8AndSize(s, cython.address(size))
     return size
 
@@ -367,7 +367,8 @@ def cutAt(data: bytes, k: cython.Py_ssize_t):
 def charsAt(data: bytes, i: cython.Py_ssize_t):
     """`p[i]` of a `ptr cchar`: C's char"""
     p: cython.pointer[cython.char] = data
-    c: cython.char = p[i]
+    c: cython.char = 0
+    c = p[i]
     d: cython.char = ord('\x00') if i + 1 >= len(data) else p[i + 1]
     result: str = f"{cython.cast(cython.Py_ssize_t, c)},{cython.cast(cython.Py_ssize_t, d)}"
     return result
@@ -545,7 +546,7 @@ def decimalSign(v: object) -> cython.Py_ssize_t:
 
 def rank(n: cython.int) -> cython.int:
     m: Mood = cython.cast(Mood, n)
-    r: c_bool
+    r: c_bool = False
     if m == Mood.low:
         r = True
     elif m == Mood.mid:

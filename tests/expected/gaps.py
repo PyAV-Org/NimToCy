@@ -193,7 +193,7 @@ def sized(n: cython.uint, kind: str) -> object:
 
 @cython.cfunc
 def scoped(name: str, table: dict[str, tuple[cython.uint, str]]) -> object:
-    width: cython.uint
+    width: cython.uint = 0
     if name in table:
         (width, kind) = table[name]
         return sized(width, kind)

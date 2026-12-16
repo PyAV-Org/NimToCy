@@ -154,6 +154,7 @@ type
   Hoisted = object
     name: string
     typ: CyType            ## nil: untyped Python local (never emitted)
+    origin: string         ## the Nim name it is of (normalized; "" for a temp)
 
   Target = ref object
     ## What a `break` or `continue` may leave: a loop, or a `block`.
@@ -570,8 +571,10 @@ proc declareLocal(t: var Translator; name: string; typ: CyType;
     for h in t.fn.decls:
       if shadows: break
       if h.name == outName:
-        # Python has one scope per function: reuse unless the C types clash.
-        if h.typ == nil or typ == nil or h.typ == typ: reuse = true
+        # Python has one scope per function: reuse unless the C types clash,
+        # or it is another name's (`x_2` of a shadowed `x`, and a `x_2`)
+        if h.origin == norm(name) and (h.typ == nil or typ == nil or h.typ == typ):
+          reuse = true
         break
     if not reuse and outName in t.fn.used:
       var i = 2
@@ -579,7 +582,7 @@ proc declareLocal(t: var Translator; name: string; typ: CyType;
       outName = outName & "_" & $i
     if not reuse:
       t.fn.used.incl outName
-      t.fn.decls.add Hoisted(name: outName, typ: typ)
+      t.fn.decls.add Hoisted(name: outName, typ: typ, origin: norm(name))
   result = Sym(kind: kind, outName: outName, typ: typ)
   t.scopes[^1][norm(name)] = result
 
@@ -4962,6 +4965,11 @@ proc varSection(t: var Translator; n: PNode; ind: int) =
           # `var x = x` shadowing parameter x: Python's x already holds it.
           if rhs.len > 0 and rhs != outName:
             t.emit(ind, outName & " = " & rhs)
+          elif rhs.len == 0 and typ != nil and "noinit" notin nd.pragmas and
+              stripConst(typ).kind in {tkPrim, tkPtr, tkNamed}:
+            # Nim zeroes it, each time; Cython leaves a C local as it was
+            let dv = defaultValue(typ)
+            if dv.len > 0: t.emit(ind, outName & " = " & dv)
         else:
           let outName = t.declareModule(nd.name, if typ != nil: typ else: inferred)
           if n.kind == nkLetSection:
@@ -6290,7 +6298,7 @@ proc emitProc(t: var Translator; info: ProcInfo; ind: int) =
       while t.fn.paramSyms.len < i: t.fn.paramSyms.add nil
       t.fn.paramSyms.add s
       t.fn.used.incl s.outName
-      t.fn.decls.add Hoisted(name: s.outName, typ: nil)
+      t.fn.decls.add Hoisted(name: s.outName, typ: nil, origin: norm(p.name))
     params.add t.paramCode(info, p, i)
   dec t.fn.muted
   if info.ret != nil and mentionsResult(body):

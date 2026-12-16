@@ -27,6 +27,8 @@ assert f.slices([0, 1, 2, 3, 4]) == [4, [1, 2], [1], [1, 2, 3, 4]]
 assert f.safeDiv(7, 2) == 3 and f.safeDiv(1, 0) == -1
 assert f.mapping() == {"a": 10, "b": 20}
 assert f.shadow(True) == 3 and f.shadow(False) == 5
+assert f.shadowNamed() == 3
+assert f.zeroed(3) == 0
 assert f.whileLoop(4) == 4
 assert [f.ternary(x) for x in (5, -5, 0)] == ["pos", "neg", "zero"]
 print("features: all checks passed")
