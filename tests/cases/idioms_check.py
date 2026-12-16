@@ -83,6 +83,8 @@ assert idioms.applied(21) == 42
 assert idioms.nulAt(b"ab\x00c") == 2
 assert idioms.castLen(b"abc") == 3
 assert idioms.scaled(1.5, 3) == 4
+assert idioms.cutAt(b"abcd", 2) == b"ab"
+assert idioms.itemsAt([1, 2, 3], slice(1, None)) == [2, 3] and idioms.itemsAt([1, 2], -1) == 2
 assert idioms.sizeArg(lambda size: size, True, 4) == 4
 assert idioms.sizeArg(lambda size: size, False, 4) is None
 assert idioms.evens(-1) is None and idioms.evens(2) == [0, 2]

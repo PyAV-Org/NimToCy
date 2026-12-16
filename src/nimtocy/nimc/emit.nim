@@ -1598,6 +1598,22 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
       ", " & op & ");"
     e.chk(r & " < 0", n)
     return r
+  if s.name.s == "[]=" and n.len == 4 and n[1].kind == nkHiddenCallConv and
+      n[1].len == 2 and not isPy(n[1][1].typ) and
+      n[1][1].typ.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind in {tyPtr, tyCstring}:
+    # (`p[i] = v` of a C pointer that Nim converts to an object, where `v`
+    # is no `T`: C's, as Cython's `p[i] = 0` of a `char *`)
+    let p = e.expr(n[1][1])
+    let i = e.expr(n[2])
+    let t = n[1][1].typ.skipTypes(abstractRange + {tyGenericInst, tyAlias})
+    let ct = if t.kind == tyCstring: "char" else: e.cType(t.elementType, n)
+    e.ln p & "[" & i & "] = (" & ct & ")(" & e.expr(n[3]) & ");"
+    return ""
+  if s.name.s == "[]" and n.len == 3 and isPy(n[1].typ) and isPy(n.typ) and
+      n[2].kind == nkHiddenCallConv and n[2].len == 2 and isPy(n[2][1].typ):
+    # (`xs[i]` of an object Nim converts to an integer: Python's `xs[i]`,
+    # which takes a slice too)
+    return e.objTmp("PyObject_GetItem(" & e.obj(n[1]) & ", " & e.obj(n[2][1]) & ")", n)
   let pattern = pragmaArg(s, "capi")
   if pattern != nil and pattern.kind in {nkStrLit .. nkTripleStrLit}:
     return e.capiCall(n, s, pattern.strVal)
@@ -1953,7 +1969,14 @@ proc convert(e: var Emitter; src: PNode; to: PType; n: PNode): string =
     let c = e.expr(src)
     if e.typeTest(to) != e.typeTest(src.typ): e.checked(c, to, n)
     c
-  elif toPy: e.obj(src)
+  elif toPy:
+    let st = src.typ.skipTypes(abstractRange + {tyGenericInst, tyAlias})
+    if builtinOf(to) == "bytes" and (st.kind == tyCstring or st.kind == tyPtr and
+        st.elementType.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind in
+          {tyChar, tyInt8, tyUInt8}):
+      # (a C string as bytes: its bytes, as Cython's `b: bytes = p`)
+      e.objTmp("PyBytes_FromString((const char *)" & e.expr(src) & ")", n)
+    else: e.obj(src)
   elif fromPy: e.unboxed(to, e.expr(src), n)
   else: e.castTo(to, e.expr(src), n)
 

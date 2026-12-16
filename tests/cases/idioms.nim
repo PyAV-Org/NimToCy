@@ -1,7 +1,8 @@
 ## What a project's modules write of Python and C that nimc reads: the
 ## builtins by name, a critical section, classes as values, casts to a
 ## class, C strings of Python's, and the C functions Cython declares.
-from libc/string import strlen
+from libc/string import strlen, memcpy
+from libc/stdlib import malloc, free
 from cpython/unicode import PyUnicode_AsUTF8AndSize
 from cpython/bytes import PyBytes_AsString
 from py/typing import Literal, get_args
@@ -249,6 +250,18 @@ proc numberName*(n: cint): OrNone[PyStr] {.def.} =
 proc sizeArg*(f: PyObject, fixed: bool, n: cint): PyObject {.def.} =
   ## `if c: nil else: n` of a C number: Python's `None if c else n`
   f(size = (if fixed: n else: nil))
+
+proc itemsAt*(xs: PyList, index: PyObject): PyObject {.def.} =
+  ## `xs[index]` of an object: an integer's or a slice's, Python's
+  xs[index]
+
+proc cutAt*(data: PyBytes, k: int): PyBytes {.def.} =
+  ## `p[k] = 0` of a `ptr cchar`: C's store
+  let p = cast[ptr cchar](malloc(csize_t(len(data) + 1)))
+  memcpy(p, cast[ptr cchar](data), csize_t(len(data)))
+  p[k] = 0
+  result = p
+  free(p)
 
 proc castLen*(data: PyBytes): csize_t {.def.} =
   ## `cast[ptr cchar](b)` of bytes: its buffer, as Cython's `<char *>b`

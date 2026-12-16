@@ -9,7 +9,8 @@ from typing import Literal, get_args
 from numbers import Integral
 from decimal import Decimal
 from dataclasses import dataclass
-from cython.cimports.libc.string import strlen
+from cython.cimports.libc.string import strlen, memcpy
+from cython.cimports.libc.stdlib import malloc, free
 from cython.cimports.cpython.unicode import PyUnicode_AsUTF8AndSize
 from cython.cimports.cpython.bytes import PyBytes_AsString
 from cython.cimports.libc.stdbool import bool as c_bool
@@ -346,6 +347,21 @@ def numberName(n: cython.int):
 def sizeArg(f: object, fixed: c_bool, n: cython.int):
     """`if c: nil else: n` of a C number: Python's `None if c else n`"""
     return f(size=n if fixed else None)
+
+
+def itemsAt(xs: list, index: object):
+    """`xs[index]` of an object: an integer's or a slice's, Python's"""
+    return xs[index]
+
+
+def cutAt(data: bytes, k: cython.Py_ssize_t):
+    """`p[k] = 0` of a `ptr cchar`: C's store"""
+    p: cython.pointer[cython.char] = cython.cast(cython.pointer[cython.char], malloc(cython.cast(cython.size_t, len(data) + 1)))
+    memcpy(p, cython.cast(cython.pointer[cython.char], data), cython.cast(cython.size_t, len(data)))
+    p[k] = 0
+    result: bytes = p
+    free(p)
+    return result
 
 
 def castLen(data: bytes) -> cython.size_t:
