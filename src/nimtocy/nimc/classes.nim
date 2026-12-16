@@ -900,10 +900,21 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
     let w = e.procName(c.cinit).replace("__ntc_f_", "__ntc_w_")
     # (one that takes `self` alone leaves the arguments to `=init`)
     let takes = c.cinit.typ.n.len > 2
-    L.add "  { PyObject *r = " & (if takes: "__ntc_call_td(" & w & ", o, a, k)"
-      else: w & "(o, NULL, 0, NULL)") & ";"
-    L.add "    if (!r) { Py_DECREF(o); return NULL; }"
-    L.add "    Py_DECREF(r); }"
+    let ps = c.cinit.typ.n
+    if ps.len == 4 and ps[2].typ.kind == tyVarargs and
+        typeToString(ps[3].typ) == "PyKwargs":
+      # (`*args, **kwargs` alone: the call's tuple, and a dict of its own,
+      # as Cython passes them)
+      L.add "  { PyObject *va = a ? Py_NewRef(a) : PyTuple_New(0);"
+      L.add "    PyObject *kw = k ? PyDict_Copy(k) : PyDict_New();"
+      L.add "    int r = va && kw ? " & e.procName(c.cinit) & "(o, va, kw) : -1;"
+      L.add "    Py_XDECREF(va); Py_XDECREF(kw);"
+      L.add "    if (r < 0) { Py_DECREF(o); return NULL; } }"
+    else:
+      L.add "  { PyObject *r = " & (if takes: "__ntc_call_td(" & w & ", o, a, k)"
+        else: w & "(o, NULL, 0, NULL)") & ";"
+      L.add "    if (!r) { Py_DECREF(o); return NULL; }"
+      L.add "    Py_DECREF(r); }"
   L.add "  return o;"
   L.add "}"
   slots.add "{Py_tp_new, __ntc_new_" & m & "}"

@@ -21,10 +21,11 @@
 ## 6. `nimc` (docs/nim-to-c.md), the cases it can compile so far
 ##    (`nimcCases`): each must compile to C that a C compiler takes with
 ##    `-Wall -Werror`, and be imported (and its `_check.py` run) with each
-##    of the Pythons of step 5.
-## 7. Speed: `tests/bench/guard.nim`, built by the C backend and by Cython
+##    of the Pythons of step 5. The examples, which need a library's
+##    headers, need only compile to C.
+## 7. Speed: `tests/bench/guard.nim`, built by nimc and by Cython
 ##    (its abi3 build, with the first such Python that has the GIL and
-##    Cython), is timed in one process; the C backend must be no more than
+##    Cython), is timed in one process; nimc's must be no more than
 ##    `$NIMTOCY_BENCH_LIMIT` (1.2) times slower at any case. Set
 ##    `NIMTOCY_BENCH=0` to skip it.
 
@@ -184,6 +185,7 @@ else:
       let log = build / "build_" & name & ".log"
       if fileExists(log): echo readFile(log).indent(8)
 
+var nimcExe, nimcEnv = ""   # (nimc, as the nimc step builds it)
 echo "c backend"
 block:
   var pxds: Table[string, string]
@@ -260,13 +262,13 @@ block:
           if code != 0: echo output.indent(8)
 
       echo "nimc"
+      nimcExe = getTempDir() / "nimtocy_nimc" / "nimc"
       block nimcTests:
         # the cases of `nimc`'s stages so far (see docs/nim-to-c.md)
         const nimcCases = ["cints", "carrays", "scalars", "plain", "objects", "raising", "calls", "comprehensions", "counters", "dispatch", "specials", "iters", "pyclasses", "statics", "hooks", "pyextras", "docs", "closures", "idioms", "classes", "blocks", "literals", "forms", "gaps", "narrow", "features"]
         let nbuild = getTempDir() / "nimtocy_nimc"
         removeDir(nbuild / "out")
         createDir(nbuild / "out")
-        let nimcExe = nbuild / "nimc"
         let (bout, bcode) = execCmdEx("nim c --hints:off -d:release -o:" &
           quoteShell(nimcExe) & " " & quoteShell(root / "src/nimc.nim"))
         check bcode == 0, "build nimc"
@@ -277,12 +279,19 @@ block:
         var compiler = ""   # the nimble package of the compiler's sources
         for d in walkDirs(getHomeDir() / ".nimble/pkgs2/nim-" & NimVersion & "-*"):
           compiler = d
-        let env = if compiler.len > 0 and not dirExists(nimRoot / "dist"):
+        nimcEnv = if compiler.len > 0 and not dirExists(nimRoot / "dist"):
                     "NIMROOT=" & quoteShell(compiler) & " " else: ""
+        let env = nimcEnv
         # (and the modules that use each other, each group in one run)
         const nimcGroups = [@["mods_base", "mods_use"], @["ring_a", "ring_b"],
           @["shapes", "tiles", "shapes_use"], @["cnums", "cnums_use"],
           @["ways", "ways_use"]]
+        for ex in ["libav", "codec_context", "filters"]:
+          let (xout, xcode) = execCmdEx(env & quoteShell(nimcExe) &
+            " -d:nimtocyTest -p:" & quoteShell(examples) & " --outdir:" &
+            quoteShell(nbuild / "examples") & " " & quoteShell(examples / ex & ".nim"))
+          check xcode == 0, "nimc " & ex
+          if xcode != 0: echo xout.indent(8)
         var groups: seq[seq[string]]
         for name in nimcCases: groups.add @[name]
         groups.add nimcGroups
@@ -344,10 +353,11 @@ block:
           let src = root / "tests/bench/guard.nim"
           let res = translate(parseNim(readFile(src), src).tree, "guard.nim",
             dir = src.parentDir)
-          let prog = Program(loader: proc (module: string): string =
-            (if module == "guard": res.pxd else: ""))
-          writeFile(bench / "c/guard.c", compileModule(prog, "guard", res.py,
-            "guard.py"))
+          # (nimc's C, by the nimc the step before built)
+          let (nout, ncode) = execCmdEx(nimcEnv & quoteShell(nimcExe) &
+            " --outdir:" & quoteShell(bench / "c") & " " & quoteShell(src))
+          check ncode == 0, "nimc guard"
+          if ncode != 0: echo nout.indent(8)
           writeFile(bench / "cython/guard.py", res.py)
           writeFile(bench / "cython/guard.pxd", res.pxd)
           let flags = " " & shared & " -O2 -I" & quoteShell(binc) & " -o "
@@ -361,7 +371,7 @@ block:
               quoteShell(root / "tests/bench/guard_run.py") & " " &
               getEnv("NIMTOCY_BENCH_LIMIT", "1.2") & " " &
               quoteShell(bench / "c") & " " & quoteShell(bench / "cython"))
-          check code == 0, "the C backend no slower than Cython"
+          check code == 0, "nimc's C no slower than Cython"
           echo output.strip(leading = false)
 
 if failures > 0:

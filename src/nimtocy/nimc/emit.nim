@@ -51,6 +51,7 @@ type
     blocks: seq[BlockAt]    ## the blocks around, innermost last
     ucs4: HashSet[int]      ## the `char`s that are a str's, `Py_UCS4`s: see `pyLoop`
     deleted: HashSet[int]   ## the locals that a `del` unbinds, whose reads are checked
+    constTuples: Table[int, string]  ## a `let` tuple of literals: its constant tuple
     gen: bool               ## a generator's: its variables are its frame's
     resumes: int            ## (a generator's) its `yield`s so far
     viewBufs: Table[int, string]  ## a memory view's buffer, by its symbol's id
@@ -572,6 +573,41 @@ proc konst(e: var Emitter; kind: char; s: string): string =
   e.constDefs.add "{&" & result & ", '" & kind & "', " & cstr(s) & ", " &
     $s.len & "},"
 
+proc constTuple(e: var Emitter; n: PNode): string =
+  ## `("a", 1)`, of literals: a tuple made once, as the module starts (and
+  ## as Cython makes one); else "".
+  var n = n
+  while n.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and n.len == 2: n = n[1]
+  if n.kind notin {nkTupleConstr, nkPar} or n.len == 0: return ""
+  var items: seq[string]
+  for it0 in n:
+    var it = if it0.kind == nkExprColonExpr: it0[1] else: it0
+    while it.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and it.len == 2: it = it[1]
+    case it.kind
+    of nkStrLit .. nkTripleStrLit:
+      if it.typ == nil or it.typ.skipTypes(abstractRange).kind notin {tyString, tyObject, tyRef}:
+        return ""
+      if it.typ.skipTypes(abstractRange).kind == tyString or builtinOf(it.typ) == "str":
+        items.add e.konst('s', it.strVal)
+      else: return ""
+    of nkIntLit .. nkInt64Lit:
+      if it.typ == nil or it.typ.skipTypes(abstractRange).kind notin {tyInt .. tyInt64}:
+        return ""
+      items.add e.konst('i', $it.intVal)
+    of nkTupleConstr, nkPar:
+      let inner = e.constTuple(it)
+      if inner.len == 0: return ""
+      items.add inner
+    else: return ""
+  let key = 'T' & items.join(",")
+  if key in e.consts: return e.consts[key]
+  result = "__ntc_k" & $e.consts.len
+  e.consts[key] = result
+  var ptrs: seq[string]
+  for x in items: ptrs.add "&" & x
+  e.constDefs.add "{&" & result & ", 'T', (const char *)(PyObject **[]){" &
+    ptrs.join(", ") & "}, " & $items.len & "},"
+
 # ---------------------------------------------------------------------------
 # names
 
@@ -881,6 +917,11 @@ proc obj(e: var Emitter; n: PNode): string =
       if b.typ.isVoid or b.kind in {nkReturnStmt, nkRaiseStmt}: e.stmt(b)
       else: e.setObj(t, e.obj(b)))
     return t
+  if lit.kind == nkSym and lit.sym.id in e.fn.constTuples:
+    return e.fn.constTuples[lit.sym.id]   # (a `let` of literals: its constant)
+  if lit.kind == nkTupleConstr and not isPy(lit.typ):
+    let k = e.constTuple(lit)
+    if k.len > 0: return k
   if lit.kind == nkTupleConstr and not isPy(lit.typ):
     # (`(a, b)`: Python's tuple of its items)
     var vals: seq[string]
@@ -1958,10 +1999,12 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     if not isPy(n[1].typ) and lt.kind in {tyCstring, tyPtr, tyPointer}:
       # (`p or o` of a C string: Cython's, `p` tested as C's, and boxed only
       # if it is the answer)
-      let c = e.expr(n[1])
+      let c = e.cVar(e.cType(n[1].typ, n))
+      e.ln c & " = " & e.expr(n[1]) & ";"
       e.ln "if (" & (if isOr: "" else: "!") & c & ") {"
       inc e.fn.ind
-      e.setObj(r, e.obj(n[1]))
+      e.ln "__NTC_SET(" & r & ", " & e.box(n[1].typ, c, n) & ");"
+      e.chk("!" & r, n)
       dec e.fn.ind
       e.ln "} else {"
       inc e.fn.ind
@@ -2834,6 +2877,9 @@ proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
     if value == nil or value.kind == nkEmpty: e.setObj(name, "Py_None")
     else: e.assignInto(name, s.typ, value)
     return
+  if s.kind == skLet and t.kind == tyTuple and value != nil:
+    let k = e.constTuple(value)
+    if k.len > 0: e.fn.constTuples[s.id] = k
   if value == nil or value.kind == nkEmpty:
     # Nim's variables start out zeroed
     if t.kind in {tyArray, tyObject, tyTuple}: e.ln e.hoist(e.decl(s.typ, name, n), "{0}")
@@ -2983,7 +3029,15 @@ proc assignInto(e: var Emitter; dst: string; t: PType; src: PNode) =
       e.stmt(src)   # (a branch that leaves, or is no value)
     elif t.skipTypes({tyGenericInst, tyAlias, tySink}).kind == tyArray:
       e.ln "memcpy(" & dst & ", " & e.expr(src) & ", sizeof(" & dst & "));"
-    elif isPy(t): e.setObj(dst, e.stored(src, t))
+    elif isPy(t):
+      let c = e.stored(src, t)
+      let k = e.fn.scopes[^1].find(c)
+      if k >= 0 and c != dst:
+        # (a new object the statement holds: `dst` takes it over)
+        e.fn.scopes[^1].delete k
+        e.ln "__NTC_SET(" & dst & ", " & c & ");"
+        e.ln c & " = NULL;"
+      else: e.setObj(dst, c)
     else:
       e.ln dst & " = " & e.expr(src) & ";"
 

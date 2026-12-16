@@ -1766,6 +1766,14 @@ static int __ntc_make_consts(__ntc_const *c) {
       case 'i': o = PyLong_FromString(c->s, NULL, 10); break;
       case 'f': o = PyFloat_FromDouble(PyOS_string_to_double(c->s, NULL, NULL)); break;
       case 't': o = PyTuple_New(0); break;   /* (nimc's: `()`) */
+      case 'T': {   /* (nimc's: a tuple of the constants made before it) */
+        PyObject **const *xs = (PyObject **const *)(const void *)c->s;
+        Py_ssize_t i;
+        o = PyTuple_New(c->n);
+        for (i = 0; o && i < c->n; i++)
+          if (PyTuple_SetItem(o, i, Py_NewRef(*xs[i])) < 0) Py_CLEAR(o);
+        break;
+      }
     }
     if (!o) return -1;
     *c->dst = o;
