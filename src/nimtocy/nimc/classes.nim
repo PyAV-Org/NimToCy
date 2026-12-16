@@ -355,6 +355,8 @@ proc findClasses(e: var Emitter; symbols: seq[PSym]; source: PNode) =
       continue
     if obj.sym != nil and obj.sym.name.s in ["PyObject", "PyObject:ObjectType"]:
       continue   # (`type X = PyObject`: a Python import's, as the checker has it)
+    if e.sourceName(s.name.s) in e.pyImports and e.sourceName(s.name.s) notin pyNames:
+      continue   # (`from py/decimal import Decimal`, which the checker gives a type)
     if e.sourceName(s.name.s) in pyNames:
       let c = PyClassInfo(obj: obj, name: e.sourceName(s.name.s),
         tyVar: "__ntc_pc_" & mangle(e.modName) & "_" & mangle(s.name.s))

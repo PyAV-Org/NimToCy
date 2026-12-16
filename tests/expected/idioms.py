@@ -6,6 +6,8 @@ class, C strings of Python's, and the C functions Cython declares.
 
 import cython
 from typing import Literal, get_args
+from numbers import Integral
+from decimal import Decimal
 from dataclasses import dataclass
 from cython.cimports.libc.string import strlen
 from cython.cimports.cpython.unicode import PyUnicode_AsUTF8AndSize
@@ -362,9 +364,36 @@ class Tag:
     def __eq__(self, other: object) -> c_bool:
         return isinstance(other, Tag) and cython.cast(Tag, other).name == self.name
 
+    @property
+    def label(self):
+        return _Tag_label(self)
+
 
 def sameTag(a: Tag, b: Tag) -> c_bool:
     return a == b
+
+
+@cython.cfunc
+def _Tag_label(self: Tag | None) -> str:
+    return self.name
+
+
+def otherLabel(o: object):
+    """`o.label` of an object of no class: Python's, not `Tag`'s"""
+    t: object = o
+    return t.label
+
+
+def integral(x: object) -> c_bool:
+    return isinstance(x, Integral)
+
+
+def decimalSign(v: object) -> cython.Py_ssize_t:
+    if isinstance(v, Decimal):
+        if v > 0:
+            return 1
+        return -1
+    return 0
 
 
 def rank(n: cython.int) -> cython.int:

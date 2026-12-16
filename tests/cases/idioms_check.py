@@ -92,6 +92,11 @@ assert idioms.lowBit(3) and not idioms.lowBit(2)
 import types
 assert idioms.typeNamed(types.SimpleNamespace(uint8="u8")) == "u8"
 assert idioms.domName() == "xml.dom"
+assert idioms.otherLabel(types.SimpleNamespace(label=7)) == 7
+assert idioms.integral(3) and not idioms.integral(3.5)
+import decimal
+assert idioms.decimalSign(decimal.Decimal("0.5")) == 1
+assert idioms.decimalSign(decimal.Decimal("-2")) == -1 and idioms.decimalSign(1) == 0
 assert idioms.Shade.__args__ == ("dark", "light")
 assert idioms.sameTag(idioms.Tag("a"), idioms.Tag("a"))
 assert not idioms.sameTag(idioms.Tag("a"), idioms.Tag("b"))

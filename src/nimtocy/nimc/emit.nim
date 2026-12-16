@@ -913,10 +913,38 @@ proc unwrapArg(n: PNode): PNode =
       result.len == 2:
     result = result[1]
 
+proc instanceCheck(e: var Emitter; n: PNode): string =
+  ## `x of C`, `isinstance(x, C)`: C's check of a class C knows; Python's
+  ## of one it imports from Python, which may be an ABC (`numbers.Integral`).
+  let o = e.obj(n[1])
+  let c = e.classObj(n[2].typ, n)
+  if not c.startsWith("__ntc_py_"):
+    return "PyObject_TypeCheck(" & o & ", (PyTypeObject *)" & c & ")"
+  let r = e.cVar("int")
+  e.ln r & " = PyObject_IsInstance(" & o & ", " & c & ");"
+  e.chk(r & " < 0", n)
+  r
+
 proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
   template arg(i: int): string = e.expr(n[i])
   proc bin(e: var Emitter; op: string): string =
     "(" & e.expr(n[1]) & " " & op & " " & e.expr(n[2]) & ")"
+  if m in {mEqI, mEqF64, mLtI, mLtF64, mLeI, mLeF64, mLtU, mLeU} and n.len == 3:
+    proc unconverted(a: PNode): PNode =
+      # (an object Nim converts to its number, by cy.nim's converter)
+      if a.kind == nkHiddenCallConv and a.len == 2 and isPy(a[1].typ): a[1] else: nil
+    let (a, b) = (unconverted(n[1]), unconverted(n[2]))
+    if a != nil or b != nil:
+      # (Python's comparison of the object, as the translator writes it)
+      let op = case m
+        of mEqI, mEqF64: "Py_EQ"
+        of mLtI, mLtF64, mLtU: "Py_LT"
+        else: "Py_LE"
+      let r = e.cVar("int")
+      e.ln r & " = PyObject_RichCompareBool(" & (if a != nil: e.obj(a) else: e.obj(n[1])) &
+        ", " & (if b != nil: e.obj(b) else: e.obj(n[2])) & ", " & op & ");"
+      e.chk(r & " < 0", n)
+      return r
   case m
   of mAddI, mAddU, mAddF64: e.castTo(n.typ, e.bin("+"), n)
   of mSubI, mSubU, mSubF64: e.castTo(n.typ, e.bin("-"), n)
@@ -970,8 +998,7 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
   of mUnaryPlusI, mUnaryPlusF64: arg(1)
   of mBitnotI: e.castTo(n.typ, "~" & arg(1), n)
   of mOf:
-    "PyObject_TypeCheck(" & e.obj(n[1]) & ", (PyTypeObject *)" &
-      e.classObj(n[2].typ, n) & ")"
+    e.instanceCheck(n)
   of mIsNil:
     if isPy(n[1].typ): "(" & arg(1) & " == Py_None)"
     else: "(" & arg(1) & " == NULL)"
@@ -1758,8 +1785,7 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     ""
   of "pyLit": e.literal(n)
   of "pyIsInstance":
-    "PyObject_TypeCheck(" & e.obj(n[1]) & ", (PyTypeObject *)" &
-      e.classObj(n[2].typ, n) & ")"
+    e.instanceCheck(n)
   of "[]":
     let p = n[1].typ.skipTypes(abstractVar + {tyGenericInst, tyAlias})
     if p.kind == tyPtr and n.len == 3 and
@@ -2250,6 +2276,24 @@ proc expr(e: var Emitter; n: PNode): string =
     if s.kind == skConverter:
       if n.len != 2: e.fail(n, "a converter of " & $(n.len - 1) & " arguments")
       return e.convert(n[1], n.typ, n)
+    if n.len >= 2 and e.dotCalled(n) and isClass(n[1].typ):
+      var o = n[1]
+      while o.kind in {nkHiddenStdConv, nkHiddenSubConv, nkHiddenCallConv, nkConv} and
+          o.len == 2:
+        o = o[1]
+      if o != n[1] and isPy(o.typ) and not isClass(o.typ) and not isPyClassOf(o.typ):
+        # (`x.f` of an unchecked object, which Nim takes for a class's to call
+        # the class's `f`: Python's attribute, or method, as the translator
+        # writes it)
+        let r =
+          if s.hasPragma(["property"]) and n.len == 2:
+            e.objTmp("PyObject_GetAttr(" & e.obj(o) & ", " & e.konst('n', s.name.s) & ")", n)
+          else:
+            var args: seq[DynArg]
+            for i in 2 ..< n.len: args.add DynArg(kind: 'p', value: e.obj(n[i]))
+            e.dynCall("", e.obj(o), attrName(s.name.s), args, n)
+        if n.typ == nil or n.typ.isVoid or isPy(n.typ): return r
+        return e.unboxed(n.typ, r, n)
     if s.kind == skMethod: return e.methodCall(n, s)
     if specialName(s).len > 0 and e.methodClass(s) != nil:
       return e.specialCall(n, s, specialName(s))

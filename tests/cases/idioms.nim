@@ -5,6 +5,8 @@ from libc/string import strlen
 from cpython/unicode import PyUnicode_AsUTF8AndSize
 from cpython/bytes import PyBytes_AsString
 from py/typing import Literal, get_args
+from py/numbers import Integral
+from py/decimal import Decimal
 
 let Shade = Literal["dark", "light"]
 
@@ -256,6 +258,23 @@ proc `=eq`(self: Tag, other: PyObject): bool =
 
 proc sameTag*(a: Tag, b: Tag): bool {.def.} =
   a == b
+
+proc label(self: Tag): PyStr {.def, property.} =
+  self.name
+
+proc otherLabel*(o: PyObject): PyObject {.def.} =
+  ## `o.label` of an object of no class: Python's, not `Tag`'s
+  let t = o
+  t.label
+
+proc integral*(x: PyObject): bool {.def.} =
+  isinstance(x, Integral)
+
+proc decimalSign*(v: PyObject): int {.def.} =
+  if isinstance(v, Decimal):
+    if v > 0: return 1
+    return -1
+  0
 
 type Mood {.pure.} = enum
   low, mid, high
