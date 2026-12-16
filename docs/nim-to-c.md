@@ -244,9 +244,11 @@ Stage 0 lists them and picks one for each.
    generic one) and `C.f(x)` calls it; Python's are `METH_STATIC` and
    `METH_CLASS`. `C.name(args)`, `C.name` and `C[key]` keep what they
    are (`pyAs`), and a special method that fills no slot is a method.
-   Still to do: the buffer protocol, descriptors, `pow`, a Python
-   class's properties, class attributes, bases of Python's modules, and
-   `super()`.
+   The `hooks` case: attribute hooks, descriptors, `pow`, the buffer
+   protocol (its slots call the procs, as a `Py_buffer` is no Python
+   value), `=weakref` (`__weaklistoffset__`), `{.final.}` and
+   `{.noGcClear.}`. Still to do: a Python class's properties, class
+   attributes, bases of Python's modules, and `super()`.
 4. **Iterators and closures.** Generators; closures over locals; lambdas.
 5. **Modules.** Imports between modules: C functions and types, imported
    at module start as today. PyAV builds.

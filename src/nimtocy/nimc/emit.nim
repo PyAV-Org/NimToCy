@@ -62,6 +62,7 @@ type
     impls: seq[PSym]            ## and the one of each that it calls
     props: seq[tuple[name: string; get, set: PSym]]   ## its properties
     specials: Table[string, PSym]   ## its special methods, by Python's name
+    final, noGcClear: bool      ## `{.final.}`, `{.noGcClear.}`
 
   PyClassInfo = ref object
     ## One of the module's Python classes, `{.pyclass.}` (see classes.nim).
@@ -2105,8 +2106,10 @@ proc stmt0(e: var Emitter; n: PNode) =
       let op = if n[0].sym.magic == mInc: " += " else: " -= "
       e.ln e.expr(n[1]) & op & (if n.len > 2: e.expr(n[2]) else: "1") & ";"
     elif n[0].kind == nkSym and n[0].sym.name.s in ["+=", "-=", "*=", "/="] and
-        n.len == 3 and kindOf(n[1].typ.skipTypes({tyVar})) == kFloat and fromSystem(n[0].sym):
-      # (system's of floats, which are no magic)
+        n.len == 3 and fromSystem(n[0].sym) and
+        (kindOf(n[1].typ.skipTypes({tyVar})) == kFloat or
+         kindOf(n[1].typ.skipTypes({tyVar})) == kInt and n[0].sym.name.s == "*="):
+      # (system's of floats, and an integer's `*=`, which are no magic)
       var dst = n[1]
       if dst.kind == nkHiddenAddr: dst = dst[0]
       e.ln e.expr(dst) & " " & n[0].sym.name.s & " " & e.expr(n[2]) & ";"
@@ -2679,7 +2682,9 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
       e.emitWrapper(s, register = false)   # (its class's: see `pyClassInit`)
     elif specialName(s).len > 0 and e.methodClass(s) != nil:
       e.methodClass(s).specials[specialName(s)] = s
-      e.emitWrapper(s, register = false)   # (what the type's slot calls)
+      # (what the type's slot calls; the buffer's call the proc itself)
+      if specialName(s) notin ["__getbuffer__", "__releasebuffer__"]:
+        e.emitWrapper(s, register = false)
     elif e.methodClass(s) != nil and (s.hasPragma(["property"]) or
         s.hasPragma(["def"]) and s.name.s.len > 1 and s.name.s.endsWith("=") and
         s.name.s notin ["[]=", "=init", "=cinit", "=destroy"]):

@@ -125,7 +125,17 @@ proc fieldPragmas(source: PNode): Table[string, seq[string]] =
     else:
       for i in 0 ..< n.safeLen: fields(n[i], owner, acc)
   proc walk(n: PNode; acc: var Table[string, seq[string]]) =
-    if n.kind == nkTypeDef: fields(n[^1], identOf(n[0]), acc)
+    if n.kind == nkTypeDef:
+      # (and the type's own, as `Type`)
+      var head = n[0]
+      if head.kind == nkPostfix: head = head[1]
+      if head.kind == nkPragmaExpr:
+        var names: seq[string]
+        for p in head[1]:
+          let k = if p.kind in {nkExprColonExpr, nkCall}: p[0] else: p
+          if k.kind == nkIdent: names.add k.ident.s
+        acc[identOf(n[0])] = names
+      fields(n[^1], identOf(n[0]), acc)
     else:
       for i in 0 ..< n.safeLen: walk(n[i], acc)
   walk(source, result)
@@ -161,6 +171,8 @@ proc findClasses(e: var Emitter; symbols: seq[PSym]; source: PNode) =
     let c = ClassInfo(t: s.typ, obj: obj, name: s.name.s,
       mang: mangle(e.modName) & "_" & mangle(s.name.s))
     c.tyVar = "__ntc_T_" & c.mang
+    c.final = "final" in pragmas.getOrDefault(s.name.s)
+    c.noGcClear = "noGcClear" in pragmas.getOrDefault(s.name.s)
     if obj.n != nil:
       for f in obj.n:
         if f.kind == nkSym:
@@ -430,15 +442,96 @@ proc specialSlots(e: var Emitter; c: ClassInfo; L, slots: var seq[string]) =
       L.add "      Py_RETURN_NOTIMPLEMENTED;\n    }\n  }\n}"
     else: L.add "    default: Py_RETURN_NOTIMPLEMENTED;\n  }\n}"
     slots.add "{Py_tp_richcompare, __ntc_sl_" & m & "__rich}"
+  if has("__getattribute__") or has("__getattr__"):
+    L.add "static PyObject *__ntc_sl_" & m & "__getattr__(PyObject *o, PyObject *n) {"
+    L.add "  PyObject *r = " & (if has("__getattribute__"):
+      w("__getattribute__") & "(o, &n, 1, NULL)" else: "PyObject_GenericGetAttr(o, n)") & ";"
+    if has("__getattr__"):
+      L.add "  if (!r && PyErr_ExceptionMatches(PyExc_AttributeError)) {"
+      L.add "    PyErr_Clear();\n    r = " & w("__getattr__") & "(o, &n, 1, NULL);\n  }"
+    L.add "  return r;\n}"
+    slots.add "{Py_tp_getattro, __ntc_sl_" & m & "__getattr__}"
+  if has("__setattr__") or has("__delattr__"):
+    L.add "static int __ntc_sl_" & m & "__setattr__(PyObject *o, PyObject *n, PyObject *v) {"
+    L.add "  PyObject *r;"
+    if has("__setattr__"):
+      L.add "  if (v) { PyObject *a[2] = {n, v}; r = " & w("__setattr__") & "(o, a, 2, NULL); }"
+    else: L.add "  if (v) return PyObject_GenericSetAttr(o, n, v);"
+    if has("__delattr__"): L.add "  else r = " & w("__delattr__") & "(o, &n, 1, NULL);"
+    else: L.add "  else return PyObject_GenericSetAttr(o, n, NULL);"
+    L.add "  if (!r) return -1;\n  Py_DECREF(r);\n  return 0;\n}"
+    slots.add "{Py_tp_setattro, __ntc_sl_" & m & "__setattr__}"
+  if has("__pow__") or has("__rpow__"):
+    # (a third argument, `pow(a, b, m)`, is Cython's refusal too)
+    L.add "static PyObject *__ntc_sl_" & m & "__pow__(PyObject *a, PyObject *b, PyObject *z) {"
+    L.add "  if (z != Py_None) Py_RETURN_NOTIMPLEMENTED;"
+    if has("__pow__"):
+      L.add "  if (PyObject_TypeCheck(a, (PyTypeObject *)" & c.tyVar & ")) {"
+      L.add "    PyObject *r = " & w("__pow__") & "(a, &b, 1, NULL);"
+      L.add "    if (r != Py_NotImplemented) return r;\n    Py_DECREF(r);\n  }"
+    if has("__rpow__"):
+      L.add "  if (PyObject_TypeCheck(b, (PyTypeObject *)" & c.tyVar & ")) return " &
+        w("__rpow__") & "(b, &a, 1, NULL);"
+    L.add "  Py_RETURN_NOTIMPLEMENTED;\n}"
+    slots.add "{Py_nb_power, __ntc_sl_" & m & "__pow__}"
+  if has("__ipow__"):
+    L.add "static PyObject *__ntc_sl_" & m & "__ipow__(PyObject *a, PyObject *b, PyObject *z) {"
+    L.add "  if (z != Py_None) Py_RETURN_NOTIMPLEMENTED;"
+    L.add "  return " & w("__ipow__") & "(a, &b, 1, NULL);\n}"
+    slots.add "{Py_nb_inplace_power, __ntc_sl_" & m & "__ipow__}"
+  if has("__get__"):
+    L.add "static PyObject *__ntc_sl_" & m & "__get__(PyObject *o, PyObject *i, PyObject *t) {"
+    L.add "  PyObject *a[2] = {i ? i : Py_None, t ? t : Py_None};"
+    L.add "  return " & w("__get__") & "(o, a, 2, NULL);\n}"
+    slots.add "{Py_tp_descr_get, __ntc_sl_" & m & "__get__}"
+  if has("__set__") or has("__delete__"):
+    L.add "static int __ntc_sl_" & m & "__set__(PyObject *o, PyObject *i, PyObject *v) {"
+    L.add "  PyObject *r;"
+    if has("__set__"):
+      L.add "  if (v) { PyObject *a[2] = {i, v}; r = " & w("__set__") & "(o, a, 2, NULL); }"
+    else: L.add "  if (v) { PyErr_SetString(PyExc_AttributeError, \"__set__\"); return -1; }"
+    if has("__delete__"): L.add "  else r = " & w("__delete__") & "(o, &i, 1, NULL);"
+    else: L.add "  else { PyErr_SetString(PyExc_AttributeError, \"__delete__\"); return -1; }"
+    L.add "  if (!r) return -1;\n  Py_DECREF(r);\n  return 0;\n}"
+    slots.add "{Py_tp_descr_set, __ntc_sl_" & m & "__set__}"
+  # the buffer's: the procs themselves (a `Py_buffer` is no Python value)
+  if has("__getbuffer__"):
+    let s = c.specials["__getbuffer__"]
+    let call = e.procName(s) & "(o, view, flags)"
+    done.incl "__getbuffer__"
+    L.add "static int __ntc_sl_" & m & "__getbuffer__(PyObject *o, Py_buffer *view, int flags) {"
+    L.add "  if (view) view->obj = NULL;"
+    if s.id in e.fallible:
+      L.add "  if (" & call & " < 0) { if (view) Py_CLEAR(view->obj); return -1; }"
+    else: L.add "  " & call & ";"
+    L.add "  if (view && !view->obj) view->obj = Py_NewRef(o);"
+    L.add "  return 0;\n}"
+    slots.add "{Py_bf_getbuffer, __ntc_sl_" & m & "__getbuffer__}"
+  if has("__releasebuffer__"):
+    let s = c.specials["__releasebuffer__"]
+    let call = e.procName(s) & "(o, view)"
+    done.incl "__releasebuffer__"
+    L.add "static void __ntc_sl_" & m & "__releasebuffer__(PyObject *o, Py_buffer *view) {"
+    if s.id in e.fallible:
+      L.add "  PyObject *exc = PyErr_GetRaisedException();"
+      L.add "  if (" & call & " < 0) PyErr_WriteUnraisable(o);"
+      L.add "  PyErr_SetRaisedException(exc);"
+    else: L.add "  " & call & ";"
+    L.add "}"
+    slots.add "{Py_bf_releasebuffer, __ntc_sl_" & m & "__releasebuffer__}"
   for name, s in c.specials:
     if name in done: continue
-    if name in ["__getattr__", "__getattribute__", "__setattr__", "__delattr__",
-        "__get__", "__set__", "__delete__", "__pow__", "__rpow__", "__ipow__",
-        "__getbuffer__", "__releasebuffer__", "__del__", "__new__"]:
+    if name in ["__del__", "__new__"]:
       e.fail(s.ast, "the special method " & name & " is not done yet")
     # (one that fills no slot, `__format__`, `__enter__`: a method)
     c.mdefs.add "  {" & cstr(name) & ", (PyCFunction)(void (*)(void))" & wrappers[name] &
       ", METH_FASTCALL | METH_KEYWORDS, NULL},"
+
+proc isWeakref(f: PSym): bool = f.name.s == "=weakref"
+  ## (`=weakref`: the object's weak references, Python's alone to touch)
+
+proc holds(f: PSym): bool = isPy(f.typ) and not f.isWeakref
+  ## Whether the field holds an object of its own.
 
 proc needsGc(c: ClassInfo): bool =
   ## Whether the class, or a base, holds objects: only such a class is the
@@ -446,7 +539,7 @@ proc needsGc(c: ClassInfo): bool =
   var c = c
   while c != nil:
     for f in c.fields:
-      if isPy(f.typ): return true
+      if f.holds: return true
     c = c.base
 
 proc classStruct(e: var Emitter; c: ClassInfo) =
@@ -492,7 +585,7 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
   L.add "  {"
   L.add pdecl
   for f in c.fields:
-    if isPy(f.typ): L.add "  " & p & "->" & fieldName(f) & " = Py_NewRef(Py_None);"
+    if f.holds: L.add "  " & p & "->" & fieldName(f) & " = Py_NewRef(Py_None);"
   L.add "  }"
   if c.cinit != nil:
     let w = e.procName(c.cinit).replace("__ntc_f_", "__ntc_w_")
@@ -521,25 +614,29 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
   else:
     L.add "  { int r = __ntc_trav_" & c.base.mang & "(o, visit, arg); if (r) return r; }"
   for f in c.fields:
-    if isPy(f.typ): L.add "  Py_VISIT(" & p & "->" & fieldName(f) & ");"
+    if f.holds: L.add "  Py_VISIT(" & p & "->" & fieldName(f) & ");"
   L.add "  return 0;"
   L.add "}"
   L.add "static int __ntc_clear_" & m & "(PyObject *o) {"
   L.add pdecl
   for f in c.fields:
-    if isPy(f.typ):
+    if f.holds:
       L.add "  __NTC_SET(" & p & "->" & fieldName(f) & ", Py_NewRef(Py_None));"
   if c.base != nil: L.add "  __ntc_clear_" & c.base.mang & "(o);"
   L.add "  return 0;"
   L.add "}"
   if gc:
     slots.add "{Py_tp_traverse, __ntc_trav_" & m & "}"
-    slots.add "{Py_tp_clear, __ntc_clear_" & m & "}"
+    # (`{.noGcClear.}`: the collector leaves the fields, for `=destroy`)
+    if not c.noGcClear: slots.add "{Py_tp_clear, __ntc_clear_" & m & "}"
   # tp_dealloc: `=destroy` (`__dealloc__`), with the object alive and any
   # error set kept
   L.add "static void __ntc_dealloc_" & m & "(PyObject *o) {"
   L.add pdecl
   if gc: L.add "  PyObject_GC_UnTrack(o);"
+  for f in c.fields:
+    if f.isWeakref:
+      L.add "  if (" & p & "->" & fieldName(f) & ") PyObject_ClearWeakRefs(o);"
   if c.destroy != nil:
     let call = e.procName(c.destroy) & "(o)"
     L.add "  { PyObject *exc = PyErr_GetRaisedException();"
@@ -550,7 +647,7 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
     L.add "    Py_SET_REFCNT(o, Py_REFCNT(o) - 1);"
     L.add "    PyErr_SetRaisedException(exc); }"
   for f in c.fields:
-    if isPy(f.typ): L.add "  Py_CLEAR(" & p & "->" & fieldName(f) & ");"
+    if f.holds: L.add "  Py_CLEAR(" & p & "->" & fieldName(f) & ");"
   if c.base == nil: L.add "  __ntc_base_dealloc(&PyBaseObject_Type, o);"
   else: L.add "  __ntc_dealloc_" & c.base.mang & "(o);"
   L.add "}"
@@ -627,6 +724,13 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
       L.add "  return 0;"
       L.add "}"
     gdefs.add "  {" & cstr(name) & ", " & getter & ", " & setter & ", NULL, NULL},"
+  for f in c.fields:
+    if f.isWeakref:
+      L.add "static PyMemberDef __ntc_mb_" & m & "[] = {"
+      L.add "  {\"__weaklistoffset__\", Py_T_PYSSIZET, offsetof(struct __ntc_o_" & m &
+        ", " & fieldName(f) & "), Py_READONLY | Py_RELATIVE_OFFSET, NULL},"
+      L.add "  {NULL, 0, 0, 0, NULL}\n};"
+      slots.add "{Py_tp_members, __ntc_mb_" & m & "}"
   if gdefs.len > 0:
     L.add "static PyGetSetDef __ntc_gs_" & m & "[] = {"
     L.add gdefs
@@ -646,7 +750,8 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
   # (immutable: decision 2 of docs/nim-to-c.md)
   L.add "static PyType_Spec __ntc_spec_" & m & " = {" &
     cstr(e.modName & "." & c.name) & ", -(int)sizeof(struct __ntc_o_" & m &
-    "), 0, Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_IMMUTABLETYPE" &
+    "), 0, Py_TPFLAGS_DEFAULT" & (if c.final: "" else: " | Py_TPFLAGS_BASETYPE") &
+    " | Py_TPFLAGS_IMMUTABLETYPE" &
     (if gc: " | Py_TPFLAGS_HAVE_GC" else: "") & ", __ntc_slots_" & m & "};"
   e.bodies.add L.join("\n")
 
