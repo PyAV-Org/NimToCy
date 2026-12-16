@@ -739,6 +739,14 @@ proc objTmp(e: var Emitter; code: string; n: PNode): string =
   e.fn.scopes[^1].add result
   for t in e.fn.touched.mitems: t.add result
 
+proc heldTmp(e: var Emitter; r: string): string =
+  ## `r`, a variable of the function that holds the expression's object,
+  ## held as a temporary of the statement is: released as it ends, and so
+  ## an assignment may take it over (see `assignInto`).
+  e.fn.scopes[^1].add r
+  for t in e.fn.touched.mitems: t.add r
+  r
+
 proc capture(e: var Emitter; body: proc (e: var Emitter): string):
     (seq[string], string) =
   ## The C lines that working out a value takes, and the value, kept aside.
@@ -1942,7 +1950,7 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
       for _ in 1 .. opened:
         dec e.fn.ind
         e.ln "}"
-      return r
+      return e.heldTmp(r)
     let r = e.cVar(e.cType(n.typ, n))
     e.ln r & " = " & e.expr(items[0]) & ";"
     for it in items[1 .. ^1]:
@@ -2018,7 +2026,7 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
       e.setObj(r, e.obj(n[2]))
       dec e.fn.ind
       e.ln "}"
-      return r
+      return e.heldTmp(r)
     e.setObj(r, e.obj(n[1]))
     let t = e.cVar("int")
     e.ln t & " = PyObject_IsTrue(" & r & ");"
@@ -2028,7 +2036,7 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     e.setObj(r, e.obj(n[2]))
     dec e.fn.ind
     e.ln "}"
-    r
+    e.heldTmp(r)
   of "pyCallMethod": e.callMethod(n)
   of "pyDelItem":
     e.chk("PyObject_DelItem(" & e.obj(n[1]) & ", " & e.indexKey(n[2]) & ") < 0", n)
