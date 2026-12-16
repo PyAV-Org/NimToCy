@@ -420,6 +420,9 @@ static void __ntc_traceback(const char *func, int line) {
   if (PyDict_SetItemString(g, "__builtins__", __ntc_builtins) < 0) goto done;
   r = PyEval_EvalCode(code, g, g);
   Py_XDECREF(r);
+  /* (the traceback's frame keeps `g`: without the exception in it, there
+     is no cycle for the GC to find) */
+  PyDict_Clear(g);
   if (PyErr_Occurred()) { Py_CLEAR(exc); }   /* raised again, with the entry */
 done:
   Py_XDECREF(key); Py_XDECREF(code); Py_XDECREF(g);

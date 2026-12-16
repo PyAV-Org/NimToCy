@@ -9,6 +9,19 @@ except ValueError as e:
     assert str(e) == "negative: -2"
 else:
     raise AssertionError("no ValueError")
+# a raise leaves no cycle (its traceback's frame) for the GC to find
+import gc
+gc.collect()
+gc.disable()
+try:
+    for _ in range(100):
+        try:
+            r.checked(-2)
+        except ValueError:
+            pass
+    assert gc.collect() == 0, "a raise left a cycle"
+finally:
+    gc.enable()
 assert r.reason({"a": 1}, "a") == "found"
 assert r.reason({}, "b") == "missing 'b'"
 log = []
