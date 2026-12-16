@@ -2388,7 +2388,12 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
   ## as a top-level statement it does not: for a back end, which runs it
   ## when the module starts.
   let support = supportDir()
-  let nim = nimExe()
+  let nim =
+    try: nimExe()
+    except OSError:
+      # (a runner given NIMROOT needs no `nim`)
+      if runner != nil and existsEnv("NIMROOT"): getEnv("NIMROOT") / "bin" / "nim"
+      else: raise
   let inputs = files.mapIt(absolutePath(it)).deduplicate
   var all = inputs
   for m in modules:

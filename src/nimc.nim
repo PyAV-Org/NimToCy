@@ -54,19 +54,37 @@ proc main() =
       place[f / rel] = top / parentDir(rel)
   # The translator finds what the files import, and which import each other
   # (an import cycle is checked as one module), as nimtocy's check does.
+  # (Every file's errors are told, then nothing is written.)
+  var broken = false
+  var said: HashSet[string]   # (a module's errors, with each that imports it)
   for f in given:
     try:
       discard translate(parseNim(readFile(f), f).tree, extractFilename(f),
         parentDir(absolutePath(f)), paths.mapIt(absolutePath(it)), defines)
     except TranslateError as e:
-      stderr.writeLine e.msg.replace(extractFilename(f) & "(", f & "(")
-      quit 1
+      for line in e.msg.splitLines:
+        let line = if line.startsWith(extractFilename(f) & "("):
+            f & line[extractFilename(f).len .. ^1] else: line
+        if not said.containsOrIncl(line): stderr.writeLine line
+      broken = true
+    except NimSyntaxError:
+      broken = true   # (the compiler has said where)
+    except IOError as e:
+      stderr.writeLine "nimc: " & e.msg
+      broken = true
+  if broken: quit 1
   files = given.filterIt(absolutePath(it) notin includedModules())
   let typed = Typed()
   let checked = files.mapIt(absolutePath(it))
-  let res = checkFiles(checked, importedModules().filterIt(it notin checked),
-    paths, defines, imports = moduleImports(), runner = typed.runner,
-    topLevelProcs = true)
+  var res: CheckResult
+  try:
+    res = checkFiles(checked, importedModules().filterIt(it notin checked),
+      paths, defines, imports = moduleImports(), runner = typed.runner,
+      topLevelProcs = true)
+  except OSError, IOError:
+    quit "nimc: " & getCurrentExceptionMsg()
+  except NimSyntaxError:
+    quit 1
   if res.output.len > 0: stderr.writeLine res.output
   if res.code != 0 or typed.graph == nil: quit 1
   # Each file's Python module: its name in its package (the folders of

@@ -1,0 +1,1 @@
+tests/errors/priv/unsupported.nim(3, 14) Error: generic types are unsupported

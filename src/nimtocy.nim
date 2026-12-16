@@ -1,6 +1,6 @@
 ## NimToCy command line: translate Nim source files to Cython.
 
-import std/[os, osproc, parseopt, strutils, sequtils, algorithm]
+import std/[os, osproc, parseopt, strutils, sequtils, algorithm, sets]
 import nimtocy/[parse, translate, check]
 
 const usage = """
@@ -121,21 +121,38 @@ proc main(): int =
     res: TranslateResult
     ok: bool
   var done: seq[Done]
+  var said: HashSet[string]   # (a module's errors, with each that imports it)
+  var unread: HashSet[string]   # (not parsed: not for `nim check` either)
+  var given: seq[(string, string)]   # (a run's file's path, as given)
+  for (file, sub) in inputs(files):
+    given.add (absolutePath(file) & "(", file & "(")
   for (file, sub) in inputs(files):
     if not fileExists(file):
       stderr.writeLine "nimtocy: no such file: " & file
       status = 1
       continue
-    let parsed = parseNim(readFile(file), file)
     var d: Done = (file, sub, TranslateResult(), true)
     try:
-      d.res = translate(parsed.tree, extractFilename(file),
-        parentDir(absolutePath(file)), paths.mapIt(absolutePath(it)), defines)
+      d.res = translate(parseNim(readFile(file), file).tree,
+        extractFilename(file), parentDir(absolutePath(file)),
+        paths.mapIt(absolutePath(it)), defines)
     except TranslateError as e:
       d.ok = false
       if checking != ckOnly:
-        stderr.writeLine e.msg.replace(extractFilename(file) & "(", file & "(")
+        for line in e.msg.splitLines:
+          let line = (if line.startsWith(extractFilename(file) & "("):
+            file & line[extractFilename(file).len .. ^1] else: line).multiReplace(given)
+          if not said.containsOrIncl(line): stderr.writeLine line
         status = 1
+    except NimSyntaxError:
+      d.ok = false   # (the compiler has said where)
+      unread.incl absolutePath(file)
+      status = 1
+    except IOError as e:
+      d.ok = false
+      unread.incl absolutePath(file)
+      stderr.writeLine "nimtocy: " & e.msg
+      status = 1
     done.add d
 
   if checking != ckOff and done.len > 0:
@@ -143,14 +160,16 @@ proc main(): int =
     # modules that the files import.
     # (A file that another one `include`s is checked as part of that one.)
     let checked = done.mapIt(absolutePath(it.file)).filterIt(
-      it notin includedModules())
+      it notin includedModules() and it notin unread)
     var res: CheckResult
     try:
       res = checkFiles(checked, importedModules().filterIt(it notin checked),
         paths, defines, imports = moduleImports())
-    except OSError as e:
-      stderr.writeLine "nimtocy: " & e.msg
+    except OSError, IOError:
+      stderr.writeLine "nimtocy: " & getCurrentExceptionMsg()
       return 1
+    except NimSyntaxError:
+      return 1   # (an import's: the compiler has said where)
     if res.output.len > 0:
       # (paths as they were given, where the file is one of the run's)
       var output = res.output

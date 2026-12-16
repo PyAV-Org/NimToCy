@@ -207,6 +207,7 @@ type
       ## an importer's Nim evaluates
     deps: seq[string]      ## the files of the modules it imports
     loading: bool          ## still being collected (seen so in an import cycle)
+    errors: seq[string]    ## what is wrong in it (an importer fails with it)
     entryBound: bool
       ## Built from a half-collected module of an import cycle, so what it
       ## holds depends on the file the translation started from.
@@ -1154,6 +1155,7 @@ proc loadIface(t: var Translator; file: string): Iface =
   if file in ifaceCache:
     result = ifaceCache[file]
     if result.loading or result.entryBound: inc entryBoundUses
+    for e in result.errors: t.errors.add (0, 0, e)
     return
   result = Iface(loading: true)
   if file notin loadedFiles: loadedFiles.add file
@@ -1169,6 +1171,12 @@ proc loadIface(t: var Translator; file: string): Iface =
   if entryBoundUses != usesBefore:
     result.entryBound = true
     inc entryBoundUses   # and so is the module importing this one
+  else:
+    # Its own, with what it imports (they are in the messages' file names);
+    # not of one read half-collected, of an import cycle, which lacks what
+    # the rest of the cycle declares.
+    result.errors = sub.errors.mapIt(it[2]).deduplicate
+    for e in result.errors: t.errors.add (0, 0, e)
   for k, ti in sub.types:
     if not ti.foreign and ti.kind == okClass and not ti.pyclass:
       # As in Nim, a field without `*` is the declaring module's own. (It
@@ -3178,7 +3186,11 @@ proc translateSnippet(t: var Translator; lit: PNode; src: string;
                       offset: int): string =
   ## A Nim expression embedded in a format string, `offset` characters into
   ## the literal `lit`.
-  let parsed = parseNim(src, t.filename)
+  var parsed: ParsedModule
+  try:
+    parsed = parseNim(src, t.filename)
+  except NimSyntaxError:
+    parsed.tree = newNode(nkEmpty)
   if parsed.tree.len != 1:
     t.fail(lit, "bad expression in format string: " & src)
     return "None"

@@ -84,7 +84,7 @@ for file in sources("tests/errors"):
     discard translate(parseNim(readFile(file), file).tree, file.extractFilename,
       dir = file.parentDir)
   except TranslateError as e:
-    msg = e.msg & "\n"
+    msg = e.msg.replace(root & "/", "") & "\n"   # (an import's path)
   let expectedPath = file.changeFileExt("expected")
   if update:
     writeFile(expectedPath, msg)
