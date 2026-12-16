@@ -2,6 +2,12 @@
 
 from libc.stdint cimport uint8_t
 
+cdef extern from "Python.h":
+    ctypedef enum PySendResult:
+        PYGEN_ERROR = -1
+        PYGEN_RETURN = 0
+        PYGEN_NEXT = 1
+
 cdef struct Raw:
     int values[4]
 

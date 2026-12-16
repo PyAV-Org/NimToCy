@@ -18,6 +18,13 @@ from cython.cimports.libc.limits import INT_MAX
 Shade = Literal["dark", "light"]
 
 
+def lowBit(x: cython.int) -> c_bool:
+    """`and` of an integer and one of C's enums: C's bits"""
+    if x & PYGEN_NEXT:
+        return True
+    return False
+
+
 def shadeAt(i: cython.Py_ssize_t) -> Shade:
     return get_args(Shade)[i]
 

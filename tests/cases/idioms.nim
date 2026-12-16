@@ -8,6 +8,17 @@ from py/typing import Literal, get_args
 
 let Shade = Literal["dark", "light"]
 
+type PySendResult {.importc: "PySendResult", header: "Python.h".} = enum
+  PYGEN_ERROR = -1
+  PYGEN_RETURN = 0
+  PYGEN_NEXT = 1
+
+proc lowBit*(x: cint): bool {.def.} =
+  ## `and` of an integer and one of C's enums: C's bits
+  if x and PYGEN_NEXT:
+    return true
+  false
+
 proc shadeAt*(i: int): Shade {.def.} =
   get_args(Shade)[i]
 

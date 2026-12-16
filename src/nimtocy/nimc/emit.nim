@@ -1629,6 +1629,15 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     # (Python's `a or b`: `a` if it is true, else `b`, which runs only then)
     if n.len != 3: e.fail(n, "cy.nim's `" & s.name.s & "` has no C yet")
     let isOr = s.name.s == "or"
+    const bits = {tyInt .. tyInt64, tyUInt .. tyUInt64, tyEnum}
+    if n[1].typ.skipTypes(abstractRange).kind in bits and
+        n[2].typ.skipTypes(abstractRange).kind in bits:
+      # (of an integer and one of C's enums, which Nim's own does not take:
+      # Nim's, C's bits, as the translator writes it)
+      let bits = "(" & e.expr(n[1]) & (if isOr: " | " else: " & ") & e.expr(n[2]) & ")"
+      # (an enum's: C's integer, as a header's flags may be no C enum)
+      if n.typ.skipTypes(abstractRange).kind == tyEnum: return bits
+      return e.castTo(n.typ, bits, n)
     if not isPy(n.typ):
       # (of a `bool` and an object: a `bool`)
       let r = e.cVar("int")

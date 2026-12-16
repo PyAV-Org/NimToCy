@@ -88,6 +88,7 @@ assert idioms.nones(2) == [None, None] and idioms.nones(1) == [None]
 assert idioms.picked([1, 2], "x") == [1, 2] and idioms.picked(3, "x") == [3]
 assert idioms.Keeper().kept() == [1]
 assert idioms.shadeAt(1) == "light" and idioms.shadeIndex("dark") == 0
+assert idioms.lowBit(3) and not idioms.lowBit(2)
 assert idioms.Shade.__args__ == ("dark", "light")
 assert idioms.sameTag(idioms.Tag("a"), idioms.Tag("a"))
 assert not idioms.sameTag(idioms.Tag("a"), idioms.Tag("b"))
