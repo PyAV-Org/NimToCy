@@ -1,3 +1,4 @@
+import os
 import threading
 import raising as r
 
@@ -30,7 +31,7 @@ else:
     raise AssertionError("no LookupError")
 assert r.label("x", 7) == "x=   7!"
 assert r.joined(["a", "b"]) == "a-b"
-assert r.pathOf(["a", "b"]) == "a/b"
+assert r.pathOf(["a", "b"]) == os.path.join("a", "b")   # (a\b on Windows)
 assert r.pair(1, "b") == (1, "b")
 assert r.listed("q") == ["q", "q", 3]
 assert r.counted("abc") == {"name": "abc", "len": 3}

@@ -560,6 +560,13 @@ proc decl(e: var Emitter; t: PType; name: string; n: PNode = nil): string =
 
 proc isVoid(t: PType): bool = t == nil or t.kind == tyVoid
 
+proc cIntLit(v: int64): string =
+  ## C's literal of `v`. (`-2147483648` is `-` of a number too big for a
+  ## 32-bit `long`, as MSVC's is: unsigned there, of which it warns.)
+  if v == low(int64): "(-9223372036854775807LL - 1)"
+  elif v > int32.high or v <= int32.low: $v & "LL"
+  else: $v
+
 proc konst(e: var Emitter; kind: char; s: string): string =
   ## The C variable of a constant made when the module starts (see
   ## `__ntc_make_consts`): 'n' an interned name, 's' a str.
@@ -1163,7 +1170,7 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
       e.fail(n, "`" & (if m == mHigh: "high" else: "low") & "` of a `" &
         typeToString(t) & "` is not done yet")
     let v = if m == mHigh: lastOrd(e.conf, t) else: firstOrd(e.conf, t)
-    e.castTo(n.typ, $toInt64(v) & (if m == mHigh and toInt64(v) > int32.high: "LL" else: ""), n)
+    e.castTo(n.typ, cIntLit(toInt64(v)), n)
   of mIncl, mExcl:
     let st = n[1].typ.skipTypes(abstractVar + {tyGenericInst, tyAlias})
     let place = e.expr(n[1])
@@ -2272,8 +2279,10 @@ proc stubCall(e: var Emitter; n: PNode; s: PSym; stub: string): string =
     e.ln call & ";"
     e.chk("PyErr_Occurred()", n)
     return ""
-  let t = e.cVar(e.cType(ret, n))
-  e.ln t & " = " & call & ";"
+  let ct = e.cType(ret, n)
+  let t = e.cVar(ct)
+  # (as the type Nim gave it: a `const char *` of C's is a `char *`)
+  e.ln t & " = " & (if ct.endsWith("*"): "(" & ct & ")" else: "") & call & ";"
   if f.exc == "*": e.chk("PyErr_Occurred()", n)
   elif f.check: e.chk(t & " == " & f.exc & " && PyErr_Occurred()", n)
   else: e.chk(t & " == " & f.exc, n)
@@ -2561,9 +2570,7 @@ proc expr(e: var Emitter; n: PNode): string =
     let v = n.intVal
     if n.typ != nil and n.typ.skipTypes(abstractRange).kind == tyEnum:
       return e.enumValue(n.typ, int(v), n)
-    let lit = if v == low(int64): "(-9223372036854775807LL - 1)"
-              elif v > int32.high or v < int32.low: $v & "LL"
-              else: $v
+    let lit = cIntLit(v)
     if n.typ != nil and n.typ.skipTypes(abstractRange).kind in
         {tyInt .. tyUInt64, tyChar}:
       e.castTo(n.typ, lit, n)
@@ -4348,7 +4355,7 @@ proc emitGenerator(e: var Emitter; s: PSym; qual: string; pyclass = false;
   L.add "static PyObject *__ntc_rs_" & stem & "(void *__ntc_f, PyObject *__ntc_sent) {"
   L.add "  " & fr & " *__ntc_F = (" & fr & " *)__ntc_f;"
   L.add "  int __ntc_ln = " & $e.srcLine(s.info) & ";"
-  L.add "  PyObject *__ntc_y;"
+  if e.fn.resumes > 0: L.add "  PyObject *__ntc_y;"
   L.add "  switch (__ntc_F->__ntc_state) {"
   L.add "    case 0: break;"
   for i in 1 .. e.fn.resumes: L.add "    case " & $i & ": goto __ntc_R" & $i & ";"

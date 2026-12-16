@@ -397,7 +397,7 @@ What differs from a module that Cython compiled:
 - Modules keep their state in C variables: no subinterpreters, no reloading.
 - Like Cython's free-threaded support, it does not lock: two threads that write one object's fields need a lock of their own.
 
-It is tested on macOS (arm64), with every test case and with PyAV (49 modules, whose test suite passes on a free-threaded 3.15 with the binaries it builds).
+It is tested on macOS (arm64), with every test case and with PyAV (49 modules, whose test suite passes on a free-threaded 3.15 with the binaries it builds), and with every test case on Windows (arm64, built by MSVC and by clang-cl, run on 3.15 with and without the GIL). It is not tested on Linux yet.
 
 ## Not supported
 
