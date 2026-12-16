@@ -644,3 +644,23 @@ def gilCalledBack(n: cython.int) -> cython.int:
         result = gilBack(n)
         result = gilBack(result)
     return result
+
+
+@cython.cfunc
+@cython.nogil
+@cython.exceptval(check=False)
+def byValue(
+    a: cython.pointer[cython.const[cython.void]],
+    b: cython.pointer[cython.const[cython.void]],
+) -> cython.int:
+    x: cython.int = cython.cast(cython.pointer[cython.int], a)[0]
+    y: cython.int = cython.cast(cython.pointer[cython.int], b)[0]
+    return cython.cast(cython.int, x > y) - cython.cast(cython.int, x < y)
+
+
+def sortedThree(a: cython.int, b: cython.int, c: cython.int):
+    v = cython.declare(cython.int[3])
+    v = [a, b, c]
+    qsort(cython.address(v[0]), 3, cython.cast(cython.size_t, cython.sizeof(cython.int)), byValue)
+    first: cython.pointer[cython.const[cython.void]] = cython.address(v[0])
+    return (v[0], v[1], v[2], first == cython.cast(cython.pointer[cython.const[cython.void]], cython.address(v[0])))

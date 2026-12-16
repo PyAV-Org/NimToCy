@@ -248,7 +248,7 @@ const cNames = {
   # C int, `bool` C99's
   "int": "Py_ssize_t", "uint": "size_t", "float": "double",
   "float64": "double", "float32": "float", "bool": "bool", "bint": "int",
-  "char": "char", "pointer": "void *"}.toTable
+  "char": "char", "pointer": "void *", "ConstPointer": "const void *"}.toTable
 
 const cKeywords = ["auto", "break", "case", "char", "const", "continue",
   "default", "do", "double", "else", "enum", "extern", "float", "for", "goto",

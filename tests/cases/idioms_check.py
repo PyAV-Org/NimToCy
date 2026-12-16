@@ -162,4 +162,5 @@ for _ in range(3):
     else:
         raise AssertionError("gilRaised(-1)")
 assert len(idioms.Counted(4)) == 5
+assert idioms.sortedThree(3, -1, 2) == (-1, 2, 3, True)
 print("idioms: decorators, views and loops passed")

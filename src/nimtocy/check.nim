@@ -1652,7 +1652,7 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
         walk(branch[^1], inType)
     of nkPtrTy:
       if textAt(n, "ptr Const[void]"):
-        edits.add (lineOf(n), colOf(n) - 1, 15, "pointer")
+        edits.add (lineOf(n), colOf(n) - 1, 15, "ConstPointer")
       else:
         for c in n: walk(c, true)
     of nkRefTy, nkVarTy, nkTupleTy, nkTupleClassTy, nkObjectTy,

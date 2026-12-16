@@ -471,3 +471,18 @@ proc gilCalledBack*(n: cint): cint {.def.} =
   releaseGil:
     result = gilBack(n)
     result = gilBack(result)
+
+# `ptr Const[void]`: C's `const void *`, as a comparator of `qsort` takes
+proc qsort(base: pointer; n, size: csize_t;
+           cmp: proc (a, b: ptr Const[void]): cint {.cdecl, nogil.}) {.importc, header: "stdlib.h", nogil.}
+
+proc byValue(a, b: ptr Const[void]): cint {.cdecl, nogil, raises: [].} =
+  let x = cast[ptr cint](a)[]
+  let y = cast[ptr cint](b)[]
+  cint(x > y) - cint(x < y)
+
+proc sortedThree*(a, b, c: cint): PyTuple {.def.} =
+  var v: array[3, cint] = [a, b, c]
+  qsort(addr v[0], 3, csize_t(sizeof(cint)), byValue)
+  var first: ptr Const[void] = addr v[0]
+  (v[0], v[1], v[2], first == cast[ptr Const[void]](addr v[0]))

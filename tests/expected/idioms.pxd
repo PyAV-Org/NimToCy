@@ -11,6 +11,9 @@ cdef extern from "Python.h":
     char *PyByteArray_AsString(object o)
     unsigned long PyThread_get_thread_ident() noexcept nogil
 
+cdef extern from "stdlib.h" nogil:
+    void qsort(void *base, size_t n, size_t size, int (*cmp)(const void *a, const void *b) nogil)
+
 cdef struct Raw:
     int values[4]
 

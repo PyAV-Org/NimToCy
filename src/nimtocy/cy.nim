@@ -20,6 +20,9 @@ export cytypes   # PyObject, PyDict, ... and Python's exception classes
 type
   PyStr* = string                     ## `str`; Nim's string ops map 1:1
 
+  ConstPointer* = pointer
+    ## `ptr Const[void]`, as the checker writes it: C's `const void *`.
+
   Const*[T] = T
     ## `const T` in C. The checker treats it as `T` (constness is not
     ## enforced in check mode); the translator emits `const`.
