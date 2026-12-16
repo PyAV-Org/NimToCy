@@ -343,6 +343,11 @@ def numberName(n: cython.int):
         return "one"
 
 
+def sizeArg(f: object, fixed: c_bool, n: cython.int):
+    """`if c: nil else: n` of a C number: Python's `None if c else n`"""
+    return f(size=n if fixed else None)
+
+
 def castLen(data: bytes) -> cython.size_t:
     """`cast[ptr cchar](b)` of bytes: its buffer, as Cython's `<char *>b`"""
     return strlen(cython.cast(cython.pointer[cython.char], data))

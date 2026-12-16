@@ -721,6 +721,8 @@ proc backwardsOf(n: PNode): PNode =
 
 proc dotBefore(e: Emitter; n: PNode): bool
 proc obj(e: var Emitter; n: PNode): string
+proc setObj(e: var Emitter; dst, c: string)
+proc branches(e: var Emitter; n: PNode; each: proc (e: var Emitter; b: PNode))
 proc sourceName(e: Emitter; name: string): string
 
 proc typeAttr(e: var Emitter; n: PNode): string =
@@ -771,6 +773,17 @@ proc boxedAttr(e: var Emitter; n: PNode): string =
       probe = probe[^1]   # (a value with only comments before it)
     else: return ""
 
+proc nilBranch(n: PNode): bool =
+  ## Whether a branch of the `if` expression `n` is a `nil` Nim converts.
+  for br in n:
+    var v = br[^1]
+    while v.kind == nkStmtListExpr and v.len > 0: v = v[^1]
+    while v.kind in {nkHiddenStdConv, nkHiddenSubConv, nkHiddenCallConv, nkConv} and
+        v.len == 2:
+      v = v[1]
+    if v.kind == nkNilLit: return true
+  false
+
 proc obj(e: var Emitter; n: PNode): string =
   ## `n` as a Python object, a C value boxed. (An object that Nim converts
   ## to C for a parameter, wanted as an object, is the object: Python passes
@@ -802,6 +815,20 @@ proc obj(e: var Emitter; n: PNode): string =
       sfImportc notin lit.sym.flags:
     # (a `def` proc as a value: the module's function, as Python looks it up)
     return e.objTmp("__ntc_global(" & e.konst('n', lit.sym.name.s) & ")", n)
+  var ife = lit   # (after cy's `type branch = ...`, which is no C)
+  while ife.kind == nkStmtListExpr and ife.len > 0 and
+      (block: (var only = true; (for i in 0 ..< ife.len - 1:
+        if ife[i].kind notin {nkEmpty, nkCommentStmt, nkTypeSection}: only = false); only)):
+    ife = ife[^1]
+  if ife.kind == nkIfExpr and not isPy(ife.typ) and nilBranch(ife):
+    let lit = ife
+    # (`if c: nil else: n`, which Nim types as `n`'s, with `nil` converted:
+    # Python's `None if c else n`, an object)
+    let t = e.objVar
+    e.branches(lit, proc (e: var Emitter; b: PNode) =
+      if b.typ.isVoid or b.kind in {nkReturnStmt, nkRaiseStmt}: e.stmt(b)
+      else: e.setObj(t, e.obj(b)))
+    return t
   if lit.kind == nkTupleConstr and not isPy(lit.typ):
     # (`(a, b)`: Python's tuple of its items)
     var vals: seq[string]
@@ -870,7 +897,6 @@ proc enumValue(e: var Emitter; t: PType; position: int; n: PNode): string =
         return f.sym.name.s
   $position
 
-proc setObj(e: var Emitter; dst, c: string)
 
 proc truthOf(e: var Emitter; n: PNode): string =
   ## Whether `n` is true, as Python has it of an object: 1 or 0 (an error
@@ -2558,7 +2584,6 @@ proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
   else:
     e.ln e.hoist(e.decl(s.typ, name, n), e.expr(value))
 
-proc branches(e: var Emitter; n: PNode; each: proc (e: var Emitter; b: PNode))
 
 # Copies. Nim's `seq` is a value, and so a `PyList` is, as the translator
 # has it (see `copied` in translate.nim): one read from a variable, a

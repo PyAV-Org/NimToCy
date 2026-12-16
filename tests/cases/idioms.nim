@@ -246,6 +246,10 @@ proc numberName*(n: cint): OrNone[PyStr] {.def.} =
   if n == 1:
     return "one"
 
+proc sizeArg*(f: PyObject, fixed: bool, n: cint): PyObject {.def.} =
+  ## `if c: nil else: n` of a C number: Python's `None if c else n`
+  f(size = (if fixed: n else: nil))
+
 proc castLen*(data: PyBytes): csize_t {.def.} =
   ## `cast[ptr cchar](b)` of bytes: its buffer, as Cython's `<char *>b`
   strlen(cast[ptr cchar](data))
