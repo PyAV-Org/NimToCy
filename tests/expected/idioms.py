@@ -8,6 +8,7 @@ import cython
 from cython.cimports.libc.string import strlen
 from cython.cimports.cpython.unicode import PyUnicode_AsUTF8AndSize
 from cython.cimports.libc.stdbool import bool as c_bool
+from cython.cimports.libc.limits import INT_MAX
 
 
 @cython.cclass
@@ -60,3 +61,36 @@ def utf8Size(s: str) -> cython.Py_ssize_t:
     size: cython.Py_ssize_t
     PyUnicode_AsUTF8AndSize(s, cython.address(size))
     return size
+
+
+def magic():
+    return b"cuda"
+
+
+def stored(b: Box) -> cython.int:
+    raw: Raw
+    p: cython.pointer[cython.int] = cython.address(raw.values[0])
+    p[2] = 7
+    raw.values[1] = p[2] + 1
+    return raw.values[1]
+
+
+def firstSet(a: cython.int, b: cython.int) -> cython.int:
+    return a or b
+
+
+def firstTrue(a: object, b: object):
+    return a or b
+
+
+def limit() -> cython.long:
+    return cython.cast(cython.long, INT_MAX)
+
+
+def warm(c: cython.int) -> c_bool:
+    k: Color = cython.cast(Color, c)
+    return k in {red, green}
+
+
+def masked(flags: cython.int, flag: cython.int) -> cython.int:
+    return flags & ~flag

@@ -718,6 +718,29 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
   of mOrd, mChr: e.castTo(n.typ, arg(1), n)
   of mAbsI: e.castTo(n.typ, "llabs((long long)" & arg(1) & ")", n)
   of mAddr: "(&" & arg(1) & ")"
+  of mHigh, mLow:
+    # (of an integer or enum type: its last or first value)
+    let t = n[1].typ.skipTypes({tyTypeDesc, tyGenericInst, tyAlias})
+    if t.skipTypes(abstractRange).kind notin {tyInt .. tyUInt64, tyEnum, tyChar, tyBool}:
+      e.fail(n, "`" & (if m == mHigh: "high" else: "low") & "` of a `" &
+        typeToString(t) & "` is not done yet")
+    let v = if m == mHigh: lastOrd(e.conf, t) else: firstOrd(e.conf, t)
+    e.castTo(n.typ, $toInt64(v) & (if m == mHigh and toInt64(v) > int32.high: "LL" else: ""), n)
+  of mInSet:
+    # (`x in {A, B .. C}`: of a set made where it is written)
+    if n[1].kind != nkCurly: e.fail(n, "`in` of a set that is no literal is not done yet")
+    let x = e.cVar(e.cType(n[2].typ, n))
+    e.ln x & " = " & arg(2) & ";"
+    var conds: seq[string]
+    for it in n[1]:
+      if it.kind == nkRange:
+        conds.add "(" & x & " >= " & e.expr(it[0]) & " && " & x & " <= " & e.expr(it[1]) & ")"
+      else: conds.add x & " == " & e.expr(it)
+    "(" & (if conds.len == 0: "0" else: conds.join(" || ")) & ")"
+  of mMinI, mMaxI:
+    let (a, b) = (e.cVar(e.cType(n.typ, n)), e.cVar(e.cType(n.typ, n)))
+    e.ln a & " = " & arg(1) & "; " & b & " = " & arg(2) & ";"
+    "(" & a & (if m == mMinI: " < " else: " > ") & b & " ? " & a & " : " & b & ")"
   of mDefault:
     # (as cy.nim has it: `pyEmpty`'s and `pyEmptyAs`'s containers are empty
     # ones, of what is declared; another object is None)
@@ -1108,6 +1131,47 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
   of "pyBuiltin":
     e.objTmp("__ntc_builtin(" & e.konst('n', n[1].strVal) & ")", n)
   of "pyNarrowedTo": e.expr(n[1])   # (an object known to be one: as it is)
+  of "b":
+    var lit = n[1]
+    while lit.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and lit.len == 2: lit = lit[1]
+    if lit.kind notin {nkStrLit .. nkTripleStrLit}: e.fail(n, "`b` of no literal")
+    e.konst('b', lit.strVal)   # (`b"..."`: the bytes, made as the module starts)
+  of "[]=":
+    let p = n[1].typ.skipTypes(abstractVar + {tyGenericInst, tyAlias})
+    if p.kind in {tyPtr, tyArray, tyUncheckedArray} and n.len == 4:
+      # (`p[i] = v` of a C pointer or array: C's)
+      e.ln "(" & e.expr(n[1]) & ")[" & e.expr(n[2]) & "] = " & e.expr(n[3]) & ";"
+      return ""
+    e.fail(n, "cy.nim's `[]=` of a `" & typeToString(n[1].typ) & "` has no C yet")
+  of "not":
+    if n.len == 2 and not isPy(n[1].typ):
+      return e.castTo(n.typ, "~" & e.expr(n[1]), n)   # (`flags and not FLAG`)
+    e.fail(n, "cy.nim's `not` has no C yet")
+  of "pyOr", "pyAnd":
+    # (Python's value-giving `a or b or ...`, and `and`)
+    let isOr = s.name.s == "pyOr"
+    let items = @[n[1]] & bracketItems(n[2])
+    if isPy(n.typ):
+      let r = e.objVar
+      e.setObj(r, e.obj(items[0]))
+      var opened = 0
+      for it in items[1 .. ^1]:
+        let t = e.cVar("int")
+        e.ln t & " = PyObject_IsTrue(" & r & ");"
+        e.chk(t & " < 0", n)
+        e.ln "if (" & (if isOr: "!" else: "") & t & ") {"
+        inc e.fn.ind
+        inc opened
+        e.setObj(r, e.obj(it))
+      for _ in 1 .. opened:
+        dec e.fn.ind
+        e.ln "}"
+      return r
+    let r = e.cVar(e.cType(n.typ, n))
+    e.ln r & " = " & e.expr(items[0]) & ";"
+    for it in items[1 .. ^1]:
+      e.ln "if (" & (if isOr: "!" else: "") & r & ") " & r & " = " & e.expr(it) & ";"
+    r
   of "pyCast":
     # (`cast[C](x)`: the object, unchecked, as Cython's `<C>x`)
     if not isPy(n[1].typ): e.fail(n, "a `cast` of no object to a class")
@@ -1154,7 +1218,8 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     let p = n[1].typ.skipTypes(abstractVar + {tyGenericInst, tyAlias})
     if p.kind == tyPtr and n.len == 3 and
         n[2].typ.skipTypes(abstractRange).kind in {tyInt .. tyUInt64}:
-      return "(" & e.expr(n[1]) & ")[" & e.expr(n[2]) & "]"   # (C's)
+      # (C's: the item's address, which Nim reads through, as a `var T`)
+      return "(&(" & e.expr(n[1]) & ")[" & e.expr(n[2]) & "])"
     e.fail(n, "cy.nim's `[]` of a `" & typeToString(n[1].typ) & "` has no C yet")
   of "+=", "-=", "*=", "/=":
     if not isPy(n[1].typ): e.fail(n, "cy.nim's `" & s.name.s & "` has no C yet")
@@ -2388,8 +2453,9 @@ proc stmt0(e: var Emitter; n: PNode) =
       e.ln "goto __ntc_Lend;"
     else:
       e.ln(if e.fn.ret.isVoid: "return;" else: "return " & e.localName(e.fn.resultSym) & ";")
-  of nkIfStmt, nkCaseStmt:
+  of nkIfStmt, nkCaseStmt, nkIfExpr:
     e.branches(n, proc (e: var Emitter; b: PNode) = e.stmt(b))
+  of nkPragmaBlock: e.stmt(n[1])   # (`{.cast(raises: []).}:`: its body)
   of nkForStmt:
     inc e.fn.loops
     e.fn.loopScopes.add e.fn.scopes.len

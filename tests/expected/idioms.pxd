@@ -7,3 +7,8 @@ cdef class Box:
     cdef Raw *raw
     cdef object label
     cdef int n
+
+cdef enum Color:
+    red
+    green
+    blue

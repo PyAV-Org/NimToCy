@@ -44,3 +44,27 @@ proc utf8Size*(s: PyStr): Py_ssize_t {.def.} =
   var size: Py_ssize_t
   discard PyUnicode_AsUTF8AndSize(s, addr size)
   size
+
+type Color = enum red, green, blue
+
+proc magic*(): PyBytes {.def.} = b"cuda"
+
+proc stored*(b: Box): cint {.def.} =
+  var raw: Raw
+  let p = addr raw.values[0]
+  p[2] = 7
+  {.cast(raises: []).}:
+    raw.values[1] = p[2] + 1
+  raw.values[1]
+
+proc firstSet*(a, b: cint): cint {.def.} = pyOr(a, b)
+
+proc firstTrue*(a, b: PyObject): PyObject {.def.} = pyOr(a, b)
+
+proc limit*(): clong {.def.} = clong(high(cint))
+
+proc warm*(c: cint): bool {.def.} =
+  let k = Color(c)
+  k in {red, green}
+
+proc masked*(flags, flag: cint): cint {.def.} = flags and not flag

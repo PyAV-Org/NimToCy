@@ -133,8 +133,10 @@ proc closureCall(e: var Emitter; n: PNode): string =
   ## A call of a closure, a value: its function, given its env last. (It
   ## may raise, as every closure may.)
   let t = n[0].typ.skipTypes(abstractInst)
-  if t.kind != tyProc or t.callConv != ccClosure:
-    e.fail(n, "a call of a value is not done yet")
+  if t.kind != tyProc: e.fail(n, "a call of a value is not done yet")
+  if t.callConv != ccClosure:
+    # (a C function's pointer: C's call, which raises nothing)
+    return "(" & e.expr(n[0]) & ")(" & e.callArgs(n) & ")"
   let c = e.expr(n[0])
   var params: seq[string]
   for i in 1 ..< t.n.len:
