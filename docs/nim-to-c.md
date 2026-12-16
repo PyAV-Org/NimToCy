@@ -255,7 +255,22 @@ Stage 0 lists them and picks one for each.
    `super(C, self)`. Docstrings (the `docs` case) are the source's doc
    comments, as the translator reads them. What is left of classes is
    the translator's errors: `=new` and `=del` of an extension type.
-4. **Iterators and closures.** Generators; closures over locals; lambdas.
+4. **Iterators and closures.** Done (the `closures` case). A `def`
+   iterator is a generator of the runtime's, as a class's `items` is: its
+   parameters and variables are its frame's. A `for` over it, and a call
+   where no loop is (the checker's twin, a proc of its name), use its
+   object; `yieldFrom` is a call now, so nimc sees it; a bare `return`
+   (the checker's `raise StopIteration`) ends it. Nim's closures, nested
+   procs and `proc` values, are Nim's and not Python's lambdas: a proc
+   keeps the variables its closures use in an env, a box made as it
+   starts, which it and they share, so a closure sees a variable as it is
+   when the closure runs. A nested proc takes the env last; a closure as a
+   value (`proc (x: int): int`, which is a Python object to the
+   translator) is a box of the function and the env, and every call of
+   one may raise. For the same reason, the C backend now makes a cell of
+   a variable that nested code reads and its function binds again, and of
+   one a nested `def` declares `nonlocal`. Not done: a closure in a
+   closure, one over a loop's variable or `result`, and nested iterators.
 5. **Modules.** Imports between modules: C functions and types, imported
    at module start as today. PyAV builds.
 6. **Switch.** PyAV's 3.15 abi3t wheel uses `nimc`. The current C backend
