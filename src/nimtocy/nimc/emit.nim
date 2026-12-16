@@ -5788,4 +5788,5 @@ proc finish*(e: var Emitter): string =
   o.add "  PySlot_DATA(Py_mod_gil, Py_MOD_GIL_NOT_USED),"
   o.add "  PySlot_END\n};"
   o.add "PyMODEXPORT_FUNC PyModExport_" & short & "(void) { return __ntc_module_slots; }"
-  o.join("\n") & "\n"
+  # (None is immortal: a reference to it is no call; see `__NTC_SET`)
+  o.join("\n").replace("Py_NewRef(Py_None)", "Py_None") & "\n"

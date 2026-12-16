@@ -81,8 +81,11 @@ static PyObject *__ntc_BoxType;
 #define __NTC_XINCREF(o) Py_XINCREF((PyObject *)(o))
 #define __NTC_XDECREF(o) Py_XDECREF((PyObject *)(o))
 #define __NTC_CLEAR(v) do { PyObject *__o = (PyObject *)(v); (v) = NULL; Py_XDECREF(__o); } while (0)
-#define __NTC_SET(v, n) do { PyObject *__o = (PyObject *)(v); (v) = (n); Py_XDECREF(__o); } while (0)
-#define __NTC_NONE Py_NewRef(Py_None)
+/* (None is immortal, from 3.12 on: a reference to it is taken and given
+   back of no call, which Py_INCREF and Py_DECREF are in abi3t) */
+#define __NTC_SET(v, n) do { PyObject *__o = (PyObject *)(v); (v) = (n); \
+  if (__o != Py_None) Py_XDECREF(__o); } while (0)
+#define __NTC_NONE Py_None
 
 typedef PyObject *(*__ntc_fastfn)(PyObject *, PyObject *const *, Py_ssize_t, PyObject *);
 
