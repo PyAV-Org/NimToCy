@@ -5,6 +5,7 @@ class, C strings of Python's, and the C functions Cython declares.
 """
 
 import cython
+from typing import Literal, get_args
 from dataclasses import dataclass
 from cython.cimports.libc.string import strlen
 from cython.cimports.cpython.unicode import PyUnicode_AsUTF8AndSize
@@ -12,6 +13,17 @@ from cython.cimports.cpython.bytes import PyBytes_AsString
 from cython.cimports.libc.stdbool import bool as c_bool
 from cython.cimports.libc.stdint import uint8_t
 from cython.cimports.libc.limits import INT_MAX
+
+
+Shade = Literal["dark", "light"]
+
+
+def shadeAt(i: cython.Py_ssize_t) -> Shade:
+    return get_args(Shade)[i]
+
+
+def shadeIndex(s: Shade) -> cython.Py_ssize_t:
+    return get_args(Shade).index(s)
 
 
 @cython.cclass

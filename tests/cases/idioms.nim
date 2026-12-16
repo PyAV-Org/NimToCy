@@ -4,6 +4,15 @@
 from libc/string import strlen
 from cpython/unicode import PyUnicode_AsUTF8AndSize
 from cpython/bytes import PyBytes_AsString
+from py/typing import Literal, get_args
+
+let Shade = Literal["dark", "light"]
+
+proc shadeAt*(i: int): Shade {.def.} =
+  get_args(Shade)[i]
+
+proc shadeIndex*(s: Shade): int {.def.} =
+  get_args(Shade).index(s)
 
 type Raw = object
   values: array[4, cint]

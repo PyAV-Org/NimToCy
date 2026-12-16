@@ -44,9 +44,17 @@ proc fieldAccess(e: Emitter; cls: ClassInfo; o: string; f: PSym): string =
 
 proc pyClassOf(e: Emitter; t: PType): PyClassInfo
 
+proc sourceName(e: Emitter; name: string): string
+
 proc classObj(e: var Emitter; t: PType; n: PNode): string =
   ## A class as a C value: one of the module's, Python's builtin or one of
   ## its exceptions.
+  var a = t.skipTypes({tyTypeDesc})
+  while a != nil:
+    if a.sym != nil and e.sourceName(a.sym.name.s) in e.literals:
+      return "__ntc_lit_" & mangle(e.sourceName(a.sym.name.s))   # (see `literals`)
+    if a.kind notin {tyAlias, tyGenericInst}: break
+    a = a.skipModifier
   let t = t.skipTypes({tyTypeDesc, tyGenericInst, tyAlias})
   let c = e.classOfType(t)
   if c != nil: return c.tyVar
@@ -124,6 +132,10 @@ proc sourceName(e: Emitter; name: string): string =
   if i < name.len and i >= 2 and name[i - 2 ..< i] == "In" and name[0 ..< i - 2] in e.declared:
     return name[0 ..< i - 2]
 
+const typingValues = ["get_args", "get_origin", "get_type_hints", "cast",
+  "overload", "final", "NamedTuple", "TypedDict", "NewType", "TypeVar"]
+  ## (typing's names that a module uses as values: the rest are its types)
+
 proc findPyImports(e: var Emitter; source: PNode) =
   ## `from py/m import x` (and `x as y`): Python's, which the checker reads
   ## as `PyObject`s, so they are the source's to tell.
@@ -154,7 +166,7 @@ proc findPyImports(e: var Emitter; source: PNode) =
       let full = path(n[0])
       if not full.startsWith("py/"): return
       let module = full[3 .. ^1].replace("/", ".")
-      if module.startsWith("cython") or module == "typing": return
+      if module.startsWith("cython"): return
       for i in 1 ..< n.len:
         var name, localName = ""
         if n[i].kind == nkInfix and n[i].len == 3 and path(n[i][0]) == "as":
@@ -162,7 +174,7 @@ proc findPyImports(e: var Emitter; source: PNode) =
         else:
           name = path(n[i])
           localName = name
-        if name.len > 0 and name notin ["Iterator", "Iterable", "Literal"]:
+        if name.len > 0 and (module != "typing" or name in typingValues):
           if local: e.localPyImports[localName] = (module, name)
           else: e.pyImports[localName] = (module, name)
     elif local:
@@ -170,6 +182,29 @@ proc findPyImports(e: var Emitter; source: PNode) =
     elif n.kind in {nkStmtList, nkStmtListExpr}:
       for c in n: e.walk(c)
   e.walk(source)
+
+proc findLiterals(e: var Emitter; source: PNode) =
+  ## `let T = Literal["a", "b"]` of the module's: a Python global, which
+  ## the checker makes a type (see `literals`).
+  if source.kind != nkStmtList: return
+  for n in source:
+    if n.kind notin {nkLetSection, nkVarSection, nkConstSection}: continue
+    for d in n:
+      if d.kind != nkIdentDefs or d.len != 3: continue
+      let v = d[2]
+      if v.kind != nkBracketExpr or v.len < 2 or v[0].kind != nkIdent or
+          v[0].ident.s != "Literal":
+        continue
+      var items: seq[string]
+      for i in 1 ..< v.len:
+        if v[i].kind notin {nkStrLit .. nkTripleStrLit}: items.setLen 0; break
+        items.add v[i].strVal
+      var name = d[0]
+      while name.kind in {nkPostfix, nkPragmaExpr} and name.len > 0:
+        name = if name.kind == nkPostfix: name[1] else: name[0]
+      if items.len > 0 and name.kind == nkIdent:
+        e.literals[name.ident.s] = items
+        e.globals.add "static PyObject *__ntc_lit_" & mangle(name.ident.s) & ";"
 
 proc findDocs(e: var Emitter; source: PNode) =
   ## The doc comments, as the translator reads them: the module's first
