@@ -133,10 +133,13 @@ type
       ## the classes of the run's other modules that it uses, by object id
     pyClasses: seq[PyClassInfo]       ## each after its base
     pyImports: Table[string, (string, string)]
+    localPyImports: Table[string, (string, string)]
+    fmtText: string   ## the f-string part being made, whose nodes are at its literal   ## those in a proc: see `findPyImports`
     fnTypes: Table[string, string]   ## a C function pointer's signature: its typedef
     pyGlobals: HashSet[int]   ## the module's Python globals: see `emitGlobal`
     declared: HashSet[string]   ## the names its source declares: see `sourceName`
     pyValued: Table[string, seq[PNode]]   ## its Python classes' valued attributes
+    orNone: HashSet[(int, string)]   ## its `OrNone[T]` parameters: see `findOrNone`
     sourceLines: Table[string, seq[string]]   ## (see `pushedHeader`)
     docs: Table[int, string]        ## each proc's doc comment, by its line
     nestedOf: Table[int, PSym]      ## a nested proc's (a closure's) proc
@@ -264,6 +267,38 @@ proc pushedHeader(e: var Emitter; s: PSym): string =
       return if b > a: l[a + 1 ..< b] else: ""
     dec i
   ""
+
+proc sourceLine(e: var Emitter; info: TLineInfo): int =
+  ## The line of the source that `info`, of the checker's copy, is from.
+  let path = toFullPath(e.conf, info.fileIndex)
+  result = info.line.int
+  if path in e.lines and result in 1 .. e.lines[path].len:
+    result = e.lines[path][result - 1][1]
+
+proc orNoneParam(e: var Emitter; s: PSym; name: string): bool =
+  ## Whether the source declares the parameter `name` of `s` `OrNone[T]`,
+  ## which Nim's type no longer tells.
+  (e.sourceLine(s.info), name) in e.orNone
+
+proc findOrNone(e: var Emitter; source: PNode) =
+  ## The parameters the source declares `OrNone[T]`, by their proc's line.
+  if source == nil: return
+  case source.kind
+  of nkProcDef, nkFuncDef, nkMethodDef, nkIteratorDef, nkConverterDef:
+    let line = source[namePos].info.line.int
+    if source.len > paramsPos and source[paramsPos].kind == nkFormalParams:
+      for d in source[paramsPos].sons[1 .. ^1]:
+        if d.kind != nkIdentDefs: continue
+        let t = d[^2]
+        if t.kind == nkBracketExpr and t[0].kind == nkIdent and t[0].ident.s == "OrNone":
+          for k in 0 ..< d.len - 2:
+            var n = d[k]
+            while n.kind in {nkPragmaExpr, nkPostfix, nkAccQuoted} and n.len > 0:
+              n = if n.kind == nkPostfix: n[1] else: n[0]
+            if n.kind == nkIdent: e.orNone.incl (line, n.ident.s)
+    if source.len > bodyPos: e.findOrNone(source[bodyPos])
+  else:
+    for i in 0 ..< source.safeLen: e.findOrNone(source[i])
 
 proc addHeader(e: var Emitter; s: PSym) =
   ## The header that declares an `importc` symbol, included once (as Nim
@@ -762,6 +797,8 @@ include classes
 include closures
 
 proc made(e: var Emitter; n: PNode; t: PType = nil): string
+proc dotBefore(e: Emitter; n: PNode): bool
+proc parenAfter(e: Emitter; n: PNode): bool
 
 proc enumValue(e: var Emitter; t: PType; position: int; n: PNode): string =
   ## An enum's value: C's own name of it, of C's enum (whose values Nim does
@@ -1184,8 +1221,42 @@ proc attrName(s: string): string =
   ## `__x__`.
   if s.len > 1 and s[0] == '=': "__" & s[1 .. ^1] & "__" else: s
 
+proc importedProc(e: var Emitter; s: PSym; home: string): string
+proc resultOf(e: var Emitter; call: string; s: PSym; n: PNode): string
+
+proc classMethodCall(e: var Emitter; n: PNode; c: ClassInfo): string =
+  ## `C.m(self, args)` of a class of the run's: the method `m` of `C`'s,
+  ## by its function, as Cython calls it (not the object's own), or "".
+  var impl: PSym = nil
+  for i, slot in c.slots:
+    if slot.name.s == n[2].strVal: impl = c.impls[i]
+  if impl == nil: return ""
+  let items = bracketItems(n[3])
+  let params = impl.typ.n
+  if items.len != params.len - 1: return ""
+  for it in items:
+    if cyName(it) != "pyArg": return ""   # (a keyword's, `*args`)
+  var args: seq[string]
+  for j, it in items:
+    let a = unwrapArg(it[1])
+    let t = params[j + 1].typ
+    if isPy(t) or isPy(a.typ) == false: args.add e.expr(a)
+    else: args.add e.unboxed(t, e.obj(a), n)
+  if isCpdef(impl): args.add "0"
+  let home = e.homeFile(impl)
+  let f = if home == e.ownFile: e.procName(impl) else: e.importedProc(impl, home)
+  let r = e.resultOf(f & "(" & args.join(", ") & ")", impl, n)
+  let ret = impl.typ.returnType
+  if ret == nil or ret.isVoid: "Py_None"
+  elif isPy(ret): r
+  else: e.box(ret, r, n)
+
 proc callMethod(e: var Emitter; n: PNode): string =
   ## `o.name(args)`: Python's method call (of a `list`, `append` is C's).
+  let c = e.classValue(n[1].typ)
+  if c != nil:
+    let r = e.classMethodCall(n, c)
+    if r.len > 0: return r
   let o = e.obj(n[1])
   let name = attrName(n[2].strVal)
   let args = e.dynArgs(n[3])
@@ -1272,7 +1343,10 @@ proc format(e: var Emitter; n: PNode): string =
         if rest.startsWith(":"): spec = rest[1 .. ^1]
       if '{' in spec: e.fail(n, "a format made of values is not done yet")
       e.flush
+      let outer = e.fmtText
+      e.fmtText = expr   # (what `dotBefore` and `parenAfter` read in it)
       let v = e.pyValue(parts[k])
+      e.fmtText = outer
       inc k
       pieces.add e.objTmp("__ntc_format(" & v & ", " & conv & ", " &
         (if spec.len > 0: e.konst('s', spec) else: "NULL") & ")", n)
@@ -1566,7 +1640,19 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
   of "pyCallMethod": e.callMethod(n)
   of "pyCall":
     var f = n[1]
-    while f.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and f.len == 2: f = f[1]
+    while f.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv, nkHiddenCallConv} and
+        f.len == 2: f = f[1]
+    if f.kind == nkSym and f.sym.kind in {skVar, skLet, skParam, skForVar, skResult} and
+        f.sym.name.s != "b" and e.dotBefore(f):
+      # (`x.f(args)` where a variable `f` hides the method's name, which Nim
+      # takes for a call of the variable: the translator's method call)
+      let args = e.dynArgs(n[2])
+      if args.len == 0: e.fail(n, "a method call of no object")
+      if args.len == 1 and not e.parenAfter(f):
+        # (`x.f`, of no parentheses: Python's attribute)
+        return e.objTmp("PyObject_GetAttr(" & args[0].value & ", " &
+          e.konst('n', attrName(f.sym.name.s)) & ")", n)
+      return e.dynCall("", args[0].value, attrName(f.sym.name.s), args[1 .. ^1], n)
     if f.kind == nkSym and f.sym.name.s == "b" and f.sym.kind in {skVar, skLet, skParam}:
       # (`b"..."` where a variable `b` hides cy.nim's: the translator's bytes)
       var lits: seq[PNode]
@@ -1699,8 +1785,16 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
 
 proc callArgs(e: var Emitter; n: PNode): string =
   var args: seq[string]
+  let ft = if n[0].typ != nil: n[0].typ.skipTypes(abstractInst) else: nil
   for i in 1 ..< n.len:
-    if not isMarker(n[i].typ): args.add e.expr(n[i])
+    if isMarker(n[i].typ): continue
+    if ft != nil and ft.kind == tyProc and ft.n != nil and i < ft.n.len and
+        typeToString(ft.n[i].typ) == "PyKwargs" and
+        unwrapArg(n[i]).kind in {nkNilLit, nkEmpty}:
+      # (`**kwargs` that the call gives none: Python's empty dict)
+      args.add e.objTmp("PyDict_New()", n)
+      continue
+    args.add e.expr(n[i])
   args.join(", ")
 
 proc convert(e: var Emitter; src: PNode; to: PType; n: PNode): string =
@@ -1716,7 +1810,6 @@ proc convert(e: var Emitter; src: PNode; to: PType; n: PNode): string =
   elif fromPy: e.unboxed(to, e.expr(src), n)
   else: e.castTo(to, e.expr(src), n)
 
-proc resultOf(e: var Emitter; call: string; s: PSym; n: PNode): string
 
 proc methodCall(e: var Emitter; n: PNode; s: PSym): string =
   ## A `method`'s call: the one of the object's class, from its vtable.
@@ -1893,7 +1986,45 @@ proc resultOf(e: var Emitter; call: string; s: PSym; n: PNode): string =
 proc dotCalled(e: Emitter; n: PNode): bool =
   ## Whether the call was written `x.f(...)`: a `.` before its name, in the
   ## text Nim read. (Nim keeps no mark of it on the call it resolves.)
-  let info = n[0].info
+  e.dotBefore(n[0])
+
+proc fmtFind(e: Emitter; n: PNode): int =
+  ## Where the name `n` is in the f-string part being made, or -1.
+  if n.kind != nkSym: return -1
+  let name = n.sym.name.s
+  var at = e.fmtText.find(name)
+  while at >= 0:
+    let stop = at + name.len
+    if (at == 0 or e.fmtText[at - 1] notin IdentChars) and
+        (stop >= e.fmtText.len or e.fmtText[stop] notin IdentChars):
+      return at
+    at = e.fmtText.find(name, stop)
+  -1
+
+proc parenAfter(e: Emitter; n: PNode): bool =
+  ## Whether the text Nim read has a `(` after `n`, a name.
+  if e.fmtText.len > 0:
+    var c = e.fmtFind(n)
+    if c < 0: return false
+    c += n.sym.name.s.len
+    while c < e.fmtText.len and e.fmtText[c] == ' ': inc c
+    return c < e.fmtText.len and e.fmtText[c] == '('
+  let info = n.info
+  let path = toFullPath(e.conf, info.fileIndex)
+  let line = info.line.int
+  if path notin e.sources or line notin 1 .. e.sources[path].len: return false
+  let text = e.sources[path][line - 1]
+  var c = info.col.int
+  while c < text.len and text[c] in IdentChars + {'`'}: inc c
+  c < text.len and text[c] == '('
+
+proc dotBefore(e: Emitter; n: PNode): bool =
+  ## Whether the text Nim read has a `.` before `n`.
+  if e.fmtText.len > 0:
+    var c = e.fmtFind(n) - 1
+    while c >= 0 and e.fmtText[c] == ' ': dec c
+    return c >= 0 and e.fmtText[c] == '.'
+  let info = n.info
   let path = toFullPath(e.conf, info.fileIndex)
   let line = info.line.int
   if path notin e.sources or line notin 1 .. e.sources[path].len: return false
@@ -1908,6 +2039,12 @@ proc expr(e: var Emitter; n: PNode): string =
     let s = n.sym
     case s.kind
     of skParam, skVar, skLet, skForVar, skResult, skTemp:
+      if isPyClassOf(s.typ) and s.kind == skLet and sfGlobal notin s.flags and
+          s.name.s.endsWith("PyClass") and s.name.s[0 ..< ^7] in e.localPyImports:
+        # (`from py/m import C` in a proc: Python's import, as it runs)
+        let (module, name) = e.localPyImports[s.name.s[0 ..< ^7]]
+        let m = e.objTmp("PyImport_Import(" & e.konst('n', module) & ")", n)
+        return e.objTmp("__ntc_import_from(" & m & ", " & e.konst('n', name) & ")", n)
       if isPyClassOf(s.typ) and s.kind in {skLet, skVar, skConst} and
           sfGlobal in s.flags:
         # (`CPyClass`: the class)
@@ -1957,6 +2094,16 @@ proc expr(e: var Emitter; n: PNode): string =
         return e.globalName(s)
       e.localName(s)
     of skConst:
+      let stub = stubOf(e.homeFile(s))
+      if stub.len > 0:
+        # (one of Cython's own modules': C's, by its name, as `EAGAIN`,
+        # whose value is the platform's)
+        let f = stdFunc(stub, s.name.s)
+        if f.header.len > 0:
+          if f.header != "*":
+            let h = if f.header[0] in {'<', '"'}: f.header else: "<" & f.header & ">"
+            if h notin e.headers and h != "<Python.h>": e.headers.add h
+          return e.castTo(s.typ, f.c, n)
       if s.astdef == nil: e.fail(n, "a constant with no value")
       e.expr(s.astdef)
     of skEnumField: e.enumValue(s.typ, s.position, n)
@@ -2007,6 +2154,10 @@ proc expr(e: var Emitter; n: PNode): string =
       var args: seq[DynArg]
       if n.len > 2:
         for a in bracketItems(n[2]): args.add DynArg(kind: 'p', value: e.obj(a))
+      if args.len == 0 and not e.parenAfter(n[0]):
+        # (`x.f`, of no parentheses: Python's attribute)
+        return e.objTmp("PyObject_GetAttr(" & e.obj(n[1]) & ", " &
+          e.konst('n', attrName(s.name.s)) & ")", n)
       return e.dynCall("", e.obj(n[1]), attrName(s.name.s), args, n)
     if s.kind == skConverter:
       if n.len != 2: e.fail(n, "a converter of " & $(n.len - 1) & " arguments")
@@ -2195,6 +2346,9 @@ proc cRange(e: var Emitter; key: PNode): (string, string) =
    "((Py_ssize_t)(" & e.expr(hi) & ")" & (if incl: " + 1)" else: ")"))
 
 proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
+  if isPyClassOf(s.typ) and s.kind == skLet and s.name.s.endsWith("PyClass") and
+      s.name.s[0 ..< ^7] in e.localPyImports:
+    return   # (`from py/m import C` in a proc: each use imports it, see `expr`)
   let name = e.localName(s)
   let t = s.typ.skipTypes({tyGenericInst, tyAlias, tySink})
   if value != nil and viewSource(value) != nil:
@@ -3514,7 +3668,7 @@ proc emitProc(e: var Emitter; s: PSym) =
   e.bodies.add e.envDefines(s, false) & "static " & sig & " {\n" &
     (head & e.fn.lines).join("\n") & "\n}" & (let u = e.envDefines(s, true);
       if u.len > 0: "\n" & u.strip else: "")
-  if sfExported in s.flags:
+  if sfExported in s.flags or s.kind == skMethod:   # (a method: for `C.m(self)`)
     e.exports.add "  if (__ntc_export(" & cstr(exportKey(s)) & ", (void *)" & name &
       ", " & cstr(e.signature(s, "", names = false)) & ") < 0) return -1;"
 
@@ -3785,8 +3939,12 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
     if isPy(p.typ):
       # (the caller's reference, checked as Cython checks it)
       let (tp, _) = e.typeTest(p.typ)
+      # (None, where the source says `OrNone[T]` or gives None, Python's
+      # `T | None`)
+      let noneOk = e.orNoneParam(s, p.name.s) or
+        hasDefault and p.ast.kind == nkNilLit
       c = (if tp.len > 0: "if (__ntc_argtest(" & o & ", " & tp &
-        ", 0, " & cstr(p.name.s) & ") < 0) goto __ntc_Lerr; " else: "") &
+        ", " & (if noneOk: "1" else: "0") & ", " & cstr(p.name.s) & ") < 0) goto __ntc_Lerr; " else: "") &
         v & " = " & o & ";"
     else:
       c = e.unbox(p.typ, o, v, "goto __ntc_Lerr", t.n[i])
@@ -3969,6 +4127,7 @@ proc prepare*(run: Run; conf: ConfigRef; module: PSym; symbols: seq[PSym];
         not s.isGenericRoutine and s.ast[genericParamsPos].kind == nkEmpty:
       procs.add s
   e.findDeclared(source)
+  e.findOrNone(source)
   e.findPyImports(source)
   e.findDocs(source)
   e.findClasses(symbols, source)

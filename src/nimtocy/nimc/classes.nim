@@ -134,8 +134,12 @@ proc findPyImports(e: var Emitter; source: PNode) =
     of nkInfix: path(n[1]) & "/" & path(n[2])
     of nkPrefix: path(n[1])
     else: ""
-  proc walk(e: var Emitter; n: PNode) =
-    if n.kind in {nkImportStmt, nkFromStmt, nkImportExceptStmt}:
+  proc walk(e: var Emitter; n: PNode; local = false) =
+    if n.kind in {nkProcDef, nkFuncDef, nkMethodDef, nkIteratorDef, nkConverterDef} and
+        n.len > bodyPos:
+      e.walk(n[bodyPos], true)   # (an import in a proc: made as it runs)
+      return
+    if n.kind in {nkImportStmt, nkFromStmt, nkImportExceptStmt} and not local:
       # (a module of the run that this one imports, as Cython's cimport)
       for i in 0 ..< (if n.kind == nkImportStmt: n.len else: 1):
         var it = n[i]
@@ -152,14 +156,17 @@ proc findPyImports(e: var Emitter; source: PNode) =
       let module = full[3 .. ^1].replace("/", ".")
       if module.startsWith("cython") or module == "typing": return
       for i in 1 ..< n.len:
-        var name, local = ""
+        var name, localName = ""
         if n[i].kind == nkInfix and n[i].len == 3 and path(n[i][0]) == "as":
-          (name, local) = (path(n[i][1]), path(n[i][2]))
+          (name, localName) = (path(n[i][1]), path(n[i][2]))
         else:
           name = path(n[i])
-          local = name
+          localName = name
         if name.len > 0 and name notin ["Iterator", "Iterable", "Literal"]:
-          e.pyImports[local] = (module, name)
+          if local: e.localPyImports[localName] = (module, name)
+          else: e.pyImports[localName] = (module, name)
+    elif local:
+      for i in 0 ..< n.safeLen: e.walk(n[i], true)
     elif n.kind in {nkStmtList, nkStmtListExpr}:
       for c in n: e.walk(c)
   e.walk(source)

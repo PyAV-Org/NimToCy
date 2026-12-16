@@ -25,6 +25,12 @@ proc stdFunc*(stub, name: string): StdFunc =
         of pdFunc:
           fs[d.fn.name] = StdFunc(c: (if d.fn.cname.len > 0: d.fn.cname else: d.fn.name),
             header: header, exc: d.fn.sig.exceptVal, check: d.fn.sig.exceptCheck)
+        of pdVar:
+          # (a variable or constant: C's, by its name, as `EAGAIN`)
+          fs[d.name] = StdFunc(c: (if d.cname.len > 0: d.cname else: d.name), header: header)
+        of pdEnum:
+          for it in d.items:
+            fs[it.name] = StdFunc(c: (if it.cname.len > 0: it.cname else: it.name), header: header)
         else: discard
     let src = stdPxd(module)
     if src.strip.len > 0: walk(parsePxd(src, module & ".pxd").decls, "", fs)

@@ -3,21 +3,21 @@
 
 var errno*: cint
 
-const
-  EPERM* = cint(1)
-  ENOENT* = cint(2)
-  EINTR* = cint(4)
-  EIO* = cint(5)
-  EBADF* = cint(9)
-  EAGAIN* = cint(11)
-  ENOMEM* = cint(12)
-  EACCES* = cint(13)
-  EEXIST* = cint(17)
-  EINVAL* = cint(22)
-  ENOSPC* = cint(28)
-  EPIPE* = cint(32)
-  EDOM* = cint(33)
-  ERANGE* = cint(34)
-  ENOSYS* = cint(38)
-  ETIMEDOUT* = cint(110)
-    ## (The values are Linux's; only their type matters to the checker.)
+# (C's: each platform has its own values, which a back end must not fold)
+let
+  EPERM* {.importc, header: "<errno.h>".}: cint
+  ENOENT* {.importc, header: "<errno.h>".}: cint
+  EINTR* {.importc, header: "<errno.h>".}: cint
+  EIO* {.importc, header: "<errno.h>".}: cint
+  EBADF* {.importc, header: "<errno.h>".}: cint
+  EAGAIN* {.importc, header: "<errno.h>".}: cint
+  ENOMEM* {.importc, header: "<errno.h>".}: cint
+  EACCES* {.importc, header: "<errno.h>".}: cint
+  EEXIST* {.importc, header: "<errno.h>".}: cint
+  EINVAL* {.importc, header: "<errno.h>".}: cint
+  ENOSPC* {.importc, header: "<errno.h>".}: cint
+  EPIPE* {.importc, header: "<errno.h>".}: cint
+  EDOM* {.importc, header: "<errno.h>".}: cint
+  ERANGE* {.importc, header: "<errno.h>".}: cint
+  ENOSYS* {.importc, header: "<errno.h>".}: cint
+  ETIMEDOUT* {.importc, header: "<errno.h>".}: cint
