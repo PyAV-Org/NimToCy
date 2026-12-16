@@ -863,6 +863,10 @@ proc classStruct(e: var Emitter; c: ClassInfo) =
   if c.fields.len == 0 and c.base != nil: lines.add "  char __ntc_empty;"
   lines.add "};"
   lines.add "static PyObject *" & c.tyVar & ";"
+  if c.home == e.modName:
+    # (for `C.__new__(C)`, which calls it: see `newCall`)
+    lines.add "static PyObject *__ntc_new_" & c.mang &
+      "(PyTypeObject *t, PyObject *a, PyObject *k);"
   lines.add "static Py_ssize_t __ntc_off_" & c.mang & ";"
   lines.add "#define __ntc_D_" & c.mang & "(o) ((struct __ntc_o_" & c.mang &
     " *)((char *)(o) + __ntc_off_" & c.mang & "))"

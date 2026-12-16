@@ -1597,12 +1597,40 @@ proc knownMethod(e: var Emitter; recv: PNode; o, name: string; items: seq[PNode]
       (if args.len == 2: args[1].value else: "NULL") & ", " & nm & ")", n)
   else: ""
 
+proc newCall(e: var Emitter; n: PNode; c: ClassInfo): string =
+  ## ``C.`=new`(C, args)`` of a class of the run's that has no `=new` of
+  ## its own: its `tp_new`, as Cython calls it, not `__new__` found by
+  ## name; or "".
+  if attrName(n[2].strVal) != "__new__": return ""
+  for s in e.run.procs:
+    if s.name.s == "=new":
+      let (owner, _) = e.staticOf(s)
+      var b = c
+      while b != nil:
+        if b == owner: return ""
+        b = b.base
+  let items = bracketItems(n[3])
+  if items.len == 0: return ""
+  for it in items:
+    if cyName(it) != "pyArg": return ""   # (a keyword's, `*args`)
+  if e.classValue(unwrapArg(items[0][1]).typ) != c: return ""
+  let t = e.obj(n[1])
+  var rest: seq[string]
+  for it in items[1 .. ^1]: rest.add e.obj(unwrapArg(it[1]))
+  let a = if rest.len == 0: "__ntc_empty_tuple"
+    else: e.objTmp("PyTuple_Pack(" & $rest.len & ", " & rest.join(", ") & ")", n)
+  let f = if c.home == e.modName: "__ntc_new_" & c.mang
+    else: "((newfunc)PyType_GetSlot((PyTypeObject *)" & t & ", Py_tp_new))"
+  e.objTmp(f & "((PyTypeObject *)" & t & ", " & a & ", NULL)", n)
+
 proc callMethod(e: var Emitter; n: PNode): string =
   ## `o.name(args)`: Python's method call (of a `list`, `append` is C's).
   let c = e.classValue(n[1].typ)
   if c != nil:
     let r = e.classMethodCall(n, c)
     if r.len > 0: return r
+    let made = e.newCall(n, c)
+    if made.len > 0: return made
   let o = e.obj(n[1])
   let name = attrName(n[2].strVal)
   let args = e.dynArgs(n[3])
