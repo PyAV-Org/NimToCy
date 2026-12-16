@@ -724,9 +724,10 @@ proc closing(lines: seq[string]; line, col: int): (int, int) =
           if text[c] == '\\': inc c
           inc c
       of '\'':
-        if c + 2 < text.len and text[c + 2] == '\'': c += 2
-        elif c + 3 < text.len and text[c + 1] == '\\' and text[c + 3] == '\'':
+        # (`'\''` first: its third character is a quote too)
+        if c + 3 < text.len and text[c + 1] == '\\' and text[c + 3] == '\'':
           c += 3
+        elif c + 2 < text.len and text[c + 2] == '\'': c += 2
       of '#':
         c = text.len
       of '(', '[', '{': inc depth
@@ -1678,7 +1679,8 @@ proc apply(lines: var seq[string]; edits: seq[Edit]) =
     elif e.text == classSuffix or e.text == "pyDotOf(": 1
     elif e.text.endsWith("; "): 4   # (a statement before the line's own)
     elif e.text == "result = ": 3   # (before what wraps the value)
-    elif e.text.startsWith("pyUnpack["): 3   # (it takes the whole value: `@~{...}`)
+    elif e.text.startsWith("pyUnpack[") or e.text.startsWith("pyEach["):
+      3   # (it takes the whole value: `@~{...}`)
     else: 2
   sorted.sort(proc (a, b: Edit): int =
     result = cmp((b.line, b.col), (a.line, a.col))

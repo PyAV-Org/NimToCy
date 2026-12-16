@@ -486,3 +486,9 @@ proc sortedThree*(a, b, c: cint): PyTuple {.def.} =
   qsort(addr v[0], 3, csize_t(sizeof(cint)), byValue)
   var first: ptr Const[void] = addr v[0]
   (v[0], v[1], v[2], first == cast[ptr Const[void]](addr v[0]))
+
+# a nested tuple unpacked over a literal list
+proc nestedOver*(): PyList {.def.} =
+  result = PyList()
+  for a, (b, c) in [(1, (2, 3)), (4, (5, 6))]:
+    result.append(a + b * c)

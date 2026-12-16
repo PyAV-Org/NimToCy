@@ -664,3 +664,8 @@ def sortedThree(a: cython.int, b: cython.int, c: cython.int):
     qsort(cython.address(v[0]), 3, cython.cast(cython.size_t, cython.sizeof(cython.int)), byValue)
     first: cython.pointer[cython.const[cython.void]] = cython.address(v[0])
     return (v[0], v[1], v[2], first == cython.cast(cython.pointer[cython.const[cython.void]], cython.address(v[0])))
+
+
+def nestedOver():
+    result: list = [a + b * c for a, (b, c) in [(1, (2, 3)), (4, (5, 6))]]
+    return result
