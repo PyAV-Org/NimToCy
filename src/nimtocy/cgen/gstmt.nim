@@ -256,9 +256,19 @@ proc assignTo(g: Gen; target: Expr; v: Val; line: int) =
     of tMemView:
       if target.b.kind == ekSlice or
           (target.b.kind == ekConst and target.b.s == "..."):
-        # `view[:] = other`: copies its items
+        # `view[a:b] = other`: copies its items into that part
+        var dst = obj.c
+        if target.b.kind == ekSlice and (target.b.a != nil or target.b.b != nil):
+          let lo = if target.b.a == nil: Val(c: "0", ty: ssizeTy)
+                   else: g.coerce(g.expr(target.b.a), ssizeTy, line)
+          let hi = if target.b.b == nil: Val(c: "PY_SSIZE_T_MAX", ty: ssizeTy)
+                   else: g.coerce(g.expr(target.b.b), ssizeTy, line)
+          dst = g.newTmp(obj.ty)
+          g.ln "__ntc_mv_slice(&" & obj.c & ", " & lo.c & ", " & hi.c & ", &" & dst & ");"
+          g.release(hi)
+          g.release(lo)
         let src = g.coerce(v, obj.ty, line)
-        g.chk("__ntc_mv_copy(&" & obj.c & ", &" & src.c & ") < 0", line)
+        g.chk("__ntc_mv_copy(&" & dst & ", &" & src.c & ") < 0", line)
         g.release(src)
         g.release(obj)
         return
