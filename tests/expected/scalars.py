@@ -37,6 +37,13 @@ def both(a: c_bool, b: c_bool) -> c_bool:
     return a and b
 
 
+def counted(a: c_bool, b: c_bool) -> int64_t:
+    n: int64_t = a
+    n += b
+    result: int64_t = n
+    return result
+
+
 def scaled(x: int64_t, k: cython.int = 3) -> int64_t:
     return x * k
 

@@ -6,6 +6,7 @@ assert s.clampByte(-5) == 0 and s.clampByte(300) == 255
 assert s.clampByte(7) == 7
 assert s.mean(1.0, 2.0) == 1.5 and s.mean(1, 2) == 1.5
 assert s.both(True, False) is False and s.both(1, 1) is True
+assert s.counted(True, True) == 2 and s.counted(False, True) == 1
 assert s.scaled(5) == 15 and s.scaled(5, 2) == 10
 assert s.scaled(x=5, k=4) == 20 and s.scaled(5, k=1) == 5
 assert s.nothing(1) is None

@@ -22,6 +22,12 @@ proc padCount(f: ptr Const[AVFilter]): cuint {.nogil.} =
 proc undeclared(): cdouble {.def.} =
   math.sqrt(2.0) + missing            # unknown identifier
 
+proc greater(c: Counter): bool {.def.} =
+  result = c > 1                      # the class has no `__gt__`
+
+proc atLeast(c: Counter): bool {.def.} =
+  result = c >= 1                     # nor `__ge__`
+
 # Note: write `result = ...` above. When an erroneous expression is a
 # proc's implicit return value, Nim 2.4 reports it and then stops checking
 # ("illformed AST"), which would hide the errors after it.

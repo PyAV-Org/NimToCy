@@ -2,3 +2,5 @@ mistakes.nim(14, 3) Error: type mismatch
 mistakes.nim(17, 14) Error: undeclared field: 'cuont'
 mistakes.nim(20, 37) Error: type mismatch
 mistakes.nim(23, 20) Error: undeclared identifier: 'missing'
+mistakes.nim(26, 14) Error: the class has no such operator
+mistakes.nim(29, 14) Error: the class has no such operator

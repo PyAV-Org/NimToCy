@@ -162,6 +162,7 @@ converter toPyBool*(x: bool): PyBool = discard
 converter boolCint*(x: bool): cint = discard
 converter boolCuint*(x: bool): cuint = discard
 converter boolInt*(x: bool): int = discard
+converter boolInt64*(x: bool): int64 = discard
 converter boolUint8*(x: bool): uint8 = discard
 converter boolInt8*(x: bool): int8 = discard
 converter boolInt16*(x: bool): int16 = discard
@@ -220,6 +221,11 @@ proc `<`*(a: bool; b: ref RootObj): bool {.error: "the class has no such operato
 proc `<`*(a: ref RootObj; b: bool): bool {.error: "the class has no such operator".}
 proc `<=`*(a: bool; b: ref RootObj): bool {.error: "the class has no such operator".}
 proc `<=`*(a: ref RootObj; b: bool): bool {.error: "the class has no such operator".}
+# (and so `a > 1`, which is Nim's `1 < a`)
+proc `<`*(a: SomeInteger | SomeFloat; b: ref RootObj): bool
+  {.error: "the class has no such operator".}
+proc `<=`*(a: SomeInteger | SomeFloat; b: ref RootObj): bool
+  {.error: "the class has no such operator".}
 # Values that are never equal, as the translator says too: a `str` and a
 # number or another of Python's builtins, or an enum's value. (`!=` is
 # Nim's `not (a == b)`.)
@@ -317,13 +323,13 @@ template pyCatchable*(cls: typedesc) = discard
 template pyCatchable*(cls: PyObject) =
   pyOwn(cls, "not a class, to be caught")
 macro pyCaught*(n: static[int]; classes: varargs[untyped]): untyped =
-  let read = newStmtList()
-  for cls in classes: read.add newCall(bindSym"pyCatchable", cls)
-  result = quote do: typeof((`read`; PyCaughtAs[`n`]()))
   ## `except X` and `except (X, Y)`, of a class that is no exception type of
   ## Nim's (one a module makes or imports from Python), as the checker
   ## writes it: the classes are read, and any exception is caught. (`n`
   ## tells a `try`'s branches apart.)
+  let read = newStmtList()
+  for cls in classes: read.add newCall(bindSym"pyCatchable", cls)
+  result = quote do: typeof((`read`; PyCaughtAs[`n`]()))
 
 proc pyResult*(): PyDyn {.discardable.} = discard
   ## What a call of a Python object gives: a statement may leave it unused.
@@ -1722,11 +1728,11 @@ proc b*(s: string): PyBytes = discard
   ## `b"..."` is a bytes literal.
 
 let `=name`*: string = ""
-  ## The module's `__name__`. (`` x.`=name` `` is `x.pyDunderName`, which the
+  ## The module's `__name__`. (``x.`=name``` is `x.pyDunderName`, which the
   ## checker writes: see below.)
 template pyDunderName*[X](x: X): PyDyn = pyGetAttr(x, "__name__")
-  ## `` x.`=name` ``: `x.__name__`, of a class or any Python object, which
-  ## Nim would take for a call of the module's `` `=name` ``.
+  ## ``x.`=name```: `x.__name__`, of a class or any Python object, which
+  ## Nim would take for a call of the module's `=name` (in backticks).
 
 proc super*(): PyObject = discard
   ## Python's `super()`, as in ``super().`=init`(args)``.

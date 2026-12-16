@@ -19,6 +19,12 @@ proc mean*(a, b: float): float {.def.} = (a + b) / 2.0
 
 proc both*(a, b: bool): bool {.def.} = a and b
 
+# a `bool` is 0 or 1 where an integer is wanted: of any width
+proc counted*(a, b: bool): int64 {.def.} =
+  var n: int64 = a
+  n += b
+  result = n
+
 proc scaled*(x: int64; k: cint = 3): int64 {.def.} = x * k
 
 proc nothing*(x: cint) {.def.} = discard x
