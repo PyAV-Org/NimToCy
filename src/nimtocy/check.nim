@@ -1189,8 +1189,17 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
         while k > 0 and n[bodyPos][k].kind == nkCommentStmt: dec k
         let last = n[bodyPos][k]
         var found: seq[PNode]
+        proc setsResult(b: PNode): bool =
+          # (a proc that sets `result` ends, as a rule, in statements: an
+          # `if` of calls, which may give nothing)
+          if b.kind in {nkProcDef, nkFuncDef, nkIteratorDef, nkLambda}: return
+          if b.kind in {nkAsgn, nkFastAsgn} and b[0].kind == nkIdent and
+              b[0].ident.s == "result":
+            return true
+          for c in b:
+            if setsResult(c): return true
         var plain = last.kind in {nkIfStmt, nkIfExpr} and last.len > 1 and
-          last[^1].kind in {nkElse, nkElseExpr}
+          last[^1].kind in {nkElse, nkElseExpr} and not setsResult(n[bodyPos])
         proc gather(v: PNode) =
           # the value a branch ends with: its last statement's, which may
           # be an `if` of its own; one that ends in `return` or `raise` has

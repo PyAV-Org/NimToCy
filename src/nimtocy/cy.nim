@@ -1270,6 +1270,8 @@ proc `/`*(a: PyObject; b: auto): PyDyn {.capi: "PyNumber_TrueDivide(#1, #2)".} =
 proc `div`*(a: PyObject; b: auto): PyDyn {.capi: "PyNumber_FloorDivide(#1, #2)".} = discard
 proc `mod`*(a: PyObject; b: auto): PyDyn {.capi: "PyNumber_Remainder(#1, #2)".} = discard
 proc `-`*(a: PyObject): PyDyn {.capi: "PyNumber_Negative(#1)".} = discard
+proc `shl`*(a: PyObject; b: auto): PyDyn {.capi: "PyNumber_Lshift(#1, #2)".} = discard
+proc `shr`*(a: PyObject; b: auto): PyDyn {.capi: "PyNumber_Rshift(#1, #2)".} = discard
 proc `+=`*(a: var PyObject; b: auto) = discard
 proc `+=`*(a: var (PyTuple | PyList); b: auto) = discard
   ## (a `var` parameter takes its own type alone: `t += (x,)` of a tuple)
@@ -1633,6 +1635,8 @@ proc `/`*(a: PyDyn; b: auto): PyDyn {.capi: "PyNumber_TrueDivide(#1, #2)".} = di
 proc `div`*(a: PyDyn; b: auto): PyDyn {.capi: "PyNumber_FloorDivide(#1, #2)".} = discard
 proc `mod`*(a: PyDyn; b: auto): PyDyn {.capi: "PyNumber_Remainder(#1, #2)".} = discard
 proc `-`*(a: PyDyn): PyDyn {.capi: "PyNumber_Negative(#1)".} = discard
+proc `shl`*(a: PyDyn; b: auto): PyDyn {.capi: "PyNumber_Lshift(#1, #2)".} = discard
+proc `shr`*(a: PyDyn; b: auto): PyDyn {.capi: "PyNumber_Rshift(#1, #2)".} = discard
 proc `+=`*(a: var PyDyn; b: auto) = discard
 proc `-=`*(a: var PyDyn; b: auto) = discard
 proc `*=`*(a: var PyDyn; b: auto) = discard
