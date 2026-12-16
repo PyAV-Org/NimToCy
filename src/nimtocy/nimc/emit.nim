@@ -1371,6 +1371,16 @@ proc builtinObj(e: var Emitter; name: string; n: PNode): string =
 
 proc capiCall(e: var Emitter; n: PNode; s: PSym; pattern: string): string =
   ## A call of one of cy.nim's procs that says its C (`{.capi: ...}`).
+  var pattern = pattern
+  if s.name.s == "contains" and n.len == 3:
+    # (`k in d` of a dict or set: its own, with no look at its type, as
+    # Cython's of a typed one)
+    var d = n[1]
+    while d.kind in {nkHiddenSubConv, nkHiddenStdConv, nkConv} and d.len == 2: d = d[1]
+    case builtinOf(d.typ)
+    of "dict": pattern = "PyDict_Contains(#1, #2)"
+    of "set", "frozenset": pattern = "PySet_Contains(#1, #2)"
+    else: discard
   var code = ""
   var i = 0
   while i < pattern.len:
