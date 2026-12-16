@@ -30,6 +30,17 @@ proc makeRatio(num, den: cint): Ratio {.def.} =
   r.den = den
   return r
 
+# made without `=init`, and a time of C numbers (PyAV's from_avrational,
+# Frame.time)
+proc rawRatios(n: int): int {.def.} =
+  for i in 0 ..< n:
+    let r = Ratio.`=new`(Ratio)
+    r.num = cint(i)
+    result += r.num
+
+proc seconds(self: Ratio): PyFloat {.def, property.} =
+  PyFloat(self.num) * 1001 / self.den
+
 # A base that takes any arguments, and a subclass (PyAV's VideoFrame)
 type Frm* = ref object of RootObj
   w, h: cint

@@ -23,4 +23,14 @@ for bad, exc in [(lambda: s.clampByte(2**40), OverflowError),
         raise AssertionError(bad)
 assert s.widened(-7, 200, 4000000000, -3) == (4000000193, -3.5, -3.0, 196.5)
 assert s.widened(2147483647, 255, 0, 32767) == (2147483902, 1073741823.5, 32767.0, 1073741823.5 + 255)
+assert s.timeOf(90000, 1, 90000) == 1.0 and s.timeOf(-7, 1, 2) == -3.5
+assert s.timeOf(2**53 + 1, 3, 7) == float(2**53 + 1) * 3 / 7
+try:
+    s.timeOf(1, 1, 0)
+except ZeroDivisionError:
+    pass
+else:
+    raise AssertionError("no ZeroDivisionError")
+assert s.floatMix(1, 0.5, 2**60) == 1.0 + 0.5 - 2**60
+assert type(s.floatMix(1, 0.5, 2)) is float
 print("scalars: all checks passed")

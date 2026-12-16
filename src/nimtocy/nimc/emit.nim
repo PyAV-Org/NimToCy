@@ -1369,6 +1369,67 @@ proc builtinObj(e: var Emitter; name: string; n: PNode): string =
     return e.objTmp("__ntc_import_from(" & m & ", " & e.konst('n', orig) & ")", n)
   e.objTmp("__ntc_builtin(" & e.konst('n', name) & ")", n)
 
+const floatOps = {"PyNumber_Add(#1, #2)": " + ", "PyNumber_Subtract(#1, #2)": " - ",
+  "PyNumber_Multiply(#1, #2)": " * ", "PyNumber_TrueDivide(#1, #2)": " / "}.toTable
+
+proc cNumber(t: PType): int =
+  ## 1 for a C integer, 2 for a C float, 0 for any other type.
+  if t == nil: return 0
+  case t.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind
+  of tyInt .. tyInt64, tyUInt .. tyUInt64: 1
+  of tyFloat .. tyFloat64: 2
+  else: 0
+
+proc peeled(n: PNode): PNode =
+  ## `n` without Nim's conversions of one object type to another.
+  result = n
+  while result.kind in {nkHiddenSubConv, nkHiddenStdConv} and result.len == 2 and
+      isPy(result.typ) and isPy(result[1].typ):
+    result = result[1]
+
+proc floatArg(n: PNode): PNode =
+  ## `x` of `PyFloat(x)`, Python's `float(x)` of a C number; or nil.
+  if n.kind in nkCallKinds and n.len == 3 and n[0].kind == nkSym and
+      n[0].sym.name.s == "pyMadeBy" and
+      typeToString(n.typ.skipTypes({tyAlias, tyGenericInst})) == "PyFloat" and
+      cyName(n[2]) == "pyCall":
+    let items = bracketItems(n[2][2])
+    if items.len == 1 and cyName(items[0]) == "pyArg" and
+        cNumber(unwrapArg(items[0][1]).typ) > 0:
+      return unwrapArg(items[0][1])
+
+proc floatShape(n: PNode): int =
+  ## 2 for a float that Python makes of C numbers alone (`float(x)`, and
+  ## `+ - * /` of one and a C number), as a C double computes it too; 1
+  ## for a C integer; 0 for any other.
+  let n = peeled(n)
+  if not isPy(n.typ): return cNumber(n.typ)
+  if floatArg(n) != nil: return 2
+  if n.kind in nkCallKinds and n.len == 3 and n[0].kind == nkSym:
+    let p = pragmaArg(n[0].sym, "capi")
+    if p != nil and p.kind in {nkStrLit .. nkTripleStrLit} and p.strVal in floatOps:
+      let a = floatShape(n[1])
+      let b = floatShape(n[2])
+      if a > 0 and b > 0 and max(a, b) == 2: return 2
+  0
+
+proc floatOf(e: var Emitter; n: PNode): string =
+  ## The C double of `n`, of `floatShape` > 0: each operand in Python's
+  ## order, each operation a statement of its own (C fuses none of them).
+  let n = peeled(n)
+  var x = if isPy(n.typ): floatArg(n) else: n
+  result = e.cVar("double")
+  if x != nil:
+    e.ln result & " = (double)(" & e.expr(x) & ");"
+    return
+  let a = e.floatOf(n[1])
+  let b = e.floatOf(n[2])
+  let op = floatOps[pragmaArg(n[0].sym, "capi").strVal]
+  if op == " / ":
+    e.chk("(" & b & " == 0 && (PyErr_SetString(PyExc_ZeroDivisionError, " &
+      "\"division by zero\"), 1))", n)
+  e.ln result & " = " & a & op & b & ";"
+
 proc capiCall(e: var Emitter; n: PNode; s: PSym; pattern: string): string =
   ## A call of one of cy.nim's procs that says its C (`{.capi: ...}`).
   var pattern = pattern
@@ -1894,6 +1955,9 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     return e.objTmp("PyObject_GetItem(" & e.obj(n[1]) & ", " & e.obj(n[2][1]) & ")", n)
   let pattern = pragmaArg(s, "capi")
   if pattern != nil and pattern.kind in {nkStrLit .. nkTripleStrLit}:
+    if pattern.strVal in floatOps and isPy(n.typ) and floatShape(n) == 2:
+      # (Cython's too: one float, not an object for each step)
+      return e.objTmp("PyFloat_FromDouble(" & e.floatOf(n) & ")", n)
     return e.capiCall(n, s, pattern.strVal)
   let builtin = pragmaArg(s, "capiBuiltin")
   if builtin != nil and builtin.kind in {nkStrLit .. nkTripleStrLit}:

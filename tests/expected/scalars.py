@@ -59,3 +59,11 @@ def widened(a: int32_t, u: uint8_t, w: uint32_t, h: int16_t):
     half: cython.double = a
     small: cython.float = h
     return (big + unsigned + wide, half * 0.5, small, a * 0.5 + u)
+
+
+def timeOf(pts: int64_t, num: cython.int, den: cython.int):
+    return float(pts) * num / den
+
+
+def floatMix(a: cython.int, b: cython.double, c: int64_t):
+    return float(a) + b - c

@@ -39,9 +39,13 @@ def cases(g):
         for _ in range(N): V(64, 48, "yuv420p")
     def ratio():
         for _ in range(N): g.makeRatio(1, 25)
+    q = g.makeRatio(90000, 30000)
+    def seconds():
+        for _ in range(N): q.seconds
     return {
         "getter": getter, "method": method, "methodArg": methodArg,
-        "construct": construct, "ratio": ratio,
+        "construct": construct, "ratio": ratio, "seconds": seconds,
+        "rawRatios": lambda: g.rawRatios(N),
         "fieldOfField": lambda: g.fieldOfField(h, 10 * N),
         "intLoop": lambda: g.intLoop(10 * N),
         "listBuild": lambda: g.listBuild(5 * N),
