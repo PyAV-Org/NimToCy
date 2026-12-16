@@ -224,8 +224,11 @@ Stage 0 lists them and picks one for each.
    `self` as methods, and plain ones as functions that dispatch
    statically; `x of C`, which the checker now writes `x =?= C`
    (`pyIsInstance`) so that it is kept. A `PyList` is copied where it is
-   stored as the translator copies it. Still to do: `method` (the vtable)
-   and overrides, properties, special methods, Python classes.
+   stored as the translator copies it. `method`s (the `dispatch` case)
+   are a vtable per class, its base's slots first; a cpdef one checks
+   for a Python subclass's method of its name, and a slot's methods may
+   all raise if one may. Properties, and `name=` setters, are getsets.
+   Still to do: special methods, Python classes.
 4. **Iterators and closures.** Generators; closures over locals; lambdas.
 5. **Modules.** Imports between modules: C functions and types, imported
    at module start as today. PyAV builds.

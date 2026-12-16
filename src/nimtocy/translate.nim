@@ -1889,7 +1889,9 @@ proc collectProc(t: var Translator; n: PNode; pushed: Table[string, PNode];
           " {.final.}, or make the method cdef")
       info.decorators.add "@cython.final"
     of "binding": info.decorators.add "@cython.binding(True)"
-    of "property": info.decorators.add "@property"
+    of "property":
+      # (a setter, `name=`, is the property's already: `@name.setter`)
+      if not info.isSetter: info.decorators.add "@property"
     of "classmethod":
       if info.name == "__new__":
         t.fail(n, "`=new` takes its class without {.classmethod.}, as " &

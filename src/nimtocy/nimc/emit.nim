@@ -56,6 +56,9 @@ type
     vis: seq[seq[string]]       ## each field's pragmas (`readonly`, `public`)
     cinit, init, destroy: PSym  ## `=cinit`, `=init`, `=destroy`
     mdefs: seq[string]          ## its methods' `PyMethodDef`s
+    slots: seq[PSym]            ## its vtable: the `method` that starts each
+    impls: seq[PSym]            ## and the one of each that it calls
+    props: seq[tuple[name: string; get, set: PSym]]   ## its properties
 
   Emitter = object
     conf: ConfigRef
@@ -78,6 +81,7 @@ type
     fallible: HashSet[int]          ## the procs that may raise, by id
     classes: seq[ClassInfo]         ## each after its base
     classByObj: Table[int, ClassInfo]   ## by its object type's id
+    slotOf: Table[int, (ClassInfo, int)]  ## a method's class's slot, by id
     lines: Table[string, seq[(string, int)]]
       ## where each line of a file Nim read is from (see `checkFiles`)
     sources: Table[string, seq[string]]   ## the text of those files
@@ -499,7 +503,29 @@ proc castTo(e: var Emitter; t: PType; c: string; n: PNode): string =
 proc isUnsigned(t: PType): bool =
   t.skipTypes(abstractRange).kind in {tyUInt .. tyUInt64, tyChar}
 
+type Kind = enum kInt, kFloat, kBool, kTuple, kOther
+
+proc kindOf(t: PType): Kind =
+  case t.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind
+  of tyInt .. tyInt64, tyUInt .. tyUInt64, tyChar, tyEnum: kInt
+  of tyFloat .. tyFloat64: kFloat
+  of tyBool: kBool
+  of tyTuple: kTuple
+  else: kOther
+
 proc excClass(e: Emitter; t: PType; n: PNode): string
+
+proc fromSystem(s: PSym): bool =
+  var m = s.owner
+  while m != nil and m.kind != skModule: m = m.owner
+  m != nil and m.name.s == "system"
+
+proc isPyClassOf(t: PType): bool =
+  let s = if t == nil: nil else: t.skipTypes({tyAlias})
+  s != nil and s.kind == tyGenericInst and s.genericHead.sym != nil and
+    s.genericHead.sym.name.s == "PyClassOf"
+proc signature(e: var Emitter; s: PSym; name: string; names = true): string
+proc hasPragma(s: PSym; names: openArray[string]): bool
 
 include classes
 
@@ -956,6 +982,19 @@ proc convert(e: var Emitter; src: PNode; to: PType; n: PNode): string =
   elif fromPy: e.unboxed(to, e.expr(src), n)
   else: e.castTo(to, e.expr(src), n)
 
+proc resultOf(e: var Emitter; call: string; s: PSym; n: PNode): string
+
+proc methodCall(e: var Emitter; n: PNode; s: PSym): string =
+  ## A `method`'s call: the one of the object's class, from its vtable.
+  let (intro, i) = e.slotOf[s.id]
+  let self = e.expr(n[1])
+  var args = @[self]
+  for j in 2 ..< n.len:
+    if not isMarker(n[j].typ): args.add e.expr(n[j])
+  if isCpdef(s): args.add "0"
+  e.resultOf("((struct __ntc_vt_" & intro.mang & " *)" & vtab(intro, self) &
+    ")->" & slotName(intro.slots[i]) & "(" & args.join(", ") & ")", s, n)
+
 proc callProc(e: var Emitter; n: PNode; s: PSym): string =
   ## A call of a proc of the module (or C's): one that may raise says so by
   ## its result (see `emitProc`).
@@ -966,7 +1005,10 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
     if s.name.s == "$" and n.len == 2:
       return e.objTmp("PyObject_Str(" & e.obj(n[1]) & ")", n)
     e.fail(n, "Nim's `" & s.name.s & "` (of " & m.name.s & ") has no C yet")
-  let call = e.procName(s) & "(" & e.callArgs(n) & ")"
+  e.resultOf(e.procName(s) & "(" & e.callArgs(n) & ")", s, n)
+
+proc resultOf(e: var Emitter; call: string; s: PSym; n: PNode): string =
+  ## The value of `call`, a call of `s`, which says by it whether it raised.
   if s.id notin e.fallible: return call
   let ret = s.typ.returnType
   if isPy(ret): e.objTmp(call, n)
@@ -1000,6 +1042,11 @@ proc expr(e: var Emitter; n: PNode): string =
     let s = n.sym
     case s.kind
     of skParam, skVar, skLet, skForVar, skResult, skTemp:
+      if isPyClassOf(s.typ):
+        # (`CPyClass`: the class)
+        let c = e.classValue(s.typ)
+        if c == nil: e.fail(n, "a class of Python's as a value is not done yet")
+        return c.tyVar
       if sfGlobal in s.flags:
         if s.owner == nil or s.owner.kind != skModule:
           e.fail(n, "a {.global.} variable of a proc is not done yet")
@@ -1036,6 +1083,7 @@ proc expr(e: var Emitter; n: PNode): string =
     if s.kind == skConverter:
       if n.len != 2: e.fail(n, "a converter of " & $(n.len - 1) & " arguments")
       return e.convert(n[1], n.typ, n)
+    if s.kind == skMethod: return e.methodCall(n, s)
     if e.dotCalled(n) and n.len >= 2 and isPy(n[1].typ) and
         not isClass(n[1].typ):
       # (`x.f()` of a Python object is its method, as the translator writes
@@ -1931,6 +1979,12 @@ proc stmt0(e: var Emitter; n: PNode) =
     if n[0].kind == nkSym and n[0].sym.magic in {mInc, mDec}:
       let op = if n[0].sym.magic == mInc: " += " else: " -= "
       e.ln e.expr(n[1]) & op & (if n.len > 2: e.expr(n[2]) else: "1") & ";"
+    elif n[0].kind == nkSym and n[0].sym.name.s in ["+=", "-=", "*=", "/="] and
+        n.len == 3 and kindOf(n[1].typ.skipTypes({tyVar})) == kFloat and fromSystem(n[0].sym):
+      # (system's of floats, which are no magic)
+      var dst = n[1]
+      if dst.kind == nkHiddenAddr: dst = dst[0]
+      e.ln e.expr(dst) & " " & n[0].sym.name.s & " " & e.expr(n[2]) & ";"
     else:
       let c = e.expr(n)
       # (a value of no use: an object's is the statement's temporary's)
@@ -1951,6 +2005,9 @@ proc signature(e: var Emitter; s: PSym; name: string; names = true): string =
     let p = t.n[i].sym
     if isMarker(p.typ): continue
     params.add e.decl(p.typ, (if names: e.localName(p) else: ""), t.n[i]).strip
+  if isCpdef(s):
+    # (1 where it is called as Python's: no subclass's is looked for)
+    params.add(if names: "int __ntc_skip" else: "int")
   let ret = t.returnType
   if ret.isVoid and s.id in e.fallible:
     # (a proc of no result that may raise: 0, or -1 when it did)
@@ -1982,22 +2039,27 @@ proc callees(n: PNode; acc: var seq[PSym]) =
     acc.add n[0].sym
   for i in 0 ..< n.safeLen: callees(n[i], acc)
 
-proc findFallible(e: var Emitter; procs: seq[PSym]) =
+proc findFallible(e: var Emitter; procs: seq[PSym]; groups: seq[seq[PSym]]) =
   ## The procs that may raise: those that work with Python, or call one
-  ## that may, unless they say `{.raises: [].}`.
+  ## that may, unless they say `{.raises: [].}`. The methods of a `group`,
+  ## one vtable slot's, may all raise if one may (a cpdef one may: a
+  ## subclass of Python's may have its own).
   var calls: Table[int, seq[PSym]]
+  for g in groups:
+    for s in g:
+      calls.mgetOrPut(s.id, @[]).add g
   for s in procs:
     if noRaise(s): continue
-    if touchesPython(s.ast[bodyPos]): e.fallible.incl s.id
+    if touchesPython(s.ast[bodyPos]) or isCpdef(s): e.fallible.incl s.id
     var acc: seq[PSym]
     callees(s.ast[bodyPos], acc)
-    calls[s.id] = acc
+    calls.mgetOrPut(s.id, @[]).add acc
   var changed = true
   while changed:
     changed = false
     for s in procs:
       let id = s.id
-      if id in e.fallible or id notin calls: continue
+      if id in e.fallible or id notin calls or noRaise(s): continue
       for c in calls[id]:
         if c.id in e.fallible:
           e.fallible.incl id
@@ -2035,6 +2097,51 @@ proc epilogue(e: var Emitter; fallible: bool; what: string; errValue, ret: strin
   for v in e.fn.objVars: e.ln "Py_XDECREF(" & v & ");"
   if ret.len > 0: e.ln "return " & ret & ";"
 
+proc overrideCheck(e: var Emitter; s: PSym) =
+  ## A cpdef method's start: of an object of a subclass, the method of its
+  ## name that Python finds is called, unless it is this one (as Cython's).
+  let c = e.methodClass(s)
+  let t = s.typ
+  let self = e.localName(t.n[1].sym)
+  let w = e.procName(s).replace("__ntc_f_", "__ntc_w_")
+  let ov = e.objVar
+  e.ln "if (!__ntc_skip && __ntc_unlikely(Py_TYPE(" & self &
+    ") != (PyTypeObject *)" & c.tyVar & ")) {"
+  inc e.fn.ind
+  e.ln ov & " = __ntc_override(" & self & ", " & c.tyVar & ", " &
+    e.konst('n', s.name.s) & ", (PyCFunction)(void (*)(void))" & w & ");"
+  e.ln "if (" & ov & ") {"
+  inc e.fn.ind
+  var vals: seq[string]
+  for i in 2 ..< t.n.len:
+    let p = t.n[i].sym
+    if isMarker(p.typ): continue
+    if isPy(p.typ): vals.add e.localName(p)
+    else:
+      let b = e.objVar
+      e.ln b & " = " & e.box(p.typ, e.localName(p), s.ast) & ";"
+      e.chk("!" & b, s.ast)
+      vals.add b
+  let r = e.objVar
+  e.ln "{ PyObject *__ntc_oa[" & $max(vals.len, 1) & "] = {" &
+    (if vals.len > 0: vals.join(", ") else: "NULL") & "};"
+  e.ln "  " & r & " = PyObject_Vectorcall(" & ov & ", __ntc_oa, " & $vals.len &
+    ", NULL); }"
+  e.chk("!" & r, s.ast)
+  let ret = t.returnType
+  if not ret.isVoid:
+    let res = e.localName(e.fn.resultSym)
+    if isPy(ret):
+      e.checked(r, ret, s.ast)
+      e.ln "__NTC_SET(" & res & ", Py_NewRef(" & r & "));"
+    else: e.ln e.unbox(ret, r, res, e.failGoto(s.ast), s.ast)
+  e.ln "goto __ntc_Lend;"
+  dec e.fn.ind
+  e.ln "}"
+  e.chk("PyErr_Occurred()", s.ast)
+  dec e.fn.ind
+  e.ln "}"
+
 proc emitProc(e: var Emitter; s: PSym) =
   e.fn = Fn(scopes: @[@[]], errLabel: "__ntc_Lerr", sym: s)
   let name = e.procName(s)
@@ -2057,6 +2164,10 @@ proc emitProc(e: var Emitter; s: PSym) =
       e.pop
   elif not e.fn.ret.isVoid:
     e.declareLocal(e.fn.resultSym, nil, s.ast)
+  if isCpdef(s):
+    e.protos.add "static PyObject *" & name.replace("__ntc_f_", "__ntc_w_") &
+      "(PyObject *, PyObject *const *, Py_ssize_t, PyObject *);"
+    e.overrideCheck(s)
   e.stmt(s.ast[bodyPos])
   if e.fn.full:
     let r = if e.fn.ret.isVoid: "" else: e.localName(e.fn.resultSym)
@@ -2090,16 +2201,6 @@ proc hasPragma(s: PSym; names: openArray[string]): bool =
     if head.kind in {nkSym, nkIdent} and
         (if head.kind == nkSym: head.sym.name.s else: head.ident.s) in names:
       return true
-
-type Kind = enum kInt, kFloat, kBool, kTuple, kOther
-
-proc kindOf(t: PType): Kind =
-  case t.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind
-  of tyInt .. tyInt64, tyUInt .. tyUInt64, tyChar, tyEnum: kInt
-  of tyFloat .. tyFloat64: kFloat
-  of tyBool: kBool
-  of tyTuple: kTuple
-  else: kOther
 
 proc tupleHelpers(e: var Emitter; t: PType; n: PNode): string =
   ## The tuple's struct, and the C functions that make a Python tuple of
@@ -2237,6 +2338,7 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
     for i in 0 ..< n: body.add "    __ntc_a[" & $i & "] = __ntc_args[" & $i & "];"
     body.add "  } else if (__ntc_unlikely(" & parse & ")) goto __ntc_Lerr;"
   body.add conv
+  if isCpdef(s): args.add "1"
   let call = name & "(" & args.join(", ") & ")"
   let fallible = s.id in e.fallible
   # (an error of the body has its traceback already)
@@ -2316,13 +2418,15 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
   # variables' values, and its top-level statements (each in a proc).
   var starts: seq[PSym]
   for s in symbols:
-    if s.kind in {skVar, skLet} and sfGlobal in s.flags or
+    if s.kind in {skVar, skLet} and sfGlobal in s.flags and
+        not isPyClassOf(s.typ) or
         s.kind == skProc and s.name.s.startsWith(topLevelProc):
       starts.add s
   starts.sort(proc (a, b: PSym): int = cmp(a.info.line, b.info.line))
   var procs: seq[PSym]
   for s in symbols:
-    if s.kind in {skProc, skFunc} and sfImportc notin s.flags and
+    if s.kind in {skProc, skFunc, skMethod} and sfImportc notin s.flags and
+        sfDispatcher notin s.flags and
         s.magic == mNone and s.ast != nil and s.ast.len > bodyPos and
         not s.isGenericRoutine and s.ast[genericParamsPos].kind == nkEmpty:
       procs.add s
@@ -2335,7 +2439,7 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
     of "=init": c.init = s
     of "xdestroy", "=destroy": c.destroy = s
     else: discard
-  e.findFallible(procs)
+  e.findFallible(procs, e.findMethods(procs))
   # (the module's start: an error leaves it, with -1)
   e.fn = Fn(ind: 1, scopes: @[@[]], errLabel: "__ntc_Lerr", full: true)
   e.fn.decls.add "int __ntc_ln = 0;"
@@ -2354,7 +2458,8 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
   for d in e.fn.decls: init.add "  " & d
   init.add e.fn.lines
   for s in symbols:
-    if s.kind notin {skProc, skFunc}: continue
+    if s.kind notin {skProc, skFunc, skMethod} or sfDispatcher in s.flags:
+      continue
     if sfImportc in s.flags:
       e.addHeader(s)   # (a C function: its header declares it)
       continue
@@ -2362,7 +2467,11 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
     if s.isGenericRoutine or s.ast[genericParamsPos].kind != nkEmpty:
       continue   # (made for each use)
     e.emitProc(s)
-    if s.hasPragma(["def", "py", "cpdef"]): e.emitWrapper(s)
+    if e.methodClass(s) != nil and (s.hasPragma(["property"]) or
+        s.hasPragma(["def"]) and s.name.s.len > 1 and s.name.s.endsWith("=") and
+        s.name.s notin ["[]=", "=init", "=cinit", "=destroy"]):
+      e.addProperty(e.methodClass(s), s)
+    elif s.hasPragma(["def", "py", "cpdef"]): e.emitWrapper(s)
     elif s.name.s in ["=cinit", "=init"] and e.methodClass(s) != nil:
       e.emitWrapper(s, register = false)   # (what the type's slots call)
   for c in e.classes: e.emitClass(c)

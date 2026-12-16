@@ -15,6 +15,16 @@ proc classOfType(e: Emitter; t: PType): ClassInfo =
   if s.kind != tyObject: return nil
   e.classByObj.getOrDefault(s.id)
 
+proc classValue(e: Emitter; t: PType): ClassInfo =
+  ## The class that a `PyClassOf[C]` is, the checker's name for `C` as a
+  ## value (`CPyClass`), if `C` is one of the module's; else nil.
+  if t == nil: return nil
+  let s = t.skipTypes({tyAlias})
+  if s.kind != tyGenericInst or s.genericHead.sym == nil or
+      s.genericHead.sym.name.s != "PyClassOf":
+    return nil
+  e.classOfType(s.firstGenericParam)
+
 proc fieldClass(e: Emitter; t: PType; f: PSym): ClassInfo =
   ## The class that declares the field `f` of `t`'s class, or nil.
   var c = e.classOfType(t)
@@ -123,6 +133,52 @@ proc methodClass(e: Emitter; s: PSym): ClassInfo =
   if p.name.s != "self": return nil
   e.classOfType(p.typ)
 
+proc root(c: ClassInfo): ClassInfo =
+  result = c
+  while result.base != nil: result = result.base
+
+proc vtab(c: ClassInfo; o: string): string =
+  ## The vtable of `o`, an object of `c` (in its root's struct).
+  "__ntc_D_" & c.root.mang & "(" & o & ")->__ntc_vtab"
+
+proc slotName(s: PSym): string = "m_" & mangle(s.name.s)
+
+proc isCpdef(s: PSym): bool =
+  ## A `method` that Python calls too, and a subclass of Python's overrides.
+  s.kind == skMethod and s.hasPragma(["cpdef"])
+
+proc findMethods(e: var Emitter; procs: seq[PSym]): seq[seq[PSym]] =
+  ## Each class's vtable: its base's, with its own methods, which override
+  ## a base's of their name or start a slot. Each slot's methods (a group,
+  ## that may raise together).
+  var groups: Table[int, seq[PSym]]   # (by the slot's first method)
+  for c in e.classes:
+    if c.base != nil:
+      c.slots = c.base.slots
+      c.impls = c.base.impls
+    for s in procs:
+      if s.kind != skMethod or e.methodClass(s) != c: continue
+      var i = 0
+      while i < c.slots.len and c.slots[i].name.s != s.name.s: inc i
+      if i == c.slots.len:
+        c.slots.add s
+        c.impls.add s
+      else: c.impls[i] = s
+      var intro = c
+      while intro.base != nil and i < intro.base.slots.len: intro = intro.base
+      e.slotOf[s.id] = (intro, i)
+      groups.mgetOrPut(c.slots[i].id, @[]).add s
+  for g in groups.values: result.add g
+
+proc addProperty(e: var Emitter; c: ClassInfo; s: PSym) =
+  ## A `{.property.}` proc: a getter, or (`name=`) its setter.
+  let setter = s.name.s.endsWith("=")
+  let name = if setter: s.name.s[0 .. ^2] else: s.name.s
+  var i = 0
+  while i < c.props.len and c.props[i].name != name: inc i
+  if i == c.props.len: c.props.add (name, nil, nil)
+  if setter: c.props[i].set = s else: c.props[i].get = s
+
 proc needsGc(c: ClassInfo): bool =
   ## Whether the class, or a base, holds objects: only such a class is the
   ## collector's, as in Cython.
@@ -133,10 +189,17 @@ proc needsGc(c: ClassInfo): bool =
     c = c.base
 
 proc classStruct(e: var Emitter; c: ClassInfo) =
-  var lines = @["struct __ntc_o_" & c.mang & " {"]
+  var lines: seq[string]
+  if c.slots.len > 0:
+    lines.add "struct __ntc_vt_" & c.mang & " {"
+    for s in c.slots:
+      lines.add "  " & e.signature(s, "(*" & slotName(s) & ")", names = false) & ";"
+    lines.add "};"
+  lines.add "struct __ntc_o_" & c.mang & " {"
+  if c.base == nil: lines.add "  void *__ntc_vtab;"
   for f in c.fields:
     lines.add "  " & e.decl(f.typ, fieldName(f), f.ast) & ";"
-  if c.fields.len == 0: lines.add "  char __ntc_empty;"
+  if c.fields.len == 0 and c.base != nil: lines.add "  char __ntc_empty;"
   lines.add "};"
   lines.add "static PyObject *" & c.tyVar & ";"
   lines.add "static Py_ssize_t __ntc_off_" & c.mang & ";"
@@ -153,6 +216,10 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
   var L: seq[string]
   var slots: seq[string]
   let gc = needsGc(c)
+  if c.slots.len > 0:
+    L.add "static struct __ntc_vt_" & m & " __ntc_V_" & m & " = {" &
+      c.impls.mapIt(e.procName(it)).join(", ") & "};"
+
   # tp_new: the base's, the fields' objects None, and `=cinit`
   L.add "static PyObject *__ntc_new_" & m & "(PyTypeObject *t, PyObject *a, PyObject *k) {"
   if c.base == nil:
@@ -160,6 +227,7 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
   else:
     L.add "  PyObject *o = __ntc_new_" & c.base.mang & "(t, a, k);"
   L.add "  if (!o) return NULL;"
+  if c.slots.len > 0: L.add "  " & vtab(c, "o") & " = &__ntc_V_" & m & ";"
   L.add "  {"
   L.add pdecl
   for f in c.fields:
@@ -259,6 +327,44 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
       L.add "}"
     gdefs.add "  {" & cstr(f.name.s) & ", __ntc_fg_" & m & "_" & fname & ", " &
       setter & ", NULL, NULL},"
+  for (name, get, set) in c.props:
+    let pn = m & "_" & mangle(name)
+    var getter, setter = "NULL"
+    if get != nil:
+      getter = "__ntc_pg_" & pn
+      let call = e.procName(get) & "(o)"
+      let ret = get.typ.returnType
+      L.add "static PyObject *" & getter & "(PyObject *o, void *c) {"
+      if isPy(ret): L.add "  return " & call & ";"
+      else:
+        L.add "  " & e.decl(ret, "r", get.ast) & " = " & call & ";"
+        if get.id in e.fallible:
+          L.add "  if (" & (case kindOf(ret)
+            of kInt, kFloat: "r == -1 && PyErr_Occurred()"
+            else: "PyErr_Occurred()") & ") return NULL;"
+        L.add "  return " & e.box(ret, "r", get.ast) & ";"
+      L.add "}"
+    if set != nil:
+      setter = "__ntc_ps_" & pn
+      let pt = set.typ.n[2].sym.typ
+      L.add "static int " & setter & "(PyObject *o, PyObject *v, void *c) {"
+      L.add "  if (!v) { PyErr_SetString(PyExc_NotImplementedError, \"__del__\"); return -1; }"
+      var arg = "v"
+      if isPy(pt):
+        let (tp, exact) = e.typeTest(pt)
+        if tp.len > 0:
+          L.add "  if (" & (if exact: "__ntc_exacttest(" else: "__ntc_typetest(") &
+            "v, " & tp & ") < 0) return -1;"
+      else:
+        arg = "x"
+        L.add "  " & e.decl(pt, "x", set.ast) & ";"
+        L.add "  " & e.unbox(pt, "v", "x", "return -1", set.ast)
+      let call = e.procName(set) & "(o, " & arg & ")"
+      L.add(if set.id in e.fallible: "  if (" & call & " < 0) return -1;"
+            else: "  " & call & ";")
+      L.add "  return 0;"
+      L.add "}"
+    gdefs.add "  {" & cstr(name) & ", " & getter & ", " & setter & ", NULL, NULL},"
   if gdefs.len > 0:
     L.add "static PyGetSetDef __ntc_gs_" & m & "[] = {"
     L.add gdefs
