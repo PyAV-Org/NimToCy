@@ -38,3 +38,10 @@ proc grown*(xs: PyObject; x: PyObject): PyObject {.def.} =
   ys += [x]
   ys *= 2
   ys
+
+# `type(x)`, Python's builtin of one argument: x's type at once, and
+# `type(x) is C` a compare in C; any other builtin, taken as the module starts
+proc bothInts*(a, b: PyObject): bool {.def.} =
+  builtins.type(a) is PyInt and builtins.type(b) isnot PyFloat
+proc typeName*(a: PyObject): PyStr {.def.} = builtins.type(a).`=name`
+proc sized*(a: PyObject): int {.def.} = builtins.len(a)

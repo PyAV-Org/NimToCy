@@ -4,6 +4,7 @@ parameters, `*args` and `**kwargs`, taken and passed on; `+=` of objects.
 """
 
 import cython
+from cython.cimports.libc.stdbool import bool as c_bool
 
 
 def scaled(
@@ -55,3 +56,15 @@ def grown(xs: object, x: object):
     ys += [x]
     ys *= 2
     return ys
+
+
+def bothInts(a: object, b: object) -> c_bool:
+    return type(a) is int and type(b) is not float
+
+
+def typeName(a: object):
+    return type(a).__name__
+
+
+def sized(a: object) -> cython.Py_ssize_t:
+    return len(a)

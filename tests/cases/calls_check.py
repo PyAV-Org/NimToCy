@@ -54,4 +54,9 @@ except TypeError:
     pass
 else:
     raise AssertionError("no TypeError")
+assert c.bothInts(1, 2) and not c.bothInts(True, 2) and not c.bothInts(1, 2.0)
+class B(bytes):
+    pass
+assert c.typeName(b"x") == "bytes" and c.typeName(B(b"x")) == "B"
+assert c.sized("abc") == 3
 print("calls: all checks passed")

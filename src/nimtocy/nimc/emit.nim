@@ -1369,6 +1369,21 @@ proc pyValue(e: var Emitter; n: PNode): string =
   while cyName(a) in ["toPy", "pyArg"] and a.len == 2: a = unwrapArg(a[1])
   e.obj(a)
 
+proc typeOfArg(e: var Emitter; n: PNode): PNode =
+  ## `x` of `type(x)`, Python's builtin of one argument (where the proc has
+  ## no import of its own named `type`), else nil.
+  var n = n
+  while n.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and n.len == 2: n = n[1]
+  if cyName(n) != "pyCall" or n.len != 3: return nil
+  var f = n[1]
+  while f.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv, nkHiddenCallConv} and
+      f.len == 2: f = f[1]
+  if cyName(f) != "pyBuiltin" or f[1].kind notin {nkStrLit .. nkTripleStrLit} or
+      f[1].strVal != "type": return nil
+  if e.fn.sym != nil and (e.sourceLine(e.fn.sym.info), "type") in e.importedIn: return nil
+  let items = bracketItems(n[2])
+  if items.len == 1 and cyName(items[0]) == "pyArg": items[0][1] else: nil
+
 proc builtinObj(e: var Emitter; name: string; n: PNode): string =
   ## Python's builtin `name`, as `builtins.name`, which the translator
   ## writes `name`: the proc's own import of that name, where it has one,
@@ -1377,7 +1392,7 @@ proc builtinObj(e: var Emitter; name: string; n: PNode): string =
     let (module, orig) = e.localPyImports[name]
     let m = e.objTmp("PyImport_Import(" & e.konst('n', module) & ")", n)
     return e.objTmp("__ntc_import_from(" & m & ", " & e.konst('n', orig) & ")", n)
-  e.objTmp("__ntc_builtin(" & e.konst('n', name) & ")", n)
+  e.objTmp("__ntc_builtin_at(" & e.konst('B', name) & ", " & e.konst('n', name) & ")", n)
 
 const floatOps = {"PyNumber_Add(#1, #2)": " + ", "PyNumber_Subtract(#1, #2)": " - ",
   "PyNumber_Multiply(#1, #2)": " * ", "PyNumber_TrueDivide(#1, #2)": " / "}.toTable
@@ -1976,6 +1991,14 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     let item = if isPy(n[2].typ): e.stored(n[2], nil) else: e.obj(n[2])
     e.chk("PyList_Append(" & e.obj(n[1]) & ", " & item & ") < 0", n)
     return ""
+  if s.name.s in ["=@=", "!@="] and n.len == 3 and isPy(n[1].typ) and isPy(n[2].typ):
+    # (`type(x) is C`: x's type, compared at once, of no reference)
+    let op = if s.name.s == "=@=": " == " else: " != "
+    for (t, other) in [(1, 2), (2, 1)]:
+      let x = e.typeOfArg(n[t])
+      if x != nil:
+        let xv = e.pyValue(x)
+        return "((PyObject *)Py_TYPE(" & xv & ")" & op & e.obj(n[other]) & ")"
   if s.name.s in ["=@=", "!@="] and n.len == 3 and
       not (isPy(n[1].typ) and isPy(n[2].typ)) and
       (not isPy(n[1].typ) or not isPy(n[2].typ)):
@@ -2351,6 +2374,10 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
         return e.objTmp("PyObject_GetAttr(" & args[0].value & ", " &
           e.konst('n', attrName(f.sym.name.s)) & ")", n)
       return e.dynCall("", args[0].value, attrName(f.sym.name.s), args[1 .. ^1], n)
+    let typeArg = e.typeOfArg(n)
+    if typeArg != nil:
+      # (`type(x)`: x's type, at once, as Cython takes it)
+      return e.objTmp("Py_NewRef((PyObject *)Py_TYPE(" & e.pyValue(typeArg) & "))", n)
     if f.kind == nkSym and f.sym.name.s == "b" and f.sym.kind in {skVar, skLet, skParam}:
       # (`b"..."` where a variable `b` hides cy.nim's: the translator's bytes)
       var lits: seq[PNode]

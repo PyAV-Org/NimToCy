@@ -383,6 +383,12 @@ static PyObject *__ntc_builtin(PyObject *name) {
   return NULL;
 }
 
+/* a builtin found as the module started, else looked up again (its
+   NameError) */
+static inline PyObject *__ntc_builtin_at(PyObject *found, PyObject *name) {
+  return found ? Py_NewRef(found) : __ntc_builtin(name);
+}
+
 static void __ntc_unbound(const char *name) {
   PyErr_Format(PyExc_UnboundLocalError,
     "cannot access local variable '%s' where it is not associated with a value", name);
@@ -1870,7 +1876,8 @@ static PyObject *__ntc_override(PyObject *self, PyObject *type, PyObject *name, 
 typedef struct { PyObject **dst; char kind; const char *s; Py_ssize_t n; } __ntc_const;
 
 /* kinds: 'n' an interned name, 's' a str, 'b' bytes, 'i' an int (decimal),
-   'f' a float (repr) */
+   'f' a float (repr), 'B' a builtin of that name, as Cython takes one once
+   (NULL where this Python has none: see __ntc_builtin_at) */
 static int __ntc_make_consts(__ntc_const *c) {
   for (; c->dst; c++) {
     PyObject *o = NULL;
@@ -1883,6 +1890,10 @@ static int __ntc_make_consts(__ntc_const *c) {
       case 'i': o = PyLong_FromString(c->s, NULL, 10); break;
       case 'f': o = PyFloat_FromDouble(PyOS_string_to_double(c->s, NULL, NULL)); break;
       case 't': o = PyTuple_New(0); break;   /* (nimc's: `()`) */
+      case 'B':
+        if (PyObject_GetOptionalAttrString(__ntc_builtins, c->s, &o) < 0) return -1;
+        *c->dst = o;
+        continue;
       case 'T': {   /* (nimc's: a tuple of the constants made before it) */
         PyObject **const *xs = (PyObject **const *)(const void *)c->s;
         Py_ssize_t i;
