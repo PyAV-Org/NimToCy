@@ -185,3 +185,33 @@ proc twice(x: cint): cint {.cdecl.} = x * 2
 proc applied*(x: cint): cint {.def.} =
   let f: Unary = twice
   f(x)
+
+proc nulAt*(data: PyBytes): Py_ssize_t {.def.} =
+  var b: PyBytes = data
+  b.find(b"\x00")
+
+proc escaped*(): PyBytes {.def.} = b"a\x00\n\101"
+
+proc zeros*(n: int): PyList {.def.} = [0] * n
+
+type Keeper {.final.} = ref object of RootObj
+  items: PyList
+
+proc `=init`(self: Keeper) =
+  self.items = []
+  self.items.append(1)
+
+proc kept*(self: Keeper): lent PyList {.def.} =
+  self.items
+
+type Mood {.pure.} = enum
+  low, mid, high
+
+proc rank*(n: cint): cint {.def.} =
+  let m = Mood(n)
+  var r: bool
+  case m
+  of Mood.low: r = true
+  of Mood.mid: r = false
+  of Mood.high: r = true
+  if r: n + 1 else: n * 3

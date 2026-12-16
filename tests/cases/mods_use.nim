@@ -1,6 +1,6 @@
 ## Another module's procs, called as C functions, and its classes: their
 ## fields and methods, and a subclass of one here.
-from mods_base import Counter, twice, label, mustBePositive, reset
+from mods_base import Counter, twice, label, mustBePositive, reset, limit, registry
 
 type Stepper* = ref object of Counter
   step*: cint
@@ -36,3 +36,14 @@ proc kindOf*(c: Counter): PyStr {.def.} = c.kind()
 proc cleared*(c: Counter): cint {.def.} =
   c.reset()
   c.n
+
+proc limited*(x: cint): cint {.def.} =
+  limit += 1
+  min(x, limit)
+
+proc registered*(k, v: PyObject): PyDict {.def.} =
+  registry[k] = v
+  registry
+
+proc summed*(c: Counter; n: cint): cint {.def.} =
+  for i in c.upTo(n): result += i

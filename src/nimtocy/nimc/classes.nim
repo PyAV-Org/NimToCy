@@ -16,8 +16,9 @@ proc classOfType(e: Emitter; t: PType): ClassInfo =
   if s.kind != tyObject: return nil
   result = e.run.classByObj.getOrDefault(s.id)
   var c = result
-  while c != nil and c.home != e.modName and e.foreign != nil:
-    e.foreign[c.obj.id] = c
+  while c != nil and e.foreign != nil:
+    # (each of its bases another module's: one this module uses too)
+    if c.home != e.modName: e.foreign[c.obj.id] = c
     c = c.base
 
 proc classValue(e: Emitter; t: PType): ClassInfo =
@@ -467,7 +468,12 @@ proc findMethods*(run: Run) =
       run.slotOf[s.id] = (intro, i)
       groups.mgetOrPut(c.slots[i].id, @[]).add s
   for g in groups.values:
-    for s in g: run.calls.mgetOrPut(s.id, @[]).add g
+    if g.anyIt(noRaise(it)):
+      # (a slot that one says raises nothing: none of its methods does, as
+      # Cython's `noexcept`; what one raises is unraisable)
+      for s in g: run.quiet.incl s.id
+    else:
+      for s in g: run.calls.mgetOrPut(s.id, @[]).add g
 
 proc addProperty(e: var Emitter; c: ClassInfo; s: PSym) =
   ## A `{.property.}` proc: a getter, or (`name=`) its setter.

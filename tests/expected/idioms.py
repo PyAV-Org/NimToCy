@@ -273,3 +273,49 @@ def twice(x: cython.int) -> cython.int:
 def applied(x: cython.int) -> cython.int:
     f: Unary = twice
     return f(x)
+
+
+def nulAt(data: bytes) -> cython.Py_ssize_t:
+    b: bytes = data
+    return b.find(b"\x00")
+
+
+def escaped():
+    return b"a\x00\n\101"
+
+
+def zeros(n: cython.Py_ssize_t):
+    return [0] * n
+
+
+@cython.final
+@cython.cclass
+class Keeper:
+    items: list
+
+    def __init__(self):
+        self.items = []
+        self.items.append(1)
+
+    def kept(self):
+        return _Keeper_kept(self)
+
+
+@cython.cfunc
+def _Keeper_kept(self: Keeper | None) -> list:
+    return self.items
+
+
+def rank(n: cython.int) -> cython.int:
+    m: Mood = cython.cast(Mood, n)
+    r: c_bool
+    if m == Mood.low:
+        r = True
+    elif m == Mood.mid:
+        r = False
+    else:
+        r = True
+    if r:
+        return n + 1
+    else:
+        return n * 3

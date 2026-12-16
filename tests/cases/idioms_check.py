@@ -80,4 +80,9 @@ else:
     raise AssertionError("no AssertionError")
 assert idioms.stepped(b"AB") == 66
 assert idioms.applied(21) == 42
+assert idioms.nulAt(b"ab\x00c") == 2
+assert idioms.escaped() == b"a\x00\nA"
+assert idioms.zeros(3) == [0, 0, 0]
+assert idioms.Keeper().kept() == [1]
+assert [idioms.rank(i) for i in range(3)] == [1, 3, 3]
 print("idioms: decorators, views and loops passed")

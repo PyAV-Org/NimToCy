@@ -26,3 +26,9 @@ proc mustBePositive*(x: cint) =
     raise ValueError("not positive: " & $x)
 
 proc nameOf*(c: Counter): PyStr {.def.} = c.kind()
+
+var limit*: cint = 7
+var registry*: PyDict = {:}
+
+iterator upTo*(self: Counter; n: cint): cint {.def.} =
+  for i in 0 ..< n: yield i

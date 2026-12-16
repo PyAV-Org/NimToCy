@@ -4,7 +4,7 @@ fields and methods, and a subclass of one here.
 """
 
 import cython
-from cython.cimports.mods_base import Counter, twice, label, mustBePositive
+from cython.cimports.mods_base import Counter, twice, label, mustBePositive, limit, registry
 
 
 @cython.cclass
@@ -56,3 +56,21 @@ def kindOf(c: Counter):
 def cleared(c: Counter) -> cython.int:
     c.reset()
     return c.n
+
+
+def limited(x: cython.int) -> cython.int:
+    global limit
+    limit += 1
+    return min(x, limit)
+
+
+def registered(k: object, v: object):
+    registry[k] = v
+    return registry
+
+
+def summed(c: Counter, n: cython.int) -> cython.int:
+    result: cython.int = 0
+    for i in c.upTo(n):
+        result += i
+    return result

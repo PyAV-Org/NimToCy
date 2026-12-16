@@ -27,3 +27,8 @@ cdef class Holder:
     cdef object fn
 
 ctypedef int (*Unary)(int x)
+
+cdef enum Mood:
+    low
+    mid
+    high

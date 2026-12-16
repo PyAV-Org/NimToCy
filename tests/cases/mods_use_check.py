@@ -30,4 +30,7 @@ mods_use.tagged(s, s)
 assert gc.is_tracked(s)
 del s
 gc.collect()
+assert mods_use.limited(100) == 8 and mods_use.limited(3) == 3
+assert mods_use.registered("a", 1) == {"a": 1}
+assert mods_use.summed(c, 4) == 6
 print("mods_use: all checks passed")

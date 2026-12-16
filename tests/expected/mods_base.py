@@ -25,6 +25,11 @@ class Counter:
     def reset(self) -> cython.void:
         self.n = 0
 
+    def upTo(self, n: cython.int) -> cython.int:
+        i: cython.int
+        for i in range(n):
+            yield i
+
 
 @cython.cfunc
 def twice(x: cython.int) -> cython.int:
@@ -44,3 +49,7 @@ def mustBePositive(x: cython.int) -> cython.void:
 
 def nameOf(c: Counter):
     return c.kind()
+
+
+limit = 7
+registry = {}

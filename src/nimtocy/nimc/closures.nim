@@ -28,8 +28,9 @@ proc callsValue(n: PNode): bool =
   if n.kind in {nkProcDef, nkFuncDef, nkLambda, nkDo, nkIteratorDef}: return false
   if n.kind in nkCallKinds and n.len > 0 and (n[0].kind != nkSym or
       n[0].sym.kind in shareable) and n[0].typ != nil and
-      n[0].typ.skipTypes(abstractInst).kind == tyProc:
-    return true
+      n[0].typ.skipTypes(abstractInst).kind == tyProc and
+      n[0].typ.skipTypes(abstractInst).callConv == ccClosure:
+    return true   # (a C function's pointer raises nothing)
   for i in 0 ..< n.safeLen:
     if callsValue(n[i]): return true
 
@@ -63,7 +64,7 @@ proc findClosures(e: var Emitter; procs: seq[PSym]) =
       var vars = e.envVars.getOrDefault(p.id)
       e.closureUses(n.ast[bodyPos], n.id, p.id, vars)
       if vars.len > 0: e.envVars[p.id] = vars
-    if callsValue(p.ast[bodyPos]): e.fallible.incl p.id
+    if callsValue(p.ast[bodyPos]) and not noRaise(p): e.fallible.incl p.id
   for id, ns in e.nested:
     for n in ns:
       if callsValue(n.ast[bodyPos]): e.fallible.incl n.id

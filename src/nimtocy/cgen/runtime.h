@@ -1741,6 +1741,7 @@ static int __ntc_make_consts(__ntc_const *c) {
       case 'b': o = PyBytes_FromStringAndSize(c->s, c->n); break;
       case 'i': o = PyLong_FromString(c->s, NULL, 10); break;
       case 'f': o = PyFloat_FromDouble(PyOS_string_to_double(c->s, NULL, NULL)); break;
+      case 't': o = PyTuple_New(0); break;   /* (nimc's: `()`) */
     }
     if (!o) return -1;
     *c->dst = o;
