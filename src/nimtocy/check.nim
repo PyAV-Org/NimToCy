@@ -2167,18 +2167,24 @@ proc layOut(members: seq[Module]; imports: Imports;
       values.add ("converter `nimtocyDyn" & name.replace("_", "U") &
         "`*(x: PyDyn): " &
         written(name) & " = discard", (file, line, 0))
-      # (so a list or a set of them: what `d.get(key, [])` gives)
-      for kind in ["PyListOf", "PySetOf"]:
+      # (so a list, a set or a tuple of them: what `d.get(key, [])` gives)
+      for kind in ["PyListOf", "PySetOf", "PyTupleOf"]:
         values.add ("converter `nimtocyDyn" & kind & name.replace("_", "U") &
           "`*(x: PyDyn): " & kind & "[" & written(name) & "] = discard",
           (file, line, 0))
+      # (and any tuple is a tuple of them, as Cython has a `tuple`: its items
+      # unchecked)
+      for given in ["PyTuple", "tuple[]"]:
+        values.add ("converter `nimtocyTupleOf" & name.replace("_", "U") &
+          (if given == "PyTuple": "" else: "E") & "`*(x: " & given &
+          "): PyTupleOf[" & written(name) & "] = discard", (file, line, 0))
       # A list or set of the class is one of each class it is `of`, as a
       # list of Python's is. (To Nim, `PyListOf[Sub]` is no `PyListOf[Base]`.)
       var base = m.bases.getOrDefault(given)
       var depth = 0
       while base.len > 0 and base notin ["RootObj", "PyObject"] and depth < 8:
         let up = written(m.renamed.getOrDefault(base, base))
-        for kind in ["PyListOf", "PySetOf"]:
+        for kind in ["PyListOf", "PySetOf", "PyTupleOf"]:
           values.add ("when compiles(default(" & kind & "[" & up &
             "])) and " & written(name) & " is " & up & ":", (file, line, 0))
           values.add ("  converter `nimtocy" & kind &

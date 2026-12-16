@@ -62,6 +62,7 @@ type
     vis: seq[seq[string]]       ## each field's pragmas (`readonly`, `public`)
     cinit, init, destroy: PSym  ## `=cinit`, `=init`, `=destroy`
     mdefs: seq[string]          ## its methods' `PyMethodDef`s
+    statics: seq[string]        ## its static methods' names
     slots: seq[PSym]            ## its vtable: the `method` that starts each
     impls: seq[PSym]            ## and the one of each that it calls
     props: seq[tuple[name: string; get, set: PSym]]   ## its properties
@@ -135,6 +136,7 @@ type
     pyImports: Table[string, (string, string)]
     localPyImports: Table[string, (string, string)]   ## those in a proc: see `findPyImports`
     importedIn: HashSet[(int, string)]   ## those, by their proc's line
+    autoTests: seq[string]   ## what fills `__test__`: see `autoTest`
     fmtText: string   ## the f-string part being made, whose nodes are at its literal
     literals: Table[string, seq[string]]
       ## `let T = Literal["a", "b"]`: Python's, which the checker makes a type
@@ -881,6 +883,15 @@ proc hasPragma(s: PSym; names: openArray[string]): bool
 proc importedModule(e: var Emitter; name: string): string
 
 proc noRaise(s: PSym): bool
+proc autoTest(e: var Emitter; name, doc: string; s: PSym) =
+  ## Cython's `__test__` entry for the docstring `doc` of `name` (a
+  ## function, `C.method` or `C.prop.__get__`), if it has an example: what
+  ## doctest finds of a module whose functions it cannot read.
+  if ">>>" notin doc: return
+  e.autoTests.add "if (PyDict_SetItem(t, " &
+    e.konst('s', name & " (line " & $e.srcLine(s.info) & ")") & ", " & e.konst('s', doc) &
+    ") < 0) { Py_DECREF(t); return -1; }"
+
 include classes
 include closures
 
@@ -4266,7 +4277,11 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
   body.add "}"
   e.bodies.add body.join("\n")
   if not register: return
+  let testKey = (if stat != nil: stat.name & "." elif cls != nil: cls.name & "." else: "") &
+    pyMethodName(s)
+  e.autoTest(testKey, e.docOf(s), s)
   if stat != nil:
+    if not classMethod: stat.statics.add pyMethodName(s)
     stat.mdefs.add "  {" & cstr(pyMethodName(s)) & ", (PyCFunction)(void (*)(void))" & w &
       ", METH_FASTCALL | METH_KEYWORDS | " &
       (if classMethod: "METH_CLASS" else: "METH_STATIC") & ", " & docC(e.docOf(s)) & "},"
@@ -4396,6 +4411,7 @@ proc analyze*(e: var Emitter) =
 
 proc finish*(e: var Emitter): string =
   ## The C of a module that `prepare` read, once the run is `settle`d.
+  let testName = e.konst('n', "__test__")   # (made before the consts are)
   e.fallible = e.run.fallible
   let (symbols, procs, starts) = (e.symbols, e.procs, e.starts)
   let (modName, file) = (e.modName, e.file)
@@ -4610,6 +4626,12 @@ proc finish*(e: var Emitter): string =
   # (its functions, before its body, which may use one, as Python's has
   # them by then)
   o.add e.defs
+  # (Cython's `__test__`, of the docstrings with examples, by their names)
+  o.add "  { PyObject *t = PyDict_New(); if (!t) return -1;"
+  for l in e.autoTests: o.add "    " & l
+  o.add "    if (PyDict_SetItem(__ntc_d, " & testName &
+    ", t) < 0) { Py_DECREF(t); return -1; }"
+  o.add "    Py_DECREF(t); }"
   o.add "  if (__ntc_f_" & mangle(modName) & "___init() < 0) return -1;"
   o.add "  return 0;\n}"
   let short = modName.split('.')[^1]

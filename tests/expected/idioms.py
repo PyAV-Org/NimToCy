@@ -395,6 +395,40 @@ def sameWidth(w: int64_t, o: object) -> c_bool:
     return w == o
 
 
+def doubled(x: cython.Py_ssize_t) -> cython.Py_ssize_t:
+    """Twice `x`:
+
+    >>> doubled(2)
+    4
+    """
+    return 2 * x
+
+
+@cython.cfunc
+def _Tag_shout(self: Tag | None) -> str:
+    return self.name.upper()
+
+
+def tagsOf(names: list):
+    """a `PyTupleOf[C]`: a tuple, each of its items a `C`"""
+    return tuple((Tag(name) for name in names))
+
+
+def noTags():
+    return ()
+
+
+def tagNames(names: list):
+    """a `for` over a `PyTupleOf[C]`: a `C` each time, its fields C's"""
+    result: str = ""
+    t: Tag
+    for t in tagsOf(names):
+        result = result + t.name
+    for t in noTags():
+        result = result + t.name
+    return result
+
+
 def castLen(data: bytes) -> cython.size_t:
     """`cast[ptr cchar](b)` of bytes: its buffer, as Cython's `<char *>b`"""
     return strlen(cython.cast(cython.pointer[cython.char], data))
@@ -450,6 +484,26 @@ def _Keeper_kept(self: Keeper | None) -> list:
 @cython.cclass
 class Tag:
     name: str
+
+    @staticmethod
+    def named(name: str):
+        """A tag of `name`:
+
+        >>> Tag.named("x").label
+        'x'
+        """
+        return Tag(name)
+
+    @property
+    def shout(self):
+        """The name, loud:
+
+        >>> Tag("a").shout
+        'A'
+
+        :type: str
+        """
+        return _Tag_shout(self)
 
     def __init__(self, name: str):
         self.name = name

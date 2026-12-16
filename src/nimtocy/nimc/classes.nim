@@ -1038,6 +1038,7 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
             else: "  " & call & ";")
       L.add "  return 0;"
       L.add "}"
+    if get != nil: e.autoTest(c.name & "." & name & ".__get__", e.docOf(get), get)
     gdefs.add "  {" & cstr(name) & ", " & getter & ", " & setter & ", " &
       docC(if get != nil: e.docOf(get) else: "") & ", NULL},"
   for f in c.fields:
@@ -1053,6 +1054,14 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
     L.add "  {NULL, NULL, NULL, NULL, NULL}"
     L.add "};"
     slots.add "{Py_tp_getset, __ntc_gs_" & m & "}"
+  # (each static method's function is the module's, as doctest asks of it)
+  L.add "static int __ntc_statics_" & m & "(PyObject *T) {"
+  for name in c.statics:
+    L.add "  { PyObject *f = PyObject_GetAttr(T, " & e.konst('n', name) & ");"
+    L.add "    if (!f || PyObject_SetAttr(f, " & e.konst('n', "__module__") & ", " &
+      e.konst('s', e.modName) & ") < 0) { Py_XDECREF(f); return -1; }"
+    L.add "    Py_DECREF(f); }"
+  L.add "  (void)T;\n  return 0;\n}"
   if c.mdefs.len > 0:
     L.add "static PyMethodDef __ntc_md_" & m & "[] = {"
     L.add c.mdefs
@@ -1089,6 +1098,8 @@ proc classInit(e: var Emitter; c: ClassInfo): seq[string] =
   result.add "  if (__ntc_off_" & c.mang & " < 0) return -1;"
   result.add "  if (PyDict_SetItem(__ntc_d, " & e.konst('n', c.name) & ", " & T &
     ") < 0) return -1;"
+  # (its static methods', which are found later: see `emitClass`)
+  result.add "  if (__ntc_statics_" & c.mang & "(" & T & ") < 0) return -1;"
 
 proc foreignClass(e: var Emitter; c: ClassInfo; based: bool): seq[string] =
   ## Another module's class, which this one uses: its structs, which C

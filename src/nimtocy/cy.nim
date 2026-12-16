@@ -49,7 +49,7 @@ type
   PyListOf*[T] = ref object of PyList  ## `list[T]`: its items are `T`s
   PySetOf*[T] = ref object of PySet    ## `set[T]`
   PyDictOf*[K, V] = PyDict       ## `dict[K, V]`
-  PyTupleOf*[T] = PyTuple        ## `tuple[T, ...]`
+  PyTupleOf*[T] = ref object of PyTuple   ## `tuple[T, ...]`: its items are `T`s
   PyKwargs* = PyDict             ## `**kwargs`
   # `PyUnion[A, B, ...]`: the checker counts its members (a generic type
   # has a fixed number of them).
@@ -1369,9 +1369,9 @@ proc range*(stop: SomeInteger): PyObject {.capiBuiltin: "range".} = discard
   ## (as a value)
 proc range*(start: SomeInteger; stop: SomeInteger | PySize;
             step: SomeInteger = 1): PyObject {.capiBuiltin: "range".} = discard
-iterator items*[T](a: PyListOf[T] | PySetOf[T]): T = discard
-proc `[]`*[T](a: PyListOf[T]; i: int): T = discard
-proc `[]`*[T](a: PyListOf[T]; i: BackwardsIndex): T = discard
+iterator items*[T](a: PyListOf[T] | PySetOf[T] | PyTupleOf[T]): T = discard
+proc `[]`*[T](a: PyListOf[T] | PyTupleOf[T]; i: int): T = discard
+proc `[]`*[T](a: PyListOf[T] | PyTupleOf[T]; i: BackwardsIndex): T = discard
   ## (each exact, or a `PyListOf` taken for a `str` would win, and its item
   ## be a `char`)
 iterator pairs*(a: PyObject): (PyDyn, PyDyn) = discard

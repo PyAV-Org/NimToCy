@@ -288,6 +288,45 @@ proc sameWidth*(w: int64, o: PyObject): bool {.def.} =
   ## a C integer `==` an object: Python's, not as `bool`s
   w == o
 
+proc named(_: typedesc[Tag], name: PyStr): Tag {.def.} =
+  ## A tag of `name`:
+  ##
+  ## >>> Tag.named("x").label
+  ## 'x'
+  Tag(name)
+
+proc doubled*(x: int): int {.def.} =
+  ## Twice `x`:
+  ##
+  ## >>> doubled(2)
+  ## 4
+  2 * x
+
+proc shout(self: Tag): PyStr {.def, property.} =
+  ## The name, loud:
+  ##
+  ## >>> Tag("a").shout
+  ## 'A'
+  self.name.upper()
+
+proc tagsOf*(names: PyList): PyTupleOf[Tag] {.def.} =
+  ## a `PyTupleOf[C]`: a tuple, each of its items a `C`
+  var tags: PyListOf[Tag] = []
+  for name in names:
+    tags.append(Tag(name))
+  PyTuple(tags)
+
+proc noTags*(): PyTupleOf[Tag] {.def.} =
+  ()
+
+proc tagNames*(names: PyList): PyStr {.def.} =
+  ## a `for` over a `PyTupleOf[C]`: a `C` each time, its fields C's
+  result = ""
+  for t in tagsOf(names):
+    result = result & t.name
+  for t in noTags():
+    result = result & t.name
+
 proc castLen*(data: PyBytes): csize_t {.def.} =
   ## `cast[ptr cchar](b)` of bytes: its buffer, as Cython's `<char *>b`
   strlen(cast[ptr cchar](data))
