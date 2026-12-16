@@ -1065,6 +1065,13 @@ static int __ntc_export(const char *name, void *p, const char *sig) {
   return r;
 }
 
+/* A module's name, for an error's message. */
+static const char *__ntc_nameof(PyObject *module) {
+  const char *n = PyModule_GetName(module);
+  if (!n) { PyErr_Clear(); n = "?"; }
+  return n;
+}
+
 static void *__ntc_import_c(PyObject *module, const char *name, const char *sig) {
   PyObject *capi = PyObject_GetAttrString(module, "__ntc_capi__"), *cap = NULL;
   void *p = NULL;
@@ -1072,15 +1079,15 @@ static void *__ntc_import_c(PyObject *module, const char *name, const char *sig)
   if (PyDict_GetItemStringRef(capi, name, &cap) < 0) goto done;
   if (!cap) goto missing;
   if (strcmp(PyCapsule_GetName(cap), sig) != 0) {
-    PyErr_Format(PyExc_ImportError, "%N.%s is declared `%s` here, but is `%s`: rebuild both modules",
-      module, name, sig, PyCapsule_GetName(cap));
+    PyErr_Format(PyExc_ImportError, "%s.%s is declared `%s` here, but is `%s`: rebuild both modules",
+      __ntc_nameof(module), name, sig, PyCapsule_GetName(cap));
     goto done;
   }
   p = PyCapsule_GetPointer(cap, sig);
   goto done;
 missing:
   PyErr_Clear();
-  PyErr_Format(PyExc_ImportError, "%N has no C name `%s`: rebuild both modules", module, name);
+  PyErr_Format(PyExc_ImportError, "%s has no C name `%s`: rebuild both modules", __ntc_nameof(module), name);
 done:
   Py_XDECREF(capi); Py_XDECREF(cap);
   return p;
@@ -1097,15 +1104,15 @@ static PyObject *__ntc_import_type(PyObject *module, const char *name, size_t si
   __ntc_typeinfo *ti;
   if (!t) return NULL;
   if (!PyType_Check(t)) {
-    PyErr_Format(PyExc_TypeError, "%N.%s is not a type", module, name);
+    PyErr_Format(PyExc_TypeError, "%s.%s is not a type", __ntc_nameof(module), name);
     goto fail;
   }
   PyOS_snprintf(key, sizeof(key), "type %s", name);
   ti = (__ntc_typeinfo *)__ntc_import_c(module, key, "type");
   if (!ti) goto fail;
   if (ti->size != size) {
-    PyErr_Format(PyExc_ImportError, "%N.%s has changed size (%zu, was %zu): rebuild the modules that use it",
-      module, name, ti->size, size);
+    PyErr_Format(PyExc_ImportError, "%s.%s has changed size (%zu, was %zu): rebuild the modules that use it",
+      __ntc_nameof(module), name, ti->size, size);
     goto fail;
   }
   *vtable = ti->vtable;

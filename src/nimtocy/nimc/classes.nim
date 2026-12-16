@@ -91,6 +91,39 @@ proc pyMethodClass(e: Emitter; s: PSym): PyClassInfo =
   if t.n[1].sym.name.s != "self": return nil
   e.pyClassOf(t.n[1].sym.typ)
 
+proc findDeclared(e: var Emitter; source: PNode) =
+  ## The names the module's source declares at its top: its types,
+  ## variables and constants (see `sourceName`).
+  proc identOf(n: PNode): string =
+    var n = n
+    while n.kind in {nkPostfix, nkPragmaExpr, nkAccQuoted} and n.len > 0:
+      n = if n.kind == nkPostfix: n[1] else: n[0]
+    if n.kind == nkIdent: n.ident.s else: ""
+  proc walk(e: var Emitter; n: PNode) =
+    case n.kind
+    of nkStmtList, nkStmtListExpr, nkWhenStmt, nkElifBranch, nkElse:
+      for c in n: e.walk(c)
+    of nkTypeSection:
+      for d in n:
+        if d.kind == nkTypeDef: e.declared.incl identOf(d[0])
+    of nkLetSection, nkVarSection, nkConstSection:
+      for d in n:
+        if d.kind in {nkIdentDefs, nkConstDef}:
+          for k in 0 ..< d.len - 2: e.declared.incl identOf(d[k])
+    else: discard
+  e.walk(source)
+
+proc sourceName(e: Emitter; name: string): string =
+  ## The name the source gives what the checker renamed, `FlagsIn14`, as
+  ## the modules of an import cycle, which it reads as one, declare it
+  ## alike: Python's name for it.
+  result = name
+  if name in e.declared: return
+  var i = name.len
+  while i > 0 and name[i - 1] in Digits: dec i
+  if i < name.len and i >= 2 and name[i - 2 ..< i] == "In" and name[0 ..< i - 2] in e.declared:
+    return name[0 ..< i - 2]
+
 proc findPyImports(e: var Emitter; source: PNode) =
   ## `from py/m import x` (and `x as y`): Python's, which the checker reads
   ## as `PyObject`s, so they are the source's to tell.
@@ -102,6 +135,17 @@ proc findPyImports(e: var Emitter; source: PNode) =
     of nkPrefix: path(n[1])
     else: ""
   proc walk(e: var Emitter; n: PNode) =
+    if n.kind in {nkImportStmt, nkFromStmt, nkImportExceptStmt}:
+      # (a module of the run that this one imports, as Cython's cimport)
+      for i in 0 ..< (if n.kind == nkImportStmt: n.len else: 1):
+        var it = n[i]
+        if it.kind == nkInfix and it.len == 3 and path(it[0]) == "as": it = it[1]
+        let full = path(it)
+        if full.len > 0 and not full.startsWith("py/"):
+          let dotted = full.replace("/", ".")
+          for m in e.run.modules.values:
+            if m == dotted and m != e.modName and m notin e.run.deps.getOrDefault(e.modName):
+              e.run.deps.mgetOrPut(e.modName, @[]).add m
     if n.kind == nkFromStmt and n.len > 1:
       let full = path(n[0])
       if not full.startsWith("py/"): return
@@ -195,10 +239,11 @@ proc pyClassDefs(source: PNode): Table[string, PNode] =
     for i in 0 ..< n.safeLen: walk(n[i], acc)
   walk(source, result)
 
-proc pyClassNames(source: PNode; valued: var seq[PNode]): HashSet[string] =
-  ## The names of the module's `{.pyclass.}`es; `valued`, their attributes
-  ## with values (class attributes, which Nim's type has not).
-  proc walk(n: PNode; acc: var HashSet[string]; valued: var seq[PNode]) =
+proc pyClassNames(source: PNode; valued: var Table[string, seq[PNode]]): HashSet[string] =
+  ## The names of the module's `{.pyclass.}`es; `valued`, each one's
+  ## attributes with values (class attributes, which the checker takes out
+  ## of Nim's type), by its name.
+  proc walk(n: PNode; acc: var HashSet[string]; valued: var Table[string, seq[PNode]]) =
     if n.kind == nkTypeDef and n[0].kind == nkPragmaExpr:
       var py = false
       for p in n[0][1]:
@@ -208,12 +253,13 @@ proc pyClassNames(source: PNode; valued: var seq[PNode]): HashSet[string] =
         var name = n[0][0]
         if name.kind == nkPostfix: name = name[1]
         if name.kind == nkIdent: acc.incl name.ident.s
-        proc defs(n: PNode; valued: var seq[PNode]) =
+        proc defs(n: PNode; into: var seq[PNode]) =
           if n.kind == nkIdentDefs:
-            if n[^1].kind != nkEmpty: valued.add n
+            if n[^1].kind != nkEmpty: into.add n
           else:
-            for i in 0 ..< n.safeLen: defs(n[i], valued)
-        defs(n[^1], valued)
+            for i in 0 ..< n.safeLen: defs(n[i], into)
+        if name.kind == nkIdent:
+          defs(n[^1], valued.mgetOrPut(name.ident.s, @[]))
       return
     for i in 0 ..< n.safeLen: walk(n[i], acc, valued)
   walk(source, result, valued)
@@ -257,8 +303,9 @@ proc fieldPragmas(source: PNode): Table[string, seq[string]] =
 proc findClasses(e: var Emitter; symbols: seq[PSym]; source: PNode) =
   ## The module's classes, each after its base, with their fields.
   let pragmas = fieldPragmas(source)
-  var valued: seq[PNode]
+  var valued: Table[string, seq[PNode]]
   let pyNames = pyClassNames(source, valued)
+  e.pyValued = valued
   var found: seq[ClassInfo]
   var pyFound: seq[PyClassInfo]
   for s in symbols:
@@ -268,8 +315,8 @@ proc findClasses(e: var Emitter; symbols: seq[PSym]; source: PNode) =
       continue
     if obj.sym != nil and obj.sym.name.s in ["PyObject", "PyObject:ObjectType"]:
       continue   # (`type X = PyObject`: a Python import's, as the checker has it)
-    if s.name.s in pyNames:
-      let c = PyClassInfo(obj: obj, name: s.name.s,
+    if e.sourceName(s.name.s) in pyNames:
+      let c = PyClassInfo(obj: obj, name: e.sourceName(s.name.s),
         tyVar: "__ntc_pc_" & mangle(e.modName) & "_" & mangle(s.name.s))
       if obj.n != nil:
         for f in obj.n:
@@ -282,7 +329,7 @@ proc findClasses(e: var Emitter; symbols: seq[PSym]; source: PNode) =
       base = base.skipTypes({tyGenericInst, tyAlias, tyRef, tyPtr})
     if base != nil and base.sym != nil and base.sym.name.s in ["PyObject", "PyObject:ObjectType"]:
       continue   # (a Python class, `{.pyclass.}`: not done yet)
-    let c = ClassInfo(t: s.typ, obj: obj, name: s.name.s, home: e.modName,
+    let c = ClassInfo(t: s.typ, obj: obj, name: e.sourceName(s.name.s), home: e.modName,
       mang: mangle(e.modName) & "_" & mangle(s.name.s))
     c.tyVar = "__ntc_T_" & c.mang
     c.final = "final" in pragmas.getOrDefault(s.name.s)
@@ -1060,6 +1107,42 @@ proc autoInit(e: var Emitter; c: PyClassInfo): string =
   e.bodies.add L.join("\n")
   w
 
+proc sourceInt(e: var Emitter; n: PNode): string =
+  ## The C of an integer the source writes as a class attribute's value
+  ## (untyped: the checker leaves it out): C's constants, by their names,
+  ## and literals, of Nim's operators.
+  case n.kind
+  of nkIntLit .. nkUInt64Lit: $n.intVal & "LL"
+  of nkIdent:
+    case n.ident.s
+    of "true": "1"
+    of "false": "0"
+    else: n.ident.s
+  of nkAccQuoted: e.sourceInt(n[0])
+  of nkDotExpr: e.sourceInt(n[1])   # (`lib.X`: C's `X`)
+  of nkPar: "(" & e.sourceInt(n[0]) & ")"
+  of nkPrefix:
+    if n[0].kind == nkIdent and n[0].ident.s in ["-", "+", "not"]:
+      (if n[0].ident.s == "not": "~" else: n[0].ident.s) & "(" & e.sourceInt(n[1]) & ")"
+    else:
+      e.fail(n, "a class attribute's value `" & renderTree(n) & "` is not done yet")
+      ""
+  of nkInfix:
+    let op = if n[0].kind == nkIdent: n[0].ident.s else: ""
+    let c = case op
+            of "shl": "<<"
+            of "shr": ">>"
+            of "or": "|"
+            of "and": "&"
+            of "xor": "^"
+            of "+", "-", "*": op
+            else: ""
+    if c.len == 0: e.fail(n, "a class attribute's value `" & renderTree(n) & "` is not done yet")
+    "((long long)(" & e.sourceInt(n[1]) & ") " & c & " (long long)(" & e.sourceInt(n[2]) & "))"
+  else:
+    e.fail(n, "a class attribute's value `" & renderTree(n) & "` is not done yet")
+    ""
+
 proc pyClassInit(e: var Emitter; c: PyClassInfo; procs, symbols: seq[PSym]): seq[string] =
   ## Makes the class, as the module starts, as Python does a `class`
   ## statement: its namespace prepared, its attributes and functions put in
@@ -1069,6 +1152,32 @@ proc pyClassInit(e: var Emitter; c: PyClassInfo; procs, symbols: seq[PSym]): seq
     "__ntc_func_new(" & e.procName(s).replace("__ntc_f_", "__ntc_w_") & ", " &
       e.konst('n', name) & ", " & e.konst('s', c.name & "." & name) & ", " &
       e.docK(e.docOf(s)) & ", NULL)"
+  # class attributes: those the source gives values (C's constants, as an
+  # enum's members are), in its order, with their annotations
+  var notes: seq[(string, string)]
+  for d in e.pyValued.getOrDefault(c.name):
+    for k in 0 ..< d.len - 2:
+      var nameN = d[k]
+      var note = ""
+      if nameN.kind == nkPragmaExpr:
+        for p in nameN[1]:
+          if p.kind == nkExprColonExpr and p[0].kind == nkIdent and p[0].ident.s == "annotation" and
+              p[1].kind in {nkStrLit .. nkTripleStrLit}:
+            note = p[1].strVal
+        nameN = nameN[0]
+      if nameN.kind == nkPostfix: nameN = nameN[1]
+      if nameN.kind == nkAccQuoted: nameN = nameN[0]
+      if nameN.kind != nkIdent: e.fail(d, "a class attribute's name is not done yet")
+      if c.fields.anyIt(it.name.s == nameN.ident.s): continue   # (Nim's type has it: below)
+      let v = d[^1]
+      members.add (nameN.ident.s,
+        if v.kind in {nkStrLit .. nkTripleStrLit}: "Py_NewRef(" & e.konst('s', v.strVal) & ")"
+        else: "PyLong_FromLongLong((long long)(" & e.sourceInt(v) & "))")
+      if note.len > 0: notes.add (nameN.ident.s, note)
+  if notes.len > 0 and c.fields.len == 0:
+    members.add ("__annotations__", "Py_BuildValue(" &
+      cstr("{" & notes.mapIt("s:s").join(",") & "}") & ", " &
+      notes.mapIt(cstr(it[0]) & ", " & cstr(it[1])).join(", ") & ")")
   # class attributes: the fields with values
   for f in c.fields:
     if f.ast == nil or f.ast.kind == nkEmpty: continue

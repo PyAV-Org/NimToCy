@@ -96,6 +96,7 @@ type
     classes: seq[ClassInfo]             ## (each after its base, once linked)
     slotOf: Table[int, (ClassInfo, int)]  ## a method's class's slot, by id
     quiet*: HashSet[int]   ## methods that never raise, as their slot's one says
+    deps: Table[string, seq[string]]   ## the run's modules each one imports
     methodProcs: seq[PSym]              ## their procs that may be methods
 
   Emitter* = object
@@ -133,6 +134,9 @@ type
     pyClasses: seq[PyClassInfo]       ## each after its base
     pyImports: Table[string, (string, string)]
     fnTypes: Table[string, string]   ## a C function pointer's signature: its typedef
+    pyGlobals: HashSet[int]   ## the module's Python globals: see `emitGlobal`
+    declared: HashSet[string]   ## the names its source declares: see `sourceName`
+    pyValued: Table[string, seq[PNode]]   ## its Python classes' valued attributes
     sourceLines: Table[string, seq[string]]   ## (see `pushedHeader`)
     docs: Table[int, string]        ## each proc's doc comment, by its line
     nestedOf: Table[int, PSym]      ## a nested proc's (a closure's) proc
@@ -304,6 +308,7 @@ proc tupleName(e: var Emitter; t: PType; n: PNode): string =
     "\n} " & result & ";"
 
 proc stubOf(file: string): string
+proc mirrorGlobal(e: var Emitter; s: PSym; n: PNode)
 proc structName(e: var Emitter; t: PType; n: PNode): string =
   ## The C struct of an object, defined (after its fields' types) the first
   ## time it is asked for.
@@ -757,6 +762,17 @@ include classes
 include closures
 
 proc made(e: var Emitter; n: PNode; t: PType = nil): string
+
+proc enumValue(e: var Emitter; t: PType; position: int; n: PNode): string =
+  ## An enum's value: C's own name of it, of C's enum (whose values Nim does
+  ## not know, as the translator writes it), or its number.
+  let et = t.skipTypes(abstractRange + {tyGenericInst, tyAlias})
+  if et.sym != nil and (sfImportc in et.sym.flags or e.pushedHeader(et.sym).len > 0):
+    for f in et.n:
+      if f.kind == nkSym and f.sym.position == position:
+        e.addHeader(et.sym)
+        return f.sym.name.s
+  $position
 
 proc setObj(e: var Emitter; dst, c: string)
 
@@ -1784,6 +1800,24 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
   let stub = stubOf(home)
   if stub.len > 0 and sfImportc notin s.flags:
     return e.stubCall(n, s, stub)
+  if s.name.s == "contains" and n.len == 3 and isPy(n[1].typ) and
+      s.typ.n.len == 3 and s.typ.n[1].sym.name.s == "a" and s.typ.n[2].sym.name.s == "b" and
+      sfFromGeneric in s.flags:
+    # (what the checker gives a class that Python's `in` asks, of no body:
+    # Python's `in`)
+    let r = e.cVar("int")
+    e.ln r & " = PySequence_Contains(" & e.obj(n[1]) & ", " & e.obj(n[2]) & ");"
+    e.chk(r & " < 0", n)
+    return r
+  if sfImportc notin s.flags and home != e.ownFile and home in e.run.modules and
+      sfExported notin s.flags and s.name.s in e.pyImports:
+    # (one it does not export, imported as Python's, `from py/m import f`:
+    # Python's call)
+    var args: seq[DynArg]
+    for i in 1 ..< n.len: args.add DynArg(kind: 'p', value: e.obj(n[i]))
+    let r = e.dynCall("__ntc_py_" & mangle(s.name.s), "", "", args, n)
+    if n.typ == nil or n.typ.isVoid or isPy(n.typ): return r
+    return e.unboxed(n.typ, r, n)
   if sfImportc notin s.flags and home != e.ownFile and home in e.run.modules:
     # (another module's of the run: its function, which it exports)
     return e.resultOf(e.importedProc(s, home) & "(" & e.callArgs(n) & ")", s, n)
@@ -1925,7 +1959,7 @@ proc expr(e: var Emitter; n: PNode): string =
     of skConst:
       if s.astdef == nil: e.fail(n, "a constant with no value")
       e.expr(s.astdef)
-    of skEnumField: $s.position
+    of skEnumField: e.enumValue(s.typ, s.position, n)
     of skProc, skFunc:
       if s.id in e.nestedOf: e.closureValue(s, n)   # (a closure, as a value)
       else: e.procName(s)
@@ -1936,6 +1970,8 @@ proc expr(e: var Emitter; n: PNode): string =
   of nkCharLit: e.castTo(n.typ, $n.intVal, n)
   of nkIntLit .. nkInt64Lit:
     let v = n.intVal
+    if n.typ != nil and n.typ.skipTypes(abstractRange).kind == tyEnum:
+      return e.enumValue(n.typ, int(v), n)
     let lit = if v == low(int64): "(-9223372036854775807LL - 1)"
               elif v > int32.high or v < int32.low: $v & "LL"
               else: $v
@@ -2366,6 +2402,8 @@ proc assign(e: var Emitter; dst, src: PNode) =
     e.setAttr(o, f, (if isPy(f.typ): e.stored(src, f.typ) else: e.obj(src)), dst)
     return
   e.assignInto(e.expr(dst), dst.typ, src)
+  if dst.kind == nkSym and dst.sym.id in e.pyGlobals:
+    e.mirrorGlobal(dst.sym, dst)
 
 proc condValue(e: var Emitter; n: PNode): string =
   ## A condition's C value, its temporaries given back.
@@ -2577,6 +2615,24 @@ proc forStmt(e: var Emitter; n: PNode) =
     if vars.len == n.len - 2 and call.kind in nkCallKinds and call.len == 2 and
         call[0].kind == nkSym and isPy(call[1].typ) and
         call[0].sym.name.s in ["items", "mitems", "pairs", "pyEach"]:
+      var src = call[1]
+      while src.kind in {nkHiddenStdConv, nkHiddenSubConv} and src.len == 2: src = src[1]
+      if vars.len == 2 and fromCy(call[0].sym) and call[0].sym.name.s == "pairs":
+        # (`for a, b in x`, as the translator writes it: a dict's `items()`,
+        # a list's or tuple's `enumerate`, or else each item unpacked)
+        let b = builtinOf(src.typ)
+        let t = src.typ.skipTypes({tyVar, tyLent, tySink, tyAlias})
+        if b == "dict":
+          let items = e.objTmp("PyObject_CallMethodObjArgs(" & e.obj(src) & ", " &
+            e.konst('n', "items") & ", NULL)", n)
+          e.pyLoop(call[1], vars, n[^1], n, items)
+          return
+        if b in ["list", "tuple"] or (t.kind == tyGenericInst and
+            typeToString(t).startsWith("PyListOf[")):
+          let f = e.objTmp("__ntc_builtin(" & e.konst('n', "enumerate") & ")", n)
+          let en = e.objTmp("PyObject_CallFunctionObjArgs(" & f & ", " & e.obj(src) & ", NULL)", n)
+          e.pyLoop(call[1], vars, n[^1], n, en)
+          return
       e.pyLoop(call[1], vars, n[^1], n)
       return
     if vars.len != n.len - 2 and call.kind in nkCallKinds and call.len == 2 and
@@ -3630,6 +3686,13 @@ proc box(e: var Emitter; t: PType; c: string; n: PNode): string =
         e.ln "  if (!__it || PyList_SetItem(" & r & ", " & i & ", __it) < 0) Py_CLEAR(" & r & ");"
         e.ln "}"
         return r
+    if tt.kind == tyCstring or tt.kind == tyPtr and
+        tt.elementType.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind in
+          {tyChar, tyInt8, tyUInt8}:
+      # (a C string, as Cython's `char *`: its bytes, or under
+      # `c_string_type=str` their str, of UTF-8)
+      return (if e.run.cStringUtf8: "PyUnicode_FromString((const char *)"
+              else: "PyBytes_FromString((const char *)") & c & ")"
     e.fail(n, "a `" & typeToString(t) & "` for Python is not done yet")
 
 proc unbox(e: var Emitter; t: PType; o, dst, fail: string; n: PNode): string =
@@ -3840,6 +3903,19 @@ proc emitGlobal(e: var Emitter; s: PSym) =
     e.assignInto(name, s.typ, s.ast[^1])
   elif isPy(s.typ): e.setObj(name, "Py_None")
   e.pop
+  if s.ast != nil and s.ast.kind == nkIdentDefs and s.ast[^2].kind == nkEmpty:
+    # (one of no type the translator writes as Python's global, the
+    # module's attribute: its C storage too, each value given to both)
+    e.pyGlobals.incl s.id
+    e.mirrorGlobal(s, s.ast)
+
+proc mirrorGlobal(e: var Emitter; s: PSym; n: PNode) =
+  ## A Python global's new value, the module's attribute as well.
+  let name = e.globalName(s)
+  e.push
+  let v = if isPy(s.typ): name else: e.objTmp(e.box(s.typ, name, n), n)
+  e.chk("PyDict_SetItem(__ntc_d, " & e.konst('n', e.sourceName(s.name.s)) & ", " & v & ") < 0", n)
+  e.pop
 
 proc topLevel*(conf: ConfigRef; n: PNode; inWhen = false): PNode =
   ## The first of a module's statements that nimc cannot run yet, or nil:
@@ -3892,6 +3968,7 @@ proc prepare*(run: Run; conf: ConfigRef; module: PSym; symbols: seq[PSym];
         s.magic == mNone and s.ast != nil and s.ast.len > bodyPos and
         not s.isGenericRoutine and s.ast[genericParamsPos].kind == nkEmpty:
       procs.add s
+  e.findDeclared(source)
   e.findPyImports(source)
   e.findDocs(source)
   e.findClasses(symbols, source)
@@ -4011,6 +4088,20 @@ proc finish*(e: var Emitter): string =
   # (the other modules' classes it uses, each after its base)
   # (and those that their structs use in turn)
   for c in e.classes: discard e.classOfType(c.t)
+  # As Cython does: every class of every module this one imports, however
+  # indirectly, is imported as it starts, what a module imports before the
+  # module itself. (Modules that import each other in a ring come to rely
+  # on that order.)
+  var reach, seen: seq[string]
+  proc walk(run: Run; m: string; reach, seen: var seq[string]; own: string) =
+    if m in seen: return
+    seen.add m
+    for d in run.deps.getOrDefault(m): walk(run, d, reach, seen, own)
+    if m != own: reach.add m
+  walk(e.run, e.modName, reach, seen, e.modName)
+  for m in reach:
+    for c in e.run.classes:
+      if c.home == m: discard e.classOfType(c.t)
   var done: HashSet[int]
   while true:
     var more = false
@@ -4020,11 +4111,39 @@ proc finish*(e: var Emitter): string =
         more = true
         for f in c.fields: discard e.classOfType(f.typ)
     if not more: break
-  var foreign = e.foreign.values.toSeq
-  foreign.sort(proc (a, b: ClassInfo): int = cmp(depth(a), depth(b)))
-  var typeImports: seq[string]
+  # (in Cython's order: the bases of its classes, each after its own; then
+  # each reached module's, in the order they are reached; then the rest)
+  var foreign: seq[ClassInfo]
+  proc place(foreign: var seq[ClassInfo]; c: ClassInfo; known: TableRef[int, ClassInfo]) =
+    if c in foreign or c.obj.id notin known: return
+    if c.base != nil: place(foreign, c.base, known)
+    foreign.add c
+  for c in e.classes:
+    var chain: seq[ClassInfo]
+    var b = c.base
+    while b != nil:
+      if b.obj.id in e.foreign: chain.add b
+      b = b.base
+    for i in countdown(chain.high, 0): place(foreign, chain[i], e.foreign)
+  for m in reach:
+    for c in e.run.classes:
+      if c.home == m: place(foreign, c, e.foreign)
+  var rest = e.foreign.values.toSeq
+  rest.sort(proc (a, b: ClassInfo): int = cmp(depth(a), depth(b)))
+  for c in rest: place(foreign, c, e.foreign)
+  # (the bases of its classes, and theirs, first: with those it makes its
+  # own, before it imports any other module, which may import it back and
+  # ask for them, as Cython's does)
+  var baseIds: HashSet[int]
   for c in foreign:
-    typeImports.add e.foreignClass(c, e.classes.anyIt(it.base == c))
+    if e.classes.anyIt(it.base == c):
+      var b = c
+      while b != nil and b.obj.id in e.foreign:
+        baseIds.incl b.obj.id
+        b = b.base
+  var typeImports: seq[(ClassInfo, seq[string])]
+  for c in foreign:
+    typeImports.add (c, e.foreignClass(c, e.classes.anyIt(it.base == c)))
   var o: seq[string]
   o.add "/* Generated by nimc from " & file & "; do not edit. */"
   o.add runtimeH
@@ -4042,13 +4161,28 @@ proc finish*(e: var Emitter): string =
   o.add "static int __ntc_f_" & mangle(modName) & "___init(void) {"
   o.add init[0 ..< declared]
   o.add early
-  # (the run's other modules, before what it calls of them)
-  for name, v in e.importedModules:
+  # (the run's other modules: each as the first class it has that this one
+  # uses is asked for, a base before what derives from it, as Cython's;
+  # then the others, before what it calls of them)
+  var imported: HashSet[string]
+  let mods = e.importedModules
+  proc importOf(o: var seq[string]; name: string) =
+    if name in imported: return
+    imported.incl name
+    let v = mods[name]
     o.add "  " & v & " = PyImport_ImportModule(" & cstr(name) & ");"
     o.add "  if (!" & v & ") return -1;"
-  o.add typeImports
-  o.add e.importInits
+  for (c, lines) in typeImports:
+    if c.obj.id in baseIds:
+      o.importOf(c.home)
+      o.add lines
   o.add late
+  for (c, lines) in typeImports:
+    if c.obj.id notin baseIds:
+      o.importOf(c.home)
+      o.add lines
+  for name in e.importedModules.keys.toSeq: o.importOf(name)
+  o.add e.importInits
   o.add init[declared .. ^1]
   o.add "}"
   o.add "static __ntc_const __ntc_consts[] = {"
@@ -4059,8 +4193,10 @@ proc finish*(e: var Emitter): string =
   o.add "  if (__ntc_make_consts(__ntc_consts) < 0) return -1;"
   # (exports first: a module of an import cycle finds them as it starts)
   o.add e.exports
-  o.add "  if (__ntc_f_" & mangle(modName) & "___init() < 0) return -1;"
+  # (its functions, before its body, which may use one, as Python's has
+  # them by then)
   o.add e.defs
+  o.add "  if (__ntc_f_" & mangle(modName) & "___init() < 0) return -1;"
   o.add "  return 0;\n}"
   let short = modName.split('.')[^1]
   o.add "PyABIInfo_VAR(__ntc_abi);"
