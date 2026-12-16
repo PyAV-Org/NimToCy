@@ -283,12 +283,16 @@ proc orNoneParam(e: var Emitter; s: PSym; name: string): bool =
   (e.sourceLine(s.info), name) in e.orNone
 
 proc findOrNone(e: var Emitter; source: PNode) =
-  ## The parameters the source declares `OrNone[T]`, by their proc's line.
+  ## The parameters the source declares `OrNone[T]`, by their proc's line
+  ## (and its result, as "result").
   if source == nil: return
   case source.kind
   of nkProcDef, nkFuncDef, nkMethodDef, nkIteratorDef, nkConverterDef:
     let line = source[namePos].info.line.int
     if source.len > paramsPos and source[paramsPos].kind == nkFormalParams:
+      let r = source[paramsPos][0]
+      if r.kind == nkBracketExpr and r[0].kind == nkIdent and r[0].ident.s == "OrNone":
+        e.orNone.incl (line, "result")
       for d in source[paramsPos].sons[1 .. ^1]:
         if d.kind != nkIdentDefs: continue
         let t = d[^2]
@@ -3801,7 +3805,8 @@ proc emitProc(e: var Emitter; s: PSym) =
     e.fn.decls.add "PyObject *" & r & " = NULL;"
     if not assignsFirst(s.ast[bodyPos], e.fn.resultSym):
       e.push
-      e.setObj(r, e.defaultObj(e.fn.ret, s.ast))
+      # (an `OrNone[T]` result starts as None)
+      e.setObj(r, if e.orNoneParam(s, "result"): "Py_None" else: e.defaultObj(e.fn.ret, s.ast))
       e.pop
   elif not e.fn.ret.isVoid:
     e.declareLocal(e.fn.resultSym, nil, s.ast)

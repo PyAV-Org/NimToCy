@@ -328,6 +328,21 @@ def droppedFirst(xs: list):
     return xs
 
 
+def evens(n: cython.int):
+    """an `OrNone[T]` result starts as None, as Python's"""
+    result: list | None = None
+    i: cython.int
+    if n < 0:
+        return result
+    result = [2 * i for i in range(n)]
+    return result
+
+
+def numberName(n: cython.int):
+    if n == 1:
+        return "one"
+
+
 def castLen(data: bytes) -> cython.size_t:
     """`cast[ptr cchar](b)` of bytes: its buffer, as Cython's `<char *>b`"""
     return strlen(cython.cast(cython.pointer[cython.char], data))

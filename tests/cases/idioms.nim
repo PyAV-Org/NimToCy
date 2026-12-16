@@ -234,6 +234,18 @@ proc droppedFirst*(xs: PyList): PyList {.def.} =
   del xs[^1]
   xs
 
+proc evens*(n: cint): OrNone[PyList] {.def.} =
+  ## an `OrNone[T]` result starts as None, as Python's
+  if n < 0:
+    return
+  result = PyList()
+  for i in 0 ..< n:
+    result.add 2 * i
+
+proc numberName*(n: cint): OrNone[PyStr] {.def.} =
+  if n == 1:
+    return "one"
+
 proc castLen*(data: PyBytes): csize_t {.def.} =
   ## `cast[ptr cchar](b)` of bytes: its buffer, as Cython's `<char *>b`
   strlen(cast[ptr cchar](data))
