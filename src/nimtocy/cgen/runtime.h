@@ -1075,6 +1075,30 @@ static PyObject *__ntc_call1(PyObject *f, PyObject *a) {
   return PyObject_Vectorcall(f, &a, 1, NULL);
 }
 
+/* `name(f)`, `name` a builtin (`staticmethod`, `classmethod`); it takes
+   `f`, which may be NULL (an error). */
+static PyObject *__ntc_decorate(PyObject *name, PyObject *f) {
+  PyObject *d, *r;
+  if (!f) return NULL;
+  d = __ntc_builtin(name);
+  r = d ? __ntc_call1(d, f) : NULL;
+  Py_XDECREF(d);
+  Py_DECREF(f);
+  return r;
+}
+
+/* `property(get, set)`; it takes both, either NULL where there is none
+   (`err`: an error). */
+static PyObject *__ntc_property(PyObject *name, PyObject *get, PyObject *set, int err) {
+  PyObject *p = NULL, *r = NULL;
+  if (!err) p = __ntc_builtin(name);
+  if (p) r = PyObject_CallFunctionObjArgs(p, get ? get : Py_None, set, NULL);
+  Py_XDECREF(p);
+  Py_XDECREF(get);
+  Py_XDECREF(set);
+  return r;
+}
+
 /* Whether an error is set, asked where the GIL is released. */
 static int __ntc_occurred_nogil(void) {
   PyGILState_STATE st = PyGILState_Ensure();

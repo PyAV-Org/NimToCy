@@ -247,8 +247,12 @@ Stage 0 lists them and picks one for each.
    The `hooks` case: attribute hooks, descriptors, `pow`, the buffer
    protocol (its slots call the procs, as a `Py_buffer` is no Python
    value), `=weakref` (`__weaklistoffset__`), `{.final.}` and
-   `{.noGcClear.}`. Still to do: a Python class's properties, class
-   attributes, bases of Python's modules, and `super()`.
+   `{.noGcClear.}`. A Python class (the `pyextras` case) has its class
+   attributes, properties, static and class methods, `items`, `=del`,
+   `{.bases: [...]}`, `{.decorator: d.}`, and bases and decorators of
+   Python's modules, which nimc reads from the source's `from py/m
+   import x` (the checker has each a `PyObject`); `super()` is
+   `super(C, self)`.
 4. **Iterators and closures.** Generators; closures over locals; lambdas.
 5. **Modules.** Imports between modules: C functions and types, imported
    at module start as today. PyAV builds.

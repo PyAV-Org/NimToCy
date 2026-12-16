@@ -72,6 +72,12 @@ type
     baseExc: string       ## or one of Python's exceptions
     fields: seq[PSym]     ## its attributes, which its `__init__` may take
     procs: seq[PSym]      ## its methods
+    firstBase: string     ## or a class it imports from a Python module
+    more: seq[string]     ## its other bases (`{.bases: [A, B].}`)
+    deps: seq[PyClassInfo]  ## the module's classes among them
+    decorators: seq[string] ## `{.decorator: d.}`, each as C has it
+    statics: seq[PSym]    ## its static and class methods
+    iter: PSym            ## its `items`, Python's `__iter__`
 
   Emitter = object
     conf: ConfigRef
@@ -96,6 +102,8 @@ type
     classByObj: Table[int, ClassInfo]   ## by its object type's id
     slotOf: Table[int, (ClassInfo, int)]  ## a method's class's slot, by id
     pyClasses: seq[PyClassInfo]       ## each after its base
+    pyImports: Table[string, (string, string)]
+      ## `from py/m import x [as y]`: y's module and name
     pyClassByObj: Table[int, PyClassInfo]
     lines: Table[string, seq[(string, int)]]
       ## where each line of a file Nim read is from (see `checkFiles`)
@@ -991,6 +999,17 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     e.objTmp("PyObject_GetAttr((PyObject *)Py_TYPE(" & e.obj(n[1]) & "), " &
       e.konst('n', (if s.name.s == "className": "__name__" else: "__module__")) &
       ")", n)
+  of "super":
+    # (zero-argument `super()`: of the class of the proc's `self`)
+    let f = e.fn.sym
+    if f == nil or f.typ.n.len < 2 or f.typ.n[1].kind != nkSym:
+      e.fail(n, "`super()` outside a method")
+    var T = ""
+    if e.methodClass(f) != nil: T = e.methodClass(f).tyVar
+    elif e.pyMethodClass(f) != nil: T = e.pyMethodClass(f).tyVar
+    else: e.fail(n, "`super()` outside a method")
+    e.objTmp("PyObject_CallFunctionObjArgs((PyObject *)&PySuper_Type, " & T & ", " &
+      e.localName(f.typ.n[1].sym) & ", NULL)", n)
   of "pyCallMethod": e.callMethod(n)
   of "pyCall": e.dynCall(e.obj(n[1]), "", "", e.dynArgs(n[2]), n)
   of "pyGetAttr":
@@ -1112,6 +1131,8 @@ proc expr(e: var Emitter; n: PNode): string =
       if isPyClassOf(s.typ) and s.kind in {skLet, skVar, skConst} and
           sfGlobal in s.flags:
         # (`CPyClass`: the class)
+        if s.name.s.endsWith("PyClass") and s.name.s[0 ..< ^7] in e.pyImports:
+          return "__ntc_py_" & mangle(s.name.s[0 ..< ^7])   # (a Python module's)
         let c = e.classValue(s.typ)
         if c != nil: return c.tyVar
         let inner = s.typ.skipTypes({tyAlias}).firstGenericParam
@@ -1153,6 +1174,13 @@ proc expr(e: var Emitter; n: PNode): string =
     let s = n[0].sym
     if s.magic != mNone: return e.magicCall(n, s.magic)
     if fromCy(s) and s.kind != skConverter: return e.cyCall(n, s)
+    if s.owner != nil and s.owner.kind == skModule and s.owner.name.s == "nimtocy_shared":
+      # (a member that two classes have, the checker's, of an unchecked
+      # value: Python's lookup)
+      var args: seq[DynArg]
+      if n.len > 2:
+        for a in bracketItems(n[2]): args.add DynArg(kind: 'p', value: e.obj(a))
+      return e.dynCall("", e.obj(n[1]), attrName(s.name.s), args, n)
     if s.kind == skConverter:
       if n.len != 2: e.fail(n, "a converter of " & $(n.len - 1) & " arguments")
       return e.convert(n[1], n.typ, n)
@@ -1160,6 +1188,16 @@ proc expr(e: var Emitter; n: PNode): string =
     if specialName(s).len > 0 and e.methodClass(s) != nil:
       return e.specialCall(n, s, specialName(s))
     if e.pyMethodClass(s) != nil:
+      if s.hasPragma(["property"]) and not s.name.s.endsWith("=") and n.len == 2:
+        # (a property's: Python's attribute)
+        let r = e.objTmp("PyObject_GetAttr(" & e.obj(n[1]) & ", " &
+          e.konst('n', s.name.s) & ")", n)
+        return (if isPy(n.typ): r else: e.unboxed(n.typ, r, n))
+      if s.name.s.len > 1 and s.name.s.endsWith("=") and s.name.s notin ["[]=", "=="] and
+          n.len == 3:
+        e.chk("PyObject_SetAttr(" & e.obj(n[1]) & ", " & e.konst('n', s.name.s[0 ..< ^1]) &
+          ", " & e.obj(n[2]) & ") < 0", n)
+        return ""
       return e.specialCall(n, s, pyMethodName(s))
     if e.dotCalled(n) and n.len >= 2 and isPy(n[1].typ) and
         not isClass(n[1].typ):
@@ -2322,7 +2360,7 @@ proc emitProc(e: var Emitter; s: PSym) =
     e.exports.add "  if (__ntc_export(" & cstr(s.name.s) & ", (void *)" & name &
       ", " & cstr(e.signature(s, "", names = false)) & ") < 0) return -1;"
 
-proc emitGenerator(e: var Emitter; s: PSym; cls: ClassInfo) =
+proc emitGenerator(e: var Emitter; s: PSym; clsName: string; pyclass = false) =
   ## A class's `items` iterator, as Python's `__iter__`: a function that
   ## makes a generator (the runtime's), whose frame has the iterator's
   ## variables, and the function that runs its body from one `yield` to
@@ -2373,7 +2411,7 @@ proc emitGenerator(e: var Emitter; s: PSym; cls: ClassInfo) =
   L.add "  __ntc_Lerr:;"
   L.add "  __ntc_F->__ntc_state = -1;"
   L.add "  __ntc_gen_error();"
-  L.add "  __ntc_traceback(" & cstr(cls.name & ".__iter__") & ", __ntc_ln);"
+  L.add "  __ntc_traceback(" & cstr(clsName & ".__iter__") & ", __ntc_ln);"
   L.add "  return NULL;"
   L.add "}"
   for v in names: L.add "#undef " & v
@@ -2383,8 +2421,16 @@ proc emitGenerator(e: var Emitter; s: PSym; cls: ClassInfo) =
   L.add "  __ntc_F->" & self & " = Py_NewRef(self);"
   L.add "  return __ntc_gen_new(__ntc_rs_" & stem & ", __ntc_F, __ntc_tr_" & stem &
     ", __ntc_cl_" & stem & ", " & e.konst('n', "__iter__") & ", " &
-    e.konst('s', cls.name & ".__iter__") & ");"
+    e.konst('s', clsName & ".__iter__") & ");"
   L.add "}"
+  if pyclass:
+    # (a Python class's is a function: `self`, its one argument)
+    L.add "static PyObject *" & name.replace("__ntc_f_", "__ntc_w_") &
+      "(PyObject *__ntc_self, PyObject *const *__ntc_args, Py_ssize_t __ntc_nargs, PyObject *__ntc_kwnames) {"
+    L.add "  if (__ntc_kwnames || __ntc_nargs != 1) {"
+    L.add "    PyErr_SetString(PyExc_TypeError, \"__iter__() takes exactly one argument\");"
+    L.add "    return NULL;\n  }"
+    L.add "  return " & name & "(__ntc_args[0]);\n}"
   e.bodies.add L.join("\n")
 
 proc hasPragma(s: PSym; names: openArray[string]): bool =
@@ -2466,9 +2512,16 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
   var star, starKw = false
   let cls = e.methodClass(s)   # (a method's `self` is the one it is called on)
   let (stat, classMethod) = e.staticOf(s)
+  let (pyStat, pyClassMethod) = e.pyStaticOf(s)
   for i in 1 ..< t.n.len:
     let p = t.n[i].sym
     let v = "__ntc_v" & $i
+    if i == 1 and pyStat != nil and not pyClassMethod:
+      # (a Python class's static method: its class, which Python gives a
+      # class method as its first argument)
+      L.add "  PyObject *" & v & " = " & pyStat.tyVar & ";"
+      args.add v
+      continue
     if i == 1 and cls != nil:
       L.add "  PyObject *" & v & " = __ntc_self;"
       args.add v
@@ -2635,6 +2688,7 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
         s.magic == mNone and s.ast != nil and s.ast.len > bodyPos and
         not s.isGenericRoutine and s.ast[genericParamsPos].kind == nkEmpty:
       procs.add s
+  e.findPyImports(source)
   e.findClasses(symbols, source)
   for s in procs:
     let c = e.methodClass(s)
@@ -2651,7 +2705,15 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
   for c in e.classes:
     e.classStruct(c)
     e.fn.lines.add e.classInit(c)
-  for c in e.pyClasses: e.fn.lines.add e.pyClassInit(c, procs)
+  for local, (module, name) in e.pyImports:
+    let g = "__ntc_py_" & mangle(local)
+    e.globals.add "static PyObject *" & g & ";"
+    e.fn.lines.add "  { PyObject *m = PyImport_Import(" & e.konst('n', module) & ");"
+    e.fn.lines.add "    if (!m) return -1;"
+    e.fn.lines.add "    " & g & " = __ntc_import_from(m, " & e.konst('n', name) & ");"
+    e.fn.lines.add "    Py_DECREF(m);"
+    e.fn.lines.add "    if (!" & g & ") return -1; }"
+  for c in e.pyClasses: e.fn.lines.add e.pyClassInit(c, procs, symbols)
   for s in starts:
     if s.kind == skProc:
       if s.id in e.fallible:
@@ -2666,8 +2728,12 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
   for s in symbols:
     if s.kind == skIterator and s.name.s == "items" and e.methodClass(s) != nil:
       # (a class's: Python's `__iter__`)
-      e.emitGenerator(s, e.methodClass(s))
+      e.emitGenerator(s, e.methodClass(s).name)
       e.methodClass(s).specials["__iter__"] = s
+      continue
+    if s.kind == skIterator and s.name.s == "items" and e.pyMethodClass(s) != nil:
+      # (a Python class's: its `__iter__`, a function of `self`)
+      e.emitGenerator(s, e.pyMethodClass(s).name, pyclass = true)
       continue
     if s.kind notin {skProc, skFunc, skMethod} or sfDispatcher in s.flags:
       continue
@@ -2689,6 +2755,8 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
         s.hasPragma(["def"]) and s.name.s.len > 1 and s.name.s.endsWith("=") and
         s.name.s notin ["[]=", "=init", "=cinit", "=destroy"]):
       e.addProperty(e.methodClass(s), s)
+    elif e.pyStaticOf(s)[0] != nil:
+      e.emitWrapper(s, register = false)   # (its class's: see `pyClassInit`)
     elif e.staticOf(s)[0] != nil and (s.hasPragma(["def", "py", "cpdef"]) or
         specialName(s).len > 0):
       e.emitWrapper(s)   # (a static or class method of its class's)

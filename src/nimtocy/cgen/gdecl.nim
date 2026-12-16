@@ -631,8 +631,14 @@ proc makeFunction(g: Gen; node: Stmt; lambda: Expr = nil): Val =
     g.ln "__NTC_SET(((" & st & " *)__NTC_BOX(" & clo.c & ")->data)->" & fi.name &
       ", Py_NewRef(" & f.c & "));"
   g.release(clo)
-  for i in countdown(fi.others.high, 0):
-    let d = g.toObj(g.expr(fi.others[i]), node.line)
+  var others = fi.others
+  if g.fn.kind == scClass and fi.name in ["__init_subclass__", "__class_getitem__"] and
+      not others.anyIt(it.kind == ekName and it.s == "classmethod"):
+    # (class methods without a word, as Python makes them of a Python
+    # function alone)
+    others.insert(mkName("classmethod", node.line), 0)
+  for i in countdown(others.high, 0):
+    let d = g.toObj(g.expr(others[i]), node.line)
     let r = g.objTmp("__ntc_call1(" & d.c & ", " & f.c & ")", node.line)
     g.release(d)
     g.release(f)

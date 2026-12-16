@@ -81,6 +81,57 @@ proc pyMethodClass(e: Emitter; s: PSym): PyClassInfo =
   if t.n[1].sym.name.s != "self": return nil
   e.pyClassOf(t.n[1].sym.typ)
 
+proc findPyImports(e: var Emitter; source: PNode) =
+  ## `from py/m import x` (and `x as y`): Python's, which the checker reads
+  ## as `PyObject`s, so they are the source's to tell.
+  proc path(n: PNode): string =
+    case n.kind
+    of nkIdent: n.ident.s
+    of nkAccQuoted: (if n.len > 0: path(n[0]) else: "")
+    of nkInfix: path(n[1]) & "/" & path(n[2])
+    of nkPrefix: path(n[1])
+    else: ""
+  proc walk(e: var Emitter; n: PNode) =
+    if n.kind == nkFromStmt and n.len > 1:
+      let full = path(n[0])
+      if not full.startsWith("py/"): return
+      let module = full[3 .. ^1].replace("/", ".")
+      if module.startsWith("cython") or module == "typing": return
+      for i in 1 ..< n.len:
+        var name, local = ""
+        if n[i].kind == nkInfix and n[i].len == 3 and path(n[i][0]) == "as":
+          (name, local) = (path(n[i][1]), path(n[i][2]))
+        else:
+          name = path(n[i])
+          local = name
+        if name.len > 0 and name notin ["Iterator", "Iterable", "Literal"]:
+          e.pyImports[local] = (module, name)
+    elif n.kind in {nkStmtList, nkStmtListExpr}:
+      for c in n: e.walk(c)
+  e.walk(source)
+
+proc pyStaticOf(e: Emitter; s: PSym): (PyClassInfo, bool) =
+  ## As `staticOf`, of a Python class.
+  let t = s.typ
+  if t == nil or t.n == nil or t.n.len < 2 or t.n[1].kind != nkSym: return
+  let pt = t.n[1].sym.typ
+  if not isPyClassOf(pt): return
+  let c = e.pyClassOf(pt.skipTypes({tyAlias, tyVar}).firstGenericParam)
+  if c == nil: return
+  (c, s.hasPragma(["classmethod"]) or
+    s.name.s in ["=class_getitem", "=init_subclass", "=new"])
+
+proc pyClassDefs(source: PNode): Table[string, PNode] =
+  ## The type definitions of the module's `{.pyclass.}`es, by name.
+  proc walk(n: PNode; acc: var Table[string, PNode]) =
+    if n.kind == nkTypeDef and n[0].kind == nkPragmaExpr:
+      var name = n[0][0]
+      if name.kind == nkPostfix: name = name[1]
+      if name.kind == nkIdent: acc[name.ident.s] = n
+      return
+    for i in 0 ..< n.safeLen: walk(n[i], acc)
+  walk(source, result)
+
 proc pyClassNames(source: PNode; valued: var seq[PNode]): HashSet[string] =
   ## The names of the module's `{.pyclass.}`es; `valued`, their attributes
   ## with values (class attributes, which Nim's type has not).
@@ -145,8 +196,6 @@ proc findClasses(e: var Emitter; symbols: seq[PSym]; source: PNode) =
   let pragmas = fieldPragmas(source)
   var valued: seq[PNode]
   let pyNames = pyClassNames(source, valued)
-  if valued.len > 0:
-    e.fail(valued[0], "a Python class's attribute with a value is not done yet")
   var found: seq[ClassInfo]
   var pyFound: seq[PyClassInfo]
   for s in symbols:
@@ -154,6 +203,8 @@ proc findClasses(e: var Emitter; symbols: seq[PSym]; source: PNode) =
     let obj = s.typ.elementType.skipTypes({tyGenericInst, tyAlias})
     if obj.kind != tyObject or (obj.sym != nil and sfImportc in obj.sym.flags):
       continue
+    if obj.sym != nil and obj.sym.name.s in ["PyObject", "PyObject:ObjectType"]:
+      continue   # (`type X = PyObject`: a Python import's, as the checker has it)
     if s.name.s in pyNames:
       let c = PyClassInfo(obj: obj, name: s.name.s,
         tyVar: "__ntc_pc_" & mangle(e.modName) & "_" & mangle(s.name.s))
@@ -190,11 +241,40 @@ proc findClasses(e: var Emitter; symbols: seq[PSym]; source: PNode) =
     if bs.sym != nil and bs.sym.name.s in ["PyObject", "PyObject:ObjectType"]: continue
     c.base = e.pyClassOf(b)
     if c.base == nil: c.baseExc = e.excClass(b, nil)
+  # What only the source tells: a base of a Python module's, the other
+  # bases, and the decorators.
+  let defs = pyClassDefs(source)
+  var byName: Table[string, PyClassInfo]
+  for c in pyFound: byName[c.name] = c
+  proc resolve(e: var Emitter; n: PNode; c: PyClassInfo): string =
+    let name = if n.kind == nkIdent: n.ident.s else: ""
+    if name in byName:
+      c.deps.add byName[name]
+      byName[name].tyVar
+    elif name in e.pyImports: "__ntc_py_" & mangle(name)
+    else:
+      e.fail(n, "a Python class's base or decorator `" & renderTree(n) &
+        "` is not done yet")
+      ""
+  for c in pyFound:
+    let td = defs.getOrDefault(c.name)
+    if td == nil: continue
+    var obj = td[^1]
+    if obj.kind == nkRefTy and obj.len > 0: obj = obj[0]
+    if c.base == nil and c.baseExc.len == 0 and obj.kind == nkObjectTy and
+        obj.len > 1 and obj[1].kind == nkOfInherit:
+      c.firstBase = e.resolve(obj[1][0], c)
+    for p in td[0][1]:
+      if p.kind != nkExprColonExpr or p[0].kind != nkIdent: continue
+      case p[0].ident.s
+      of "bases":
+        for b in p[1]: c.more.add e.resolve(b, c)
+      of "decorator": c.decorators.add e.resolve(p[1], c)
+      else: discard
   proc pyDepth(c: PyClassInfo): int =
-    var c = c.base
-    while c != nil:
-      inc result
-      c = c.base
+    # (each after its bases)
+    if c.base != nil: result = pyDepth(c.base) + 1
+    for d in c.deps: result = max(result, pyDepth(d) + 1)
   pyFound.sort(proc (a, b: PyClassInfo): int = cmp(pyDepth(a), pyDepth(b)))
   e.pyClasses = pyFound
   # (a base first)
@@ -296,6 +376,7 @@ proc specialName(s: PSym): string =
 proc pyMethodName(s: PSym): string =
   ## A Python class's proc's name in its class.
   if s.name.s == "=init": "__init__"
+  elif s.name.s == "=del" and s.typ.n.len == 2: "__del__"   # (Python's finalizer)
   elif specialName(s).len > 0: specialName(s)
   else: s.name.s
 
@@ -770,15 +851,18 @@ proc autoInit(e: var Emitter; c: PyClassInfo): string =
   ## The `__init__` the translator writes for a plain Python class of only
   ## fields: each field from its argument, converted as a def function's.
   let w = "__ntc_ai_" & c.tyVar[9 .. ^1]
+  var fields: seq[PSym]   # (a field with a value is the class's)
+  for f in c.fields:
+    if f.ast == nil or f.ast.kind == nkEmpty: fields.add f
   var names = @["&" & e.konst('n', "self")]
-  for f in c.fields: names.add "&" & e.konst('n', f.name.s)
+  for f in fields: names.add "&" & e.konst('n', f.name.s)
   let n = names.len
   var L = @["static PyObject **const " & w & "_names[] = {" & names.join(", ") & "};",
     "static PyObject *" & w & "(PyObject *__ntc_f, PyObject *const *__ntc_args, Py_ssize_t __ntc_nargs, PyObject *__ntc_kwnames) {",
     "  PyObject *a[" & $n & "];",
     "  if (__ntc_parse(\"__init__\", __ntc_args, __ntc_nargs, __ntc_kwnames, " & w &
       "_names, 0, " & $n & ", 0, " & cstr(repeat('1', n)) & ", a, NULL, NULL) < 0) goto err;"]
-  for i, f in c.fields:
+  for i, f in fields:
     let o = "a[" & $(i + 1) & "]"
     let k = e.konst('n', f.name.s)
     if isPy(f.typ):
@@ -800,33 +884,74 @@ proc autoInit(e: var Emitter; c: PyClassInfo): string =
   e.bodies.add L.join("\n")
   w
 
-proc pyClassInit(e: var Emitter; c: PyClassInfo; procs: seq[PSym]): seq[string] =
+proc pyClassInit(e: var Emitter; c: PyClassInfo; procs, symbols: seq[PSym]): seq[string] =
   ## Makes the class, as the module starts, as Python does a `class`
-  ## statement: its namespace prepared, its functions put in it.
-  var members: seq[(string, string)]   # (name, its function's wrapper)
+  ## statement: its namespace prepared, its attributes and functions put in
+  ## it, and its decorators called.
+  var members: seq[(string, string)]   # (name, what makes its value: a new reference)
+  proc fn(e: var Emitter; s: PSym; name: string): string =
+    "__ntc_func_new(" & e.procName(s).replace("__ntc_f_", "__ntc_w_") & ", " &
+      e.konst('n', name) & ", " & e.konst('s', c.name & "." & name) & ", NULL, NULL)"
+  # class attributes: the fields with values
+  for f in c.fields:
+    if f.ast == nil or f.ast.kind == nkEmpty: continue
+    members.add (f.name.s, if isPy(f.typ): "Py_NewRef(" & e.obj(f.ast) & ")"
+                           else: e.box(f.typ, e.expr(f.ast), f.ast))
   var hasInit = false
+  var props: seq[(string, PSym, PSym)]
+  proc prop(name: string): int =
+    for i, (n, _, _) in props:
+      if n == name: return i
+    props.add (name, nil, nil)
+    props.high
   for s in procs:
     if e.pyMethodClass(s) != c: continue
-    if s.hasPragma(["property"]) or s.name.s.endsWith("=") and
-        s.name.s notin ["[]="]:
-      e.fail(s.ast, "a Python class's property is not done yet")
+    if s.name.s.len > 1 and s.name.s.endsWith("=") and s.name.s notin ["[]=", "=="]:
+      props[prop(s.name.s[0 ..< ^1])][2] = s
+      continue
+    if s.hasPragma(["property"]):
+      props[prop(s.name.s)][1] = s
+      continue
     let name = pyMethodName(s)
     if name == "__init__": hasInit = true
-    members.add (name, e.procName(s).replace("__ntc_f_", "__ntc_w_"))
-  if not hasInit and c.base == nil and c.baseExc.len == 0 and c.fields.len > 0:
-    members.add ("__init__", e.autoInit(c))
-  let bases = if c.base != nil: "PyTuple_Pack(1, " & c.base.tyVar & ")"
-              elif c.baseExc.len > 0: "PyTuple_Pack(1, " & c.baseExc & ")"
-              else: "PyTuple_New(0)"
+    members.add (name, e.fn(s, name))
+  for (name, get, set) in props:
+    let g = if get != nil: e.fn(get, name) else: "NULL"
+    let st = if set != nil: e.fn(set, name) else: "NULL"
+    members.add (name, "__ntc_property(" & e.konst('n', "property") & ", " & g & ", " & st &
+      ", 0)")
+  for s in procs:
+    let (pc, classMethod) = e.pyStaticOf(s)
+    if pc != c: continue
+    let name = pyMethodName(s)
+    # (`__new__` is a static method that is given the class)
+    let d = if classMethod and name != "__new__": "classmethod" else: "staticmethod"
+    members.add (name, "__ntc_decorate(" & e.konst('n', d) & ", " & e.fn(s, name) & ")")
+  for s in symbols:
+    if s.kind == skIterator and s.name.s == "items" and e.pyMethodClass(s) == c:
+      members.add ("__iter__", e.fn(s, "__iter__"))
+  var plain = 0   # (the fields an `__init__` of the translator's takes)
+  for f in c.fields:
+    if f.ast == nil or f.ast.kind == nkEmpty: inc plain
+  if not hasInit and c.base == nil and c.baseExc.len == 0 and c.firstBase.len == 0 and
+      c.more.len == 0 and c.decorators.len == 0 and plain > 0:
+    members.add ("__init__", "__ntc_func_new(" & e.autoInit(c) & ", " & e.konst('n', "__init__") &
+      ", " & e.konst('s', c.name & ".__init__") & ", NULL, NULL)")
+  var bases: seq[string]
+  if c.base != nil: bases.add c.base.tyVar
+  elif c.baseExc.len > 0: bases.add c.baseExc
+  elif c.firstBase.len > 0: bases.add c.firstBase
+  bases.add c.more
+  let basesTuple = if bases.len == 0: "PyTuple_New(0)"
+              else: "PyTuple_Pack(" & $bases.len & ", " & bases.join(", ") & ")"
   e.globals.add "static PyObject *" & c.tyVar & ";"
-  result.add "  { PyObject *bases = " & bases & ", *meta, *ns, *res, *kw, *cls = NULL;"
+  result.add "  { PyObject *bases = " & basesTuple & ", *meta, *ns, *res, *kw, *cls = NULL;"
   result.add "    if (!bases) return -1;"
   result.add "    if (__ntc_class_prepare(" & e.konst('n', c.name) & ", " &
     e.konst('s', c.name) & ", bases, NULL, &meta, &ns, &res, &kw) == 0) {"
   result.add "      do {"
-  for (name, w) in members:
-    result.add "        { PyObject *f = __ntc_func_new(" & w & ", " & e.konst('n', name) &
-      ", " & e.konst('s', c.name & "." & name) & ", NULL, NULL);"
+  for (name, make) in members:
+    result.add "        { PyObject *f = " & make & ";"
     result.add "          if (!f || PyObject_SetItem(ns, " & e.konst('n', name) &
       ", f) < 0) { Py_XDECREF(f); break; }"
     result.add "          Py_DECREF(f); }"
@@ -834,6 +959,8 @@ proc pyClassInit(e: var Emitter; c: PyClassInfo; procs: seq[PSym]): seq[string] 
   result.add "      } while (0);"
   result.add "    }"
   result.add "    Py_DECREF(bases); Py_XDECREF(meta); Py_XDECREF(ns); Py_XDECREF(res); Py_XDECREF(kw);"
+  for d in c.decorators:
+    result.add "    if (cls) { PyObject *r = __ntc_call1(" & d & ", cls); Py_DECREF(cls); cls = r; }"
   result.add "    if (!cls) return -1;"
   result.add "    " & c.tyVar & " = cls; }"
   result.add "  if (PyDict_SetItem(__ntc_d, " & e.konst('n', c.name) & ", " & c.tyVar &
