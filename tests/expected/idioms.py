@@ -33,6 +33,17 @@ def shadeIndex(s: Shade) -> cython.Py_ssize_t:
     return get_args(Shade).index(s)
 
 
+def typeNamed(o: object):
+    """`o.uint8`: Python's attribute, which Nim reads as a conversion"""
+    return o.uint8
+
+
+def domName():
+    """`from` a package of a submodule not imported yet"""
+    from xml import dom
+    return dom.__name__
+
+
 @cython.cclass
 class Box:
     def __init__(self, label: object = None):

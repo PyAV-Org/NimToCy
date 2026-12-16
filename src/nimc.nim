@@ -113,6 +113,12 @@ proc main() =
       for s in syms:
         if s.kind in {skProc, skFunc, skMethod, skIterator} and s.ast != nil and s.ast.len > bodyPos:
           stderr.writeLine "proc ", s.name.s, ":\n", renderTree(s.ast[bodyPos]).indent(2)
+          if s.name.s == getEnv("NIMC_TREE"):
+            proc show(n: PNode; d: int) =
+              stderr.writeLine repeat("  ", d), n.kind, " ", (if n.typ != nil: typeToString(n.typ) else: "-"),
+                " ", n.info.line, ":", n.info.col, (if n.kind == nkSym: " " & n.sym.name.s & " " & $n.sym.kind else: "")
+              for i in 0 ..< n.safeLen: show(n[i], d + 1)
+            show(s.ast[bodyPos], 0)
     try:
       emitters.add (f, prepare(run, typed.conf, m, syms,
         run.modules[absolutePath(f)], f, res.lines, typed.parsed(f),

@@ -991,6 +991,15 @@ static PyObject *__ntc_import_from(PyObject *module, PyObject *name) {
     mods = PyImport_GetModuleDict();
     v = NULL;
     if (full && PyDict_GetItemRef(mods, full, &v) < 0) v = NULL;
+    if (!v && full) {
+      /* a submodule not imported yet: imported, as Python's `from` does */
+      PyErr_Clear();
+      PyObject *m = PyImport_Import(full);
+      if (m) { Py_DECREF(m); v = PyObject_GetAttr(module, name); }
+      else if (!PyErr_ExceptionMatches(PyExc_ModuleNotFoundError)) {
+        Py_DECREF(full); Py_DECREF(modname); return NULL;
+      }
+    }
     Py_XDECREF(full);
     if (v) { Py_DECREF(modname); return v; }
     PyErr_Clear();

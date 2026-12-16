@@ -25,6 +25,15 @@ proc shadeAt*(i: int): Shade {.def.} =
 proc shadeIndex*(s: Shade): int {.def.} =
   get_args(Shade).index(s)
 
+proc typeNamed*(o: PyObject): PyObject {.def.} =
+  ## `o.uint8`: Python's attribute, which Nim reads as a conversion
+  o.uint8
+
+proc domName*(): PyStr {.def.} =
+  ## `from` a package of a submodule not imported yet
+  from py/xml import dom
+  dom.`=name`
+
 type Raw = object
   values: array[4, cint]
 

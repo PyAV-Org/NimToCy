@@ -89,6 +89,9 @@ assert idioms.picked([1, 2], "x") == [1, 2] and idioms.picked(3, "x") == [3]
 assert idioms.Keeper().kept() == [1]
 assert idioms.shadeAt(1) == "light" and idioms.shadeIndex("dark") == 0
 assert idioms.lowBit(3) and not idioms.lowBit(2)
+import types
+assert idioms.typeNamed(types.SimpleNamespace(uint8="u8")) == "u8"
+assert idioms.domName() == "xml.dom"
 assert idioms.Shade.__args__ == ("dark", "light")
 assert idioms.sameTag(idioms.Tag("a"), idioms.Tag("a"))
 assert not idioms.sameTag(idioms.Tag("a"), idioms.Tag("b"))

@@ -715,11 +715,65 @@ proc backwardsOf(n: PNode): PNode =
   if result.kind in nkCallKinds and result.len == 2 and isBackwards(result):
     result = result[1]
 
+proc dotBefore(e: Emitter; n: PNode): bool
+proc obj(e: var Emitter; n: PNode): string
+proc sourceName(e: Emitter; name: string): string
+
+proc typeAttr(e: var Emitter; n: PNode): string =
+  ## `np.uint8`, which Nim reads as a conversion of `np` to its `uint8`
+  ## (by cy.nim's converter): Python's attribute of the object, or "" of
+  ## any other node.
+  if n.kind notin {nkConv, nkHiddenCallConv} or n.len != 2 or n.typ == nil or
+      isPy(n.typ) or n.typ.skipTypes(abstractRange).kind notin
+        {tyInt .. tyInt64, tyUInt .. tyUInt64, tyFloat .. tyFloat64, tyBool, tyChar}:
+    return ""
+  var o = n[1]
+  while o.kind in {nkHiddenStdConv, nkHiddenSubConv, nkHiddenCallConv} and o.len == 2:
+    o = o[1]
+  if not isPy(o.typ) or o.kind != nkSym: return ""
+  # (the source at the node: `np.uint8`, the object's name, a `.` and the
+  # attribute's)
+  let info = n.info
+  let path = toFullPath(e.conf, info.fileIndex)
+  if path notin e.sources or info.line.int notin 1 .. e.sources[path].len: return ""
+  let text = e.sources[path][info.line.int - 1]
+  proc word(c: var int): string =
+    while c < text.len and text[c] in IdentChars:
+      result.add text[c]
+      inc c
+  var c = info.col.int
+  if word(c) != e.sourceName(o.sym.name.s) or c >= text.len or text[c] != '.': return ""
+  inc c
+  let name = word(c)
+  if name.len == 0: return ""   # (any of the type's names: `np.int32` is a `cint`)
+  e.objTmp("PyObject_GetAttr(" & e.obj(o) & ", " & e.konst('n', name) & ")", n)
+
+proc boxedAttr(e: var Emitter; n: PNode): string =
+  ## `np.uint8` as an object, which Nim boxes as its number though it is
+  ## none (see `typeAttr`), or "".
+  var probe = n
+  while true:
+    let attr = e.typeAttr(probe)
+    if attr.len > 0: return attr
+    if probe.kind in {nkHiddenStdConv, nkHiddenSubConv, nkHiddenCallConv, nkConv} and
+        probe.len == 2:
+      probe = probe[1]
+    elif probe.kind in nkCallKinds and probe.len == 2 and probe[0].kind == nkSym and
+        probe[0].sym.kind == skConverter:
+      probe = probe[1]
+    elif probe.kind == nkStmtListExpr and probe.len > 0 and
+        (block: (var bare = true; (for i in 0 ..< probe.len - 1:
+          if probe[i].kind notin {nkEmpty, nkCommentStmt}: bare = false); bare)):
+      probe = probe[^1]   # (a value with only comments before it)
+    else: return ""
+
 proc obj(e: var Emitter; n: PNode): string =
   ## `n` as a Python object, a C value boxed. (An object that Nim converts
   ## to C for a parameter, wanted as an object, is the object: Python passes
   ## it as it is.)
   var n = n
+  let attr = e.boxedAttr(n)
+  if attr.len > 0: return attr
   while true:
     if n.kind in {nkHiddenStdConv, nkHiddenSubConv, nkHiddenCallConv, nkConv} and
         n.len == 2 and isPy(n[1].typ):
@@ -799,7 +853,6 @@ include classes
 include closures
 
 proc made(e: var Emitter; n: PNode; t: PType = nil): string
-proc dotBefore(e: Emitter; n: PNode): bool
 proc parenAfter(e: Emitter; n: PNode): bool
 
 proc enumValue(e: var Emitter; t: PType; position: int; n: PNode): string =
@@ -2065,6 +2118,10 @@ proc dotBefore(e: Emitter; n: PNode): bool =
   c >= 0 and text[c] == '.'
 
 proc expr(e: var Emitter; n: PNode): string =
+  if isPy(n.typ) and (n.kind in {nkHiddenStdConv, nkHiddenSubConv, nkHiddenCallConv, nkConv} or
+      n.kind in nkCallKinds and n.len == 2 and n[0].kind == nkSym and n[0].sym.kind == skConverter):
+    let attr = e.boxedAttr(n)
+    if attr.len > 0: return attr
   case n.kind
   of nkSym:
     let s = n.sym

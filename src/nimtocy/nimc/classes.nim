@@ -44,8 +44,6 @@ proc fieldAccess(e: Emitter; cls: ClassInfo; o: string; f: PSym): string =
 
 proc pyClassOf(e: Emitter; t: PType): PyClassInfo
 
-proc sourceName(e: Emitter; name: string): string
-
 proc classObj(e: var Emitter; t: PType; n: PNode): string =
   ## A class as a C value: one of the module's, Python's builtin or one of
   ## its exceptions.
