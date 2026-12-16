@@ -43,6 +43,20 @@ assert m.byteObj(b"abc", 1) == 98 and m.lastByte(b"xyz") == 122
 
 raises(TypeError, m.byteAt, None, 0)   # (a def refuses None)
 
+
+# (a subclass of a builtin is refused, as Cython refuses one; not an int's)
+class B(bytes):
+    pass
+
+
+class L(list):
+    pass
+
+
+assert "expected bytes, got B" in raises(TypeError, m.byteAt, B(b"hi"), 0)
+assert "expected list, got L" in raises(TypeError, m.counted, L([1]))
+assert m.charAt("hello", True) == 0
+
 assert m.strPart("hello", 1, 3) == "el"
 assert m.strPart("hello", -3, -1) == "ll"
 assert m.strPart("hello", 3, 1) == ""

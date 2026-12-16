@@ -1163,9 +1163,10 @@ proc autoInit(e: var Emitter; c: PyClassInfo): string =
     let o = "a[" & $(i + 1) & "]"
     let k = e.konst('n', f.name.s)
     if isPy(f.typ):
-      let (tp, _) = e.typeTest(f.typ)
+      let (tp, exact) = e.typeTest(f.typ)
       if tp.len > 0:
-        L.add "  if (__ntc_argtest(" & o & ", " & tp & ", 0, " & cstr(f.name.s) & ") < 0) goto err;"
+        L.add "  if (__ntc_argtest(" & o & ", " & tp & ", " & $ord(exact) & ", 0, " &
+          cstr(f.name.s) & ") < 0) goto err;"
       L.add "  if (PyObject_SetAttr(a[0], " & k & ", " & o & ") < 0) goto err;"
     else:
       L.add "  { " & e.decl(f.typ, "x", f.ast) & "; PyObject *v;"

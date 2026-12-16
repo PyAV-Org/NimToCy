@@ -5263,12 +5263,12 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
     var c: string
     if isPy(p.typ):
       # (the caller's reference, checked as Cython checks it)
-      let (tp, _) = e.typeTest(p.typ)
+      let (tp, exact) = e.typeTest(p.typ)
       # (None, where the source says `OrNone[T]` or gives None, Python's
       # `T | None`)
       let noneOk = e.orNoneParam(s, p.name.s) or
         hasDefault and p.ast.kind == nkNilLit
-      c = (if tp.len > 0: "if (__ntc_argtest(" & o & ", " & tp &
+      c = (if tp.len > 0: "if (__ntc_argtest(" & o & ", " & tp & ", " & $ord(exact) &
         ", " & (if noneOk: "1" else: "0") & ", " & cstr(p.name.s) & ") < 0) { goto __ntc_Lerr; } " else: "") &
         v & " = " & o & ";"
     else:

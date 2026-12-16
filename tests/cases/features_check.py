@@ -148,10 +148,13 @@ class Defaulting(dict):
 
 
 assert f.lookedUp({1: "a"}, 1) == "a"
-# (Cython takes no dict's subclass for a dict; the C backend does, and
-# keeps its __missing__)
-if f.__file__.endswith(".abi3t.so"):
-    assert f.lookedUp(Defaulting(), 21) == 42
+# (a dict's subclass is no dict to Cython, nor to the C backend)
+try:
+    f.lookedUp(Defaulting(), 21)
+except TypeError as e:
+    assert "expected dict, got Defaulting" in str(e), e
+else:
+    raise AssertionError("a dict's subclass taken")
 for d, k, exc in [({}, (1, 2), KeyError), ({}, [], TypeError), (None, 1, TypeError)]:
     try:
         f.lookedUp(d, k)
@@ -192,8 +195,17 @@ class Reversed(dict):
         return reversed(list(super().items()))
 
 
-if f.__file__.endswith(".abi3t.so"):
-    assert f.itemPairs(Reversed({1: "a", 2: "b"}), None) == [(2, "b"), (1, "a")]
+# (a subclass of a builtin is refused, as Cython refuses one)
+def refused(fn, *args):
+    try:
+        fn(*args)
+    except TypeError as e:
+        assert "has incorrect type" in str(e), e
+    else:
+        raise AssertionError("a builtin's subclass taken")
+
+
+refused(f.itemPairs, Reversed({1: "a", 2: "b"}), None)
 
 
 assert f.digitsOf(0, 0, 0, 0) == "0,0,0,0"
@@ -231,10 +243,7 @@ class Shouty(str):
 
 assert f.strCalls("a,b,a", "a") == (True, False, 0, 4, 2, "-,b,-", "aab", ["a,b,a"], ["", ",b,", ""])
 assert f.strCalls("", ",") == (False, False, -1, -1, 0, "", "a,b", [], [""])
-if f.__file__.endswith(".abi3t.so"):
-    # (a subclass's own methods, and startswith's answer as a truth value)
-    assert f.strCalls(Shouty("ab"), "a")[0] is True
-    assert f.strCalls(Shouty("ab"), "a")[7] == ["shout"]
+refused(f.strCalls, Shouty("ab"), "a")
 for bad in [(None, "a"), ("a", None)]:
     try:
         f.strCalls(*bad)
@@ -287,8 +296,7 @@ class Indexed(list):
 
 
 assert f.indexOf([3, 4, 5], 5) == 2
-if f.__file__.endswith(".abi3t.so"):
-    assert f.indexOf(Indexed([1]), 1) == "own"
+refused(f.indexOf, Indexed([1]), 1)
 try:
     f.indexOf([1], 9)
 except ValueError:

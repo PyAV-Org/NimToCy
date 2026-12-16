@@ -885,7 +885,7 @@ proc doubledTo(n: int): PyList {.def.} =
   result = PyList()
   for i in range(n): result.add i * 2
 
-# d[k] of a dict: a subclass's __missing__, and None, as Python has them
+# d[k] of a dict: a missing key, and None, as Python has them
 proc lookedUp(d: PyDict; k: PyObject): PyObject {.def.} = d[k]
 proc itemAt(xs: PyList; i: int): PyObject {.def.} = xs[i]
 

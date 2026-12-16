@@ -504,13 +504,16 @@ static int __ntc_exacttest(PyObject *o, PyObject *tp) {
   return -1;
 }
 
-static int __ntc_argtest(PyObject *o, PyObject *tp, int none_ok, const char *name) {
+/* an argument's check, as Cython's: a builtin's exact (a subclass of
+   list, say, is refused), a class's any subclass too */
+static int __ntc_argtest(PyObject *o, PyObject *tp, int exact, int none_ok, const char *name) {
   if (o == Py_None) {
     if (none_ok) return 0;
     PyErr_Format(PyExc_TypeError, "Argument '%s' must not be None", name);
     return -1;
   }
-  if (PyObject_TypeCheck(o, (PyTypeObject *)tp)) return 0;
+  if (exact ? Py_IS_TYPE(o, (PyTypeObject *)tp) : PyObject_TypeCheck(o, (PyTypeObject *)tp))
+    return 0;
   PyErr_Format(PyExc_TypeError, "Argument '%s' has incorrect type (expected %N, got %T)", name, tp, o);
   return -1;
 }
