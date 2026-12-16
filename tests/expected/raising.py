@@ -122,3 +122,7 @@ def heldValue(lock: object, x: object):
             raise ValueError("none")
         else:
             return x
+
+
+def excInfo(why: str):
+    return (RuntimeError, RuntimeError("clock: ", why), None)

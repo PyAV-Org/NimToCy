@@ -90,3 +90,8 @@ proc heldValue*(lock: PyObject; x: PyObject): PyObject {.def.} =
       raise ValueError("none")
     else:
       return x
+
+# an exception's class and one made of it, as values in a tuple (as
+# `sys.exc_info()` gives them)
+proc excInfo*(why: PyStr): PyObject {.def.} =
+  (RuntimeError, RuntimeError("clock: ", why), nil)

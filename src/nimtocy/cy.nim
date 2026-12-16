@@ -277,12 +277,11 @@ proc pyNew*[E: ref](cls: typedesc[E];
 proc pyThrown*[E: Exception](e: ref E): ref E = discard
 proc pyThrown*(e: PyObject): ref Exception = discard
 
-template pyExcClass*(T: typedesc): PyObject =
+proc pyExcClass*(T: typedesc): PyObject = discard
   ## One of Python's exception classes as a value in a tuple, as the checker
   ## writes it: `(RuntimeError, RuntimeError("..."), nil)`.
-  PyObject()
-template pyExcMade*(T: typedesc; args: varargs[untyped]): PyObject =
-  PyObject()
+proc pyExcMade*(T: typedesc; args: varargs[PyObject, toPy]): PyObject = discard
+  ## One made of it, there.
 proc pyFrom*[E](e: E; cause: auto): E = discard
   ## `raise e from cause` (`from None`: `cause` is nil)
 

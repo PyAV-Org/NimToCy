@@ -74,4 +74,7 @@ except ValueError:
     assert not lock.locked()
 else:
     raise AssertionError("no ValueError")
+cls, exc, tb = r.excInfo("back")
+assert cls is RuntimeError and type(exc) is RuntimeError and tb is None
+assert exc.args == ("clock: ", "back")
 print("raising: all checks passed")

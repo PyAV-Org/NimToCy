@@ -1744,6 +1744,23 @@ proc indexKey(e: var Emitter; n: PNode): string =
 proc cRange(e: var Emitter; key: PNode): (string, string)
 proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
   template arg(i: int): string = e.expr(n[i])
+  if s.name.s == "pyExcClass" and n.len == 2:
+    return e.excClass(n[1].typ, n[1])   # (the class, which is not let go)
+  if s.name.s == "pyExcMade" and n.len == 3:
+    # (an exception made of the class with the arguments, as Python's call)
+    var vals: seq[string]
+    for a in bracketItems(n[2]): vals.add e.pyValue(a)
+    let cls = e.excClass(n[1].typ, n[1])
+    if vals.len == 0: return e.objTmp("PyObject_CallNoArgs(" & cls & ")", n)
+    inc e.fn.tmps
+    let v = "__ntc_va" & $e.fn.tmps
+    e.ln "{ PyObject *" & v & "[] = {" & vals.join(", ") & "};"
+    inc e.fn.ind
+    result = e.objTmp("PyObject_Vectorcall(" & cls & ", " & v & ", " &
+      $vals.len & ", NULL)", n)
+    dec e.fn.ind
+    e.ln "}"
+    return
   if s.name.s == "yieldFrom":
     e.yieldFrom(n)
     return ""
