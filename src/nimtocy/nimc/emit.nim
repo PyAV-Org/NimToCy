@@ -851,6 +851,13 @@ proc setValue(e: var Emitter; n: PNode): string =
     else: parts.add e.setBit(st, e.expr(it), n)
   "((" & ct & ")(" & (if parts.len == 0: "0" else: parts.join(" | ")) & "))"
 
+proc unwrapArg(n: PNode): PNode =
+  ## A carrier's argument (`pyArg(x)`): `x`, without Nim's conversions.
+  result = n
+  while result.kind in {nkHiddenStdConv, nkHiddenSubConv, nkHiddenCallConv} and
+      result.len == 2:
+    result = result[1]
+
 proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
   template arg(i: int): string = e.expr(n[i])
   proc bin(e: var Emitter; op: string): string =
@@ -872,7 +879,18 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
     e.castTo(n.typ, "((" & (if isUnsigned(n[1].typ): e.cType(n[1].typ, n)
       else: "uint64_t") & ")" & arg(1) & " >> " & arg(2) & ")", n)
   of mAshrI: e.castTo(n.typ, e.bin(">>"), n)
-  of mEqI, mEqB, mEqCh, mEqEnum, mEqRef, mEqF64, mEqProc, mEqCString:
+  of mEqRef:
+    if isPy(n[1].typ) and isPy(n[2].typ) and
+        unwrapArg(n[1]).kind != nkNilLit and unwrapArg(n[2]).kind != nkNilLit:
+      # (two objects: Python's `==`, as Cython's of its classes, which
+      # calls the class's `__eq__`)
+      let r = e.cVar("int")
+      e.ln r & " = PyObject_RichCompareBool(" & e.obj(n[1]) & ", " & e.obj(n[2]) &
+        ", Py_EQ);"
+      e.chk(r & " < 0", n)
+      return r
+    e.bin("==")
+  of mEqI, mEqB, mEqCh, mEqEnum, mEqF64, mEqProc, mEqCString:
     e.bin("==")
   of mLeI, mLeU, mLeF64, mLeEnum, mLeCh, mLeB, mLePtr: e.bin("<=")
   of mLtI, mLtU, mLtF64, mLtEnum, mLtCh, mLtB, mLtPtr: e.bin("<")
@@ -1066,13 +1084,6 @@ proc bytesOf(lit: PNode): string =
     else:
       result.add s[i]
       inc i
-
-proc unwrapArg(n: PNode): PNode =
-  ## A carrier's argument (`pyArg(x)`): `x`, without Nim's conversions.
-  result = n
-  while result.kind in {nkHiddenStdConv, nkHiddenSubConv, nkHiddenCallConv} and
-      result.len == 2:
-    result = result[1]
 
 proc cyName(n: PNode): string =
   ## The name of cy.nim's proc that `n` calls, or "".
@@ -2964,6 +2975,15 @@ proc excClass(e: Emitter; t: PType; n: PNode): string =
     if t.sym != nil:
       let name = t.sym.name.s
       if name in pyExceptions: return "PyExc_" & name
+      case name   # (Nim's defects: Python's, as the translator writes them)
+      of "AssertionDefect": return "PyExc_AssertionError"
+      of "IndexDefect": return "PyExc_IndexError"
+      of "OverflowDefect": return "PyExc_OverflowError"
+      of "DivByZeroDefect": return "PyExc_ZeroDivisionError"
+      of "RangeDefect": return "PyExc_ValueError"
+      of "NilAccessDefect": return "PyExc_AttributeError"
+      of "ObjectConversionDefect": return "PyExc_TypeError"
+      else: discard
       if name == "CatchableError": return "PyExc_Exception"
       if name in ["Defect"]: return "PyExc_BaseException"
     t = t.baseClass

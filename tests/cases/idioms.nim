@@ -216,6 +216,18 @@ proc `=init`(self: Keeper) =
 proc kept*(self: Keeper): lent PyList {.def.} =
   self.items
 
+type Tag {.final.} = ref object of RootObj
+  name: PyStr
+
+proc `=init`(self: Tag, name: PyStr) =
+  self.name = name
+
+proc `=eq`(self: Tag, other: PyObject): bool =
+  other of Tag and cast[Tag](other).name == self.name
+
+proc sameTag*(a: Tag, b: Tag): bool {.def.} =
+  a == b
+
 type Mood {.pure.} = enum
   low, mid, high
 

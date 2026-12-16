@@ -321,6 +321,22 @@ def _Keeper_kept(self: Keeper | None) -> list:
     return self.items
 
 
+@cython.final
+@cython.cclass
+class Tag:
+    name: str
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def __eq__(self, other: object) -> c_bool:
+        return isinstance(other, Tag) and cython.cast(Tag, other).name == self.name
+
+
+def sameTag(a: Tag, b: Tag) -> c_bool:
+    return a == b
+
+
 def rank(n: cython.int) -> cython.int:
     m: Mood = cython.cast(Mood, n)
     r: c_bool

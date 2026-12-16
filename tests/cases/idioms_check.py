@@ -87,5 +87,7 @@ assert idioms.negatedFirst((1, 2, 3)) == (-1, 2, 3)
 assert idioms.nones(2) == [None, None] and idioms.nones(1) == [None]
 assert idioms.picked([1, 2], "x") == [1, 2] and idioms.picked(3, "x") == [3]
 assert idioms.Keeper().kept() == [1]
+assert idioms.sameTag(idioms.Tag("a"), idioms.Tag("a"))
+assert not idioms.sameTag(idioms.Tag("a"), idioms.Tag("b"))
 assert [idioms.rank(i) for i in range(3)] == [1, 3, 3]
 print("idioms: decorators, views and loops passed")
