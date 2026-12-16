@@ -194,6 +194,18 @@ proc escaped*(): PyBytes {.def.} = b"a\x00\n\101"
 
 proc zeros*(n: int): PyList {.def.} = [0] * n
 
+proc negatedFirst*(t: PyObject): PyObject {.def.} =
+  (-t[0], *t[1..^1])
+
+proc nones*(n: int): PyList {.def.} =
+  if n == 2:
+    return [nil, nil]
+  [nil]
+
+proc picked*(t: PyObject, which: PyStr): PyList {.def.} =
+  let picked = (if t of PyList: t else: [t])
+  picked
+
 type Keeper {.final.} = ref object of RootObj
   items: PyList
 

@@ -83,6 +83,9 @@ assert idioms.applied(21) == 42
 assert idioms.nulAt(b"ab\x00c") == 2
 assert idioms.escaped() == b"a\x00\nA"
 assert idioms.zeros(3) == [0, 0, 0]
+assert idioms.negatedFirst((1, 2, 3)) == (-1, 2, 3)
+assert idioms.nones(2) == [None, None] and idioms.nones(1) == [None]
+assert idioms.picked([1, 2], "x") == [1, 2] and idioms.picked(3, "x") == [3]
 assert idioms.Keeper().kept() == [1]
 assert [idioms.rank(i) for i in range(3)] == [1, 3, 3]
 print("idioms: decorators, views and loops passed")

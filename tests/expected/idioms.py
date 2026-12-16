@@ -288,6 +288,21 @@ def zeros(n: cython.Py_ssize_t):
     return [0] * n
 
 
+def negatedFirst(t: object):
+    return (-t[0], *t[1:])
+
+
+def nones(n: cython.Py_ssize_t):
+    if n == 2:
+        return [None, None]
+    return [None]
+
+
+def picked(t: object, which: str):
+    picked = t if isinstance(t, list) else [t]
+    return picked
+
+
 @cython.final
 @cython.cclass
 class Keeper:

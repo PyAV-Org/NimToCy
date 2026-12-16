@@ -1638,6 +1638,15 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     e.ln "}"
     r
   of "pyCallMethod": e.callMethod(n)
+  of "pyStarredTuple":
+    # (`(a, *rest)`: a list of the items, `rest`'s each, made a tuple)
+    let l = e.objTmp("PyList_New(0)", n)
+    for a in e.dynArgs(n[1]):
+      if a.kind == '*':
+        e.chk("PyList_SetSlice(" & l & ", PY_SSIZE_T_MAX, PY_SSIZE_T_MAX, " & a.value &
+          ") < 0", n)
+      else: e.chk("PyList_Append(" & l & ", " & a.value & ") < 0", n)
+    e.objTmp("PyList_AsTuple(" & l & ")", n)
   of "pyCall":
     var f = n[1]
     while f.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv, nkHiddenCallConv} and

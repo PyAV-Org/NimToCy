@@ -1021,15 +1021,16 @@ macro pyIfDyn*(e: untyped): untyped =
   arms.add nnkElse.newTree(cond.copyNimTree)
   result.add arms
 
+proc pyStarredTuple*(parts: varargs[PyArg]): PyTuple = discard
+  ## (what `pyStarred` makes: its items, `*x`'s each of `x`'s)
 macro pyStarred*(items: varargs[untyped]): untyped =
   ## `(a, b, *rest)`, which the checker writes as `pyStarred(a, b, *rest)`:
   ## a tuple of as many items as `rest` has when it runs.
-  result = newStmtList()
+  let parts = nnkBracket.newTree()
   for item in items:
-    var e = item
-    if e.kind == nnkPrefix and e[0].eqIdent("*"): e = e[1]
-    result.add nnkDiscardStmt.newTree(e)
-  result.add newCall(bindSym"PyTuple")
+    parts.add(if item.kind == nnkPrefix and item[0].eqIdent("*"): newCall(bindSym"pyStarArg", item[1])
+              else: newCall(bindSym"pyArg", item))
+  result = newCall(bindSym"pyStarredTuple", parts)
 
 template pyUnpackedOf*(x: tuple; n: static int): untyped = x
 proc pyUnpackedOf*(x: PyObject; n: static int): PyTuple = discard
