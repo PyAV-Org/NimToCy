@@ -638,7 +638,7 @@ const
 proc specialSlots(e: var Emitter; c: ClassInfo; L, slots: var seq[string]) =
   ## The type's slots of its special methods: each calls the method's
   ## Python function (its arguments checked and converted as a call's
-  ## are), as the C backend's do.
+  ## are), as the former C backend's did.
   let m = c.mang
   var done: HashSet[string]
   var wrappers: Table[string, string]

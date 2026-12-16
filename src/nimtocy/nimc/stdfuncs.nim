@@ -1,19 +1,19 @@
 ## The functions of Cython's own modules (`libc.string`, `cpython.bytes`),
-## as the C backend declares them (see cgen/stdpxd.nim): what nimc calls of
+## as stdpxd.nim declares them: what nimc calls of
 ## them, and how each fails.
 
 import std/[strutils, tables]
-import ../cgen/[stdpxd, pxdparse]
+import stdpxd, pxdparse
 
 type StdFunc* = object
-  ## A function of Cython's own modules, as the C backend declares it.
+  ## A function of Cython's own modules, as stdpxd.nim declares it.
   c*, header*, exc*: string   ## its C name, its header, and its `except` value
   check*: bool              ## `except? v`: with an error set
 
 var stdFuncs: Table[string, Table[string, StdFunc]]   # (by module, then name)
 
 proc stdFunc*(stub, name: string): StdFunc =
-  ## `name` of the stub's module, as cgen's stdpxd declares it (its name and
+  ## `name` of the stub's module, as stdpxd declares it (its name and
   ## no error, if it does not).
   let module = stub.replace('/', '.')
   if module notin stdFuncs:

@@ -1,4 +1,4 @@
-## Cython's own modules, as the C backend declares them: `libc.*` from the C
+## Cython's own modules, as nimc declares them: `libc.*` from the C
 ## headers, and `cpython.*` as far as the limited API has it (a macro that is
 ## not in it is declared under the name of the function that is).
 

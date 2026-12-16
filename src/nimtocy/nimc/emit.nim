@@ -2,14 +2,14 @@
 ## docs/nim-to-c.md). Stage 1: C-only code: procs of C scalars, pointers
 ## and arrays, `importc` procs, casts and C's arithmetic, in a module made
 ## for Python 3.15's limited API with opaque objects (abi3t), as the C
-## backend's are, on its runtime (cgen/runtime.h).
+## backend's are, on its runtime (runtime.h).
 
 import std/[os, strutils, tables, sets, algorithm, sequtils]
 import compiler/[ast, options, renderer, types, msgs, int128, lineinfos]
 import ../check
 import ./stdfuncs
 
-const runtimeH = staticRead("../cgen/runtime.h")
+const runtimeH = staticRead("runtime.h")
 
 type
   NimcError* = object of CatchableError
@@ -1434,7 +1434,7 @@ proc dynCall(e: var Emitter; f, self, name: string; args: seq[DynArg];
   for a in args:
     if a.kind in {'*', '%'}: plain = false
   if not plain:
-    # (`f(a, *b, c=d, **e)`: its arguments gathered, as the C backend does)
+    # (`f(a, *b, c=d, **e)`: its arguments gathered in a tuple and a dict)
     let callee = if f.len > 0: f
                  else: e.objTmp("PyObject_GetAttr(" & self & ", " &
                    e.konst('n', name) & ")", n)
@@ -2258,7 +2258,7 @@ proc stubOf(file: string): string =
 
 proc stubCall(e: var Emitter; n: PNode; s: PSym; stub: string): string =
   ## A call of a C function that Cython's own module declares: C's (by the
-  ## name the C backend gives it), with its header, failing as Cython
+  ## name stdpxd.nim gives it), with its header, failing as Cython
   ## declares it does: an object NULL, another its `except` value.
   let f = stdFunc(stub, s.name.s)
   if f.header.len > 0 and f.header != "*":

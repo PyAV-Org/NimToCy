@@ -1,9 +1,9 @@
 ## Parses every `.pxd` in the test and PyAV corpora (must not raise), then
 ## runs focused field assertions against a hand-written sample covering
 ## every `.pxd` form `pxdparse.nim` is meant to handle. Run with:
-##   nim r --hints:off tests/cgen/tpxd.nim
+##   nim r --hints:off tests/nimc/tpxd.nim
 import std/[os, strutils]
-import "../../src/nimtocy/cgen/pxdparse"
+import "../../src/nimtocy/nimc/pxdparse"
 
 const pyavDir = "/Users/wyatt/projects/PyAV/generated"
 

@@ -12,18 +12,15 @@
 ##    `python3`): every generated module must cythonize; cases that have a
 ##    `<name>_check.py` are compiled to an extension module and the check
 ##    script is run against it.
-## 5. The C backend (`--c`): every generated module must compile to C. When
-##    a C compiler and a Python 3.15 or later are there (`$NIMTOCY_PYTHON_ABI3T`,
-##    `python3.15t`, `python3.15`), the test cases are built once, as
-##    `.abi3t.so`, and with each such Python every one is imported and the
-##    `<name>_check.py` scripts are run: the same binary, with and without
-##    the GIL. On an arm64 Mac, x86-64's compiler checks the C as well.
-## 6. `nimc` (docs/nim-to-c.md), the cases it can compile so far
-##    (`nimcCases`): each must compile to C that a C compiler takes with
-##    `-Wall -Werror`, and be imported (and its `_check.py` run) with each
-##    of the Pythons of step 5. The examples, which need a library's
-##    headers, need only compile to C.
-## 7. Speed: `tests/bench/guard.nim`, built by nimc and by Cython
+## 5. `nimc` (`--c`, docs/nim-to-c.md): every case and example must compile
+##    to C. When a C compiler and a Python 3.15 or later are there
+##    (`$NIMTOCY_PYTHON_ABI3T`, `python3.15t`, `python3.15`), the cases are
+##    built once, as `.abi3t.so`, with `-Wall -Werror`, and with each such
+##    Python every one is imported and the `<name>_check.py` scripts are
+##    run: the same binary, with and without the GIL. On an arm64 Mac,
+##    x86-64's compiler checks the C as well. (The examples, which need a
+##    library's headers, need only compile to C.)
+## 6. Speed: `tests/bench/guard.nim`, built by nimc and by Cython
 ##    (its abi3 build, with the first such Python that has the GIL and
 ##    Cython), is timed in one process; nimc's must be no more than
 ##    `$NIMTOCY_BENCH_LIMIT` (1.2) times slower at any case. Set
@@ -31,7 +28,6 @@
 
 import std/[os, osproc, strutils, algorithm, tables]
 import ../src/nimtocy/[parse, translate, check]
-import ../src/nimtocy/cgen/[gen, model]
 
 let root = currentSourcePath.parentDir.parentDir
 let update = "--update" in commandLineParams()
@@ -185,30 +181,52 @@ else:
       let log = build / "build_" & name & ".log"
       if fileExists(log): echo readFile(log).indent(8)
 
-var nimcExe, nimcEnv = ""   # (nimc, as the nimc step builds it)
-echo "c backend"
-block:
-  var pxds: Table[string, string]
-  for (file, res) in generated:
-    if res.pxd.len > 0: pxds[file.splitFile.name] = res.pxd
-  let build = getTempDir() / "nimtocy_cbuild"
-  removeDir(build)
-  createDir(build)
-  var cases: seq[string]   # the test cases, which need no library's headers
-  for (file, res) in generated:
-    if res.py.len == 0: continue
-    let name = file.splitFile.name
-    let prog = Program(loader: proc (module: string): string =
-      pxds.getOrDefault(module, ""))
-    var c, problem = ""
-    try: c = compileModule(prog, name, res.py, name & ".py")
-    except CgenError as e: problem = e.msg
-    check problem.len == 0, "c " & name
-    if problem.len > 0:
-      echo problem.indent(8)
-      continue
-    writeFile(build / name & ".c", c)
-    if file.parentDir.lastPathPart == "cases": cases.add name
+echo "nimc"
+block nimcStep:
+  # the cases, of which each group's modules use each other (in one run)
+  const nimcCases = ["cints", "carrays", "scalars", "plain", "objects",
+    "raising", "calls", "comprehensions", "counters", "dispatch", "specials",
+    "iters", "pyclasses", "statics", "hooks", "pyextras", "docs", "closures",
+    "idioms", "classes", "blocks", "literals", "forms", "gaps", "narrow",
+    "features"]
+  const nimcGroups = [@["mods_base", "mods_use"], @["ring_a", "ring_b"],
+    @["shapes", "tiles", "shapes_use"], @["cnums", "cnums_use"],
+    @["ways", "ways_use"]]
+  let nbuild = getTempDir() / "nimtocy_nimc"
+  removeDir(nbuild)
+  createDir(nbuild / "out")
+  let nimcExe = nbuild / "nimc"
+  let (bout, bcode) = execCmdEx("nim c --hints:off -d:release -o:" &
+    quoteShell(nimcExe) & " " & quoteShell(root / "src/nimc.nim"))
+  check bcode == 0, "build nimc"
+  if bcode != 0:
+    echo bout.indent(8)
+    break nimcStep
+  let nimRoot = findExe("nim").expandFilename.parentDir.parentDir
+  var compiler = ""   # the nimble package of the compiler's sources
+  for d in walkDirs(getHomeDir() / ".nimble/pkgs2/nim-" & NimVersion & "-*"):
+    compiler = d
+  let env = if compiler.len > 0 and not dirExists(nimRoot / "dist"):
+              "NIMROOT=" & quoteShell(compiler) & " " else: ""
+  for ex in ["libav", "codec_context", "filters"]:
+    let (xout, xcode) = execCmdEx(env & quoteShell(nimcExe) &
+      " -d:nimtocyTest -p:" & quoteShell(examples) & " --outdir:" &
+      quoteShell(nbuild / "examples") & " " & quoteShell(examples / ex & ".nim"))
+    check xcode == 0, "nimc " & ex
+    if xcode != 0: echo xout.indent(8)
+  var groups: seq[seq[string]]
+  for name in nimcCases: groups.add @[name]
+  groups.add nimcGroups
+  var cases: seq[string]   # (those whose C nimc wrote)
+  for group in groups:
+    var srcs = ""
+    for name in group:
+      srcs.add " " & quoteShell(root / "tests/cases" / name & ".nim")
+    let (gout, gcode) = execCmdEx(env & quoteShell(nimcExe) &
+      " -d:nimtocyTest --outdir:" & quoteShell(nbuild / "out") & srcs)
+    check gcode == 0, "nimc " & group.join(" ")
+    if gcode == 0: cases.add group
+    else: echo gout.indent(8)
   # Pythons that load the free-threaded stable ABI: 3.15 and later.
   var pythons: seq[string]
   var includeDir = ""
@@ -224,155 +242,90 @@ block:
   let cc = getEnv("CC", "cc")
   when defined(windows):
     echo "  skip  (building the modules: not on Windows)"
-  else:
-    if pythons.len == 0 or execCmdEx(quoteShell(cc) & " --version").exitCode != 0:
-      echo "  skip  (building the modules: needs a C compiler and Python 3.15;",
-        " set NIMTOCY_PYTHON_ABI3T)"
-    else:
-      let shared = when defined(macosx): "-shared -undefined dynamic_lookup"
-                   else: "-shared -fPIC"
-      var built: seq[string]
-      for name in cases:
-        let (output, code) = execCmdEx(quoteShell(cc) & " " & shared &
-          " -O1 -Wall -Werror -Wno-unused -I" & quoteShell(includeDir) & " -o " &
-          quoteShell(build / name & ".abi3t.so") & " " &
-          quoteShell(build / name & ".c"))
-        check code == 0, "cc " & name
-        if code == 0: built.add name
-        else: echo output.indent(8)
-        when defined(macosx) and hostCPU == "arm64":
-          # and as x86-64's compiler sees it, whose C differs (a `va_list`
-          # is an array there)
-          let (xout, xcode) = execCmdEx(quoteShell(cc) & " -arch x86_64 " &
-            "-fsyntax-only -Wall -Werror -Wno-unused -I" &
-            quoteShell(includeDir) & " " & quoteShell(build / name & ".c"))
-          check xcode == 0, "cc x86_64 " & name
-          if xcode != 0: echo xout.indent(8)
-      for python in pythons:
-        for name in built:
-          let checkScript = root / "tests/cases" / name & "_check.py"
-          let cmd =
-            if fileExists(checkScript): quoteShell(python) & " " &
-              quoteShell(checkScript)
-            else: quoteShell(python) & " -c \"import " & name & "\""
-          # (the check script is not in the build directory, the modules are)
-          let (output, code) = execCmdEx("cd " & quoteShell(build) &
-            " && PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 " & cmd)
-          check code == 0, python.extractFilename & " " & name
-          if code != 0: echo output.indent(8)
+    break nimcStep
+  if pythons.len == 0 or execCmdEx(quoteShell(cc) & " --version").exitCode != 0:
+    echo "  skip  (building the modules: needs a C compiler and Python 3.15;",
+      " set NIMTOCY_PYTHON_ABI3T)"
+    break nimcStep
+  let shared = when defined(macosx): "-shared -undefined dynamic_lookup"
+               else: "-shared -fPIC"
+  var built: seq[string]
+  for name in cases:
+    let c = nbuild / "out" / name & ".c"
+    let (cout, ccode) = execCmdEx(quoteShell(cc) & " " & shared &
+      " -O1 -Wall -Werror -Wno-unused -I" & quoteShell(includeDir) &
+      " -o " & quoteShell(nbuild / "out" / name & ".abi3t.so") & " " & quoteShell(c))
+    check ccode == 0, "cc " & name
+    if ccode == 0: built.add name
+    else: echo cout.indent(8)
+    when defined(macosx) and hostCPU == "arm64":
+      # and as x86-64's compiler sees it, whose C differs (a `va_list` is an
+      # array there)
+      let (xout, xcode) = execCmdEx(quoteShell(cc) & " -arch x86_64 " &
+        "-fsyntax-only -Wall -Werror -Wno-unused -I" & quoteShell(includeDir) &
+        " " & quoteShell(c))
+      check xcode == 0, "cc x86_64 " & name
+      if xcode != 0: echo xout.indent(8)
+  for python in pythons:
+    for name in built:
+      let checkScript = root / "tests/cases" / name & "_check.py"
+      let cmd =
+        if fileExists(checkScript): quoteShell(python) & " " & quoteShell(checkScript)
+        else: quoteShell(python) & " -c \"import " & name & "\""
+      # (the check script is not in the build directory, the modules are)
+      let (output, code) = execCmdEx("cd " & quoteShell(nbuild / "out") &
+        " && PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 " & cmd)
+      check code == 0, python.extractFilename & " " & name
+      if code != 0: echo output.indent(8)
 
-      echo "nimc"
-      nimcExe = getTempDir() / "nimtocy_nimc" / "nimc"
-      block nimcTests:
-        # the cases of `nimc`'s stages so far (see docs/nim-to-c.md)
-        const nimcCases = ["cints", "carrays", "scalars", "plain", "objects", "raising", "calls", "comprehensions", "counters", "dispatch", "specials", "iters", "pyclasses", "statics", "hooks", "pyextras", "docs", "closures", "idioms", "classes", "blocks", "literals", "forms", "gaps", "narrow", "features"]
-        let nbuild = getTempDir() / "nimtocy_nimc"
-        removeDir(nbuild / "out")
-        createDir(nbuild / "out")
-        let (bout, bcode) = execCmdEx("nim c --hints:off -d:release -o:" &
-          quoteShell(nimcExe) & " " & quoteShell(root / "src/nimc.nim"))
-        check bcode == 0, "build nimc"
-        if bcode != 0:
-          echo bout.indent(8)
-          break nimcTests
-        let nimRoot = findExe("nim").expandFilename.parentDir.parentDir
-        var compiler = ""   # the nimble package of the compiler's sources
-        for d in walkDirs(getHomeDir() / ".nimble/pkgs2/nim-" & NimVersion & "-*"):
-          compiler = d
-        nimcEnv = if compiler.len > 0 and not dirExists(nimRoot / "dist"):
-                    "NIMROOT=" & quoteShell(compiler) & " " else: ""
-        let env = nimcEnv
-        # (and the modules that use each other, each group in one run)
-        const nimcGroups = [@["mods_base", "mods_use"], @["ring_a", "ring_b"],
-          @["shapes", "tiles", "shapes_use"], @["cnums", "cnums_use"],
-          @["ways", "ways_use"]]
-        for ex in ["libav", "codec_context", "filters"]:
-          let (xout, xcode) = execCmdEx(env & quoteShell(nimcExe) &
-            " -d:nimtocyTest -p:" & quoteShell(examples) & " --outdir:" &
-            quoteShell(nbuild / "examples") & " " & quoteShell(examples / ex & ".nim"))
-          check xcode == 0, "nimc " & ex
-          if xcode != 0: echo xout.indent(8)
-        var groups: seq[seq[string]]
-        for name in nimcCases: groups.add @[name]
-        groups.add nimcGroups
-        for group in groups:
-          var srcs = ""
-          for name in group:
-            srcs.add " " & quoteShell(root / "tests/cases" / name & ".nim")
-          let (gout, gcode) = execCmdEx(env & quoteShell(nimcExe) &
-            " -d:nimtocyTest --outdir:" & quoteShell(nbuild / "out") & srcs)
-          check gcode == 0, "nimc " & group.join(" ")
-          if gcode != 0:
-            echo gout.indent(8)
-            continue
-          var built: seq[string]
-          for name in group:
-            let so = nbuild / "out" / name & ".abi3t.so"
-            let (cout, ccode) = execCmdEx(quoteShell(cc) & " " & shared &
-              " -O1 -Wall -Werror -Wno-unused -I" & quoteShell(includeDir) &
-              " -o " & quoteShell(so) & " " & quoteShell(nbuild / "out" / name & ".c"))
-            check ccode == 0, "cc nimc " & name
-            if ccode == 0: built.add name
-            else: echo cout.indent(8)
-          for name in built:
-            for python in pythons:
-              let checkScript = root / "tests/cases" / name & "_check.py"
-              let cmd =
-                if fileExists(checkScript): quoteShell(python) & " " &
-                  quoteShell(checkScript)
-                else: quoteShell(python) & " -c \"import " & name & "\""
-              let (output, code) = execCmdEx("cd " & quoteShell(nbuild / "out") &
-                " && PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 " & cmd)
-              check code == 0, python.extractFilename & " nimc " & name
-              if code != 0: echo output.indent(8)
-
-      echo "speed"
-      if getEnv("NIMTOCY_BENCH") == "0":
-        echo "  skip  (NIMTOCY_BENCH=0)"
-      else:
-        # a 3.15 with the GIL and the Cython the tests want
-        var bpy, binc = ""
-        for python in pythons:
-          let (output, code) = execCmdEx(quoteShell(python) & " -c \"import " &
-            "sysconfig, Cython; print(sysconfig.get_config_var('Py_GIL_DISABLED')" &
-            " or 0, Cython.__version__, sysconfig.get_paths()['include'])\"")
-          let parts = output.strip.split(' ', 2)
-          if code == 0 and parts.len == 3 and parts[0] == "0" and
-              parts[1] == cythonVersion:
-            bpy = python
-            binc = parts[2]
-            break
-        if bpy.len == 0:
-          echo "  skip  (needs a Python 3.15 with the GIL and Cython ",
-            cythonVersion, ")"
-        else:
-          let bench = getTempDir() / "nimtocy_bench"
-          removeDir(bench)
-          createDir(bench / "c")
-          createDir(bench / "cython")
-          let src = root / "tests/bench/guard.nim"
-          let res = translate(parseNim(readFile(src), src).tree, "guard.nim",
-            dir = src.parentDir)
-          # (nimc's C, by the nimc the step before built)
-          let (nout, ncode) = execCmdEx(nimcEnv & quoteShell(nimcExe) &
-            " --outdir:" & quoteShell(bench / "c") & " " & quoteShell(src))
-          check ncode == 0, "nimc guard"
-          if ncode != 0: echo nout.indent(8)
-          writeFile(bench / "cython/guard.py", res.py)
-          writeFile(bench / "cython/guard.pxd", res.pxd)
-          let flags = " " & shared & " -O2 -I" & quoteShell(binc) & " -o "
-          let (output, code) = execCmdEx(
-            quoteShell(cc) & flags & quoteShell(bench / "c/guard.abi3t.so") &
-              " " & quoteShell(bench / "c/guard.c") & " && cd " &
-              quoteShell(bench / "cython") & " && " & quoteShell(bpy) &
-              " -m cython -3 guard.py && " & quoteShell(cc) &
-              " -DCYTHON_LIMITED_API=1 -DPy_LIMITED_API=0x030F0000 -w" & flags &
-              "guard.abi3.so guard.c && " & quoteShell(bpy) & " " &
-              quoteShell(root / "tests/bench/guard_run.py") & " " &
-              getEnv("NIMTOCY_BENCH_LIMIT", "1.2") & " " &
-              quoteShell(bench / "c") & " " & quoteShell(bench / "cython"))
-          check code == 0, "nimc's C no slower than Cython"
-          echo output.strip(leading = false)
+  echo "speed"
+  if getEnv("NIMTOCY_BENCH") == "0":
+    echo "  skip  (NIMTOCY_BENCH=0)"
+    break nimcStep
+  # a 3.15 with the GIL and the Cython the tests want
+  var bpy, binc = ""
+  for python in pythons:
+    let (output, code) = execCmdEx(quoteShell(python) & " -c \"import " &
+      "sysconfig, Cython; print(sysconfig.get_config_var('Py_GIL_DISABLED')" &
+      " or 0, Cython.__version__, sysconfig.get_paths()['include'])\"")
+    let parts = output.strip.split(' ', 2)
+    if code == 0 and parts.len == 3 and parts[0] == "0" and
+        parts[1] == cythonVersion:
+      bpy = python
+      binc = parts[2]
+      break
+  if bpy.len == 0:
+    echo "  skip  (needs a Python 3.15 with the GIL and Cython ",
+      cythonVersion, ")"
+    break nimcStep
+  let bench = getTempDir() / "nimtocy_bench"
+  removeDir(bench)
+  createDir(bench / "c")
+  createDir(bench / "cython")
+  let src = root / "tests/bench/guard.nim"
+  let res = translate(parseNim(readFile(src), src).tree, "guard.nim",
+    dir = src.parentDir)
+  let (nout, ncode) = execCmdEx(env & quoteShell(nimcExe) & " --outdir:" &
+    quoteShell(bench / "c") & " " & quoteShell(src))
+  check ncode == 0, "nimc guard"
+  if ncode != 0:
+    echo nout.indent(8)
+    break nimcStep
+  writeFile(bench / "cython/guard.py", res.py)
+  writeFile(bench / "cython/guard.pxd", res.pxd)
+  let flags = " " & shared & " -O2 -I" & quoteShell(binc) & " -o "
+  let (output, code) = execCmdEx(
+    quoteShell(cc) & flags & quoteShell(bench / "c/guard.abi3t.so") &
+      " " & quoteShell(bench / "c/guard.c") & " && cd " &
+      quoteShell(bench / "cython") & " && " & quoteShell(bpy) &
+      " -m cython -3 guard.py && " & quoteShell(cc) &
+      " -DCYTHON_LIMITED_API=1 -DPy_LIMITED_API=0x030F0000 -w" & flags &
+      "guard.abi3.so guard.c && " & quoteShell(bpy) & " " &
+      quoteShell(root / "tests/bench/guard_run.py") & " " &
+      getEnv("NIMTOCY_BENCH_LIMIT", "1.2") & " " &
+      quoteShell(bench / "c") & " " & quoteShell(bench / "cython"))
+  check code == 0, "nimc's C no slower than Cython"
+  echo output.strip(leading = false)
 
 if failures > 0:
   echo failures, " failure(s)"
