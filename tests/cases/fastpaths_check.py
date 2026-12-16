@@ -176,4 +176,18 @@ for f, args in [(m.splitOf, (None, ",")), (m.startsHe, (None,))]:
         pass
     else:
         raise AssertionError(f)
+nan = float("nan")
+assert m.compared(nan, nan) == (False,) * 5
+assert m.compared(1, 2) == (False, True, True, False, False)
+assert m.compared(2**70, 2**70 + 1) == (False, True, True, False, False)
+assert m.compared(-2**70, 3) == (False, True, True, False, False)
+assert m.compared(2.5, 2.5) == (True, False, True, False, True)
+assert m.compared(1, 1.5) == (False, True, True, False, False)
+assert m.compared("a", "b") == (False, True, True, False, False)
+class Never:
+    def __eq__(self, other):
+        return False
+    __hash__ = object.__hash__
+nv = Never()
+assert m.sameEq(nv) is False and m.sameEq(nan) is False and m.sameEq(3)
 print("fastpaths ok")

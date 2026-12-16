@@ -159,3 +159,8 @@ proc scaled(o: PyObject): PyObject {.def.} = o * 1.5
 # a str's methods of None: Python's AttributeError
 proc splitOf(s: OrNone[PyStr]; sep: OrNone[PyStr]): PyList {.def.} = s.split(sep)
 proc startsHe(s: OrNone[PyStr]): bool {.def.} = s.startswith("he")
+
+# two objects compared: Python's operator (of no identity shortcut); two
+# ints or two floats in C
+proc compared(a, b: PyObject): PyTuple {.def.} = (a == b, a < b, a <= b, a > b, a >= b)
+proc sameEq(a: PyObject): bool {.def.} = a == a

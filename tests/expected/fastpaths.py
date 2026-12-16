@@ -296,3 +296,11 @@ def splitOf(s: str | None, sep: str | None):
 
 def startsHe(s: str | None) -> c_bool:
     return s.startswith("he")
+
+
+def compared(a: object, b: object):
+    return (a == b, a < b, a <= b, a > b, a >= b)
+
+
+def sameEq(a: object) -> c_bool:
+    return a == a

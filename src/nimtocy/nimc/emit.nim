@@ -1117,7 +1117,7 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
         of mLtI, mLtF64, mLtU: "Py_LT"
         else: "Py_LE"
       let r = e.cVar("int")
-      e.ln r & " = PyObject_RichCompareBool(" & (if a != nil: e.obj(a) else: e.obj(n[1])) &
+      e.ln r & " = __ntc_cmp_bool(" & (if a != nil: e.obj(a) else: e.obj(n[1])) &
         ", " & (if b != nil: e.obj(b) else: e.obj(n[2])) & ", " & op & ");"
       e.chk(r & " < 0", n)
       return r
@@ -1144,8 +1144,7 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
       # (two objects: Python's `==`, as Cython's of its classes, which
       # calls the class's `__eq__`)
       let r = e.cVar("int")
-      e.ln r & " = PyObject_RichCompareBool(" & e.obj(n[1]) & ", " & e.obj(n[2]) &
-        ", Py_EQ);"
+      e.ln r & " = __ntc_cmp_bool(" & e.obj(n[1]) & ", " & e.obj(n[2]) & ", Py_EQ);"
       e.chk(r & " < 0", n)
       return r
     e.bin("==")
@@ -2135,8 +2134,7 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
              of ">": "Py_GT"
              else: "Py_GE"
     let r = e.cVar("int")
-    e.ln r & " = PyObject_RichCompareBool(" & e.obj(n[1]) & ", " & e.obj(n[2]) &
-      ", " & op & ");"
+    e.ln r & " = __ntc_cmp_bool(" & e.obj(n[1]) & ", " & e.obj(n[2]) & ", " & op & ");"
     e.chk(r & " < 0", n)
     return r
   if s.name.s == "[]=" and n.len == 4 and n[1].kind == nkHiddenCallConv and
