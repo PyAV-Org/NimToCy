@@ -15,7 +15,8 @@
 ## 5. `nimc` (`--c`, docs/nim-to-c.md): every case and example must compile
 ##    to C. When a C compiler and a Python 3.15 or later are there
 ##    (`$NIMTOCY_PYTHON_ABI3T`, `python3.15t`, `python3.15`), the cases are
-##    built once, as `.abi3t.so`, with `-Wall -Werror`, and with each such
+##    built once, as `.abi3t.so`, with `-Wall -Werror` (and the warnings of
+##    unreachable code and of a sign compare), and with each such
 ##    Python every one is imported and the `<name>_check.py` scripts are
 ##    run: the same binary, with and without the GIL. On an arm64 Mac,
 ##    x86-64's compiler checks the C as well. (The examples, which need a
@@ -253,7 +254,7 @@ block nimcStep:
   for name in cases:
     let c = nbuild / "out" / name & ".c"
     let (cout, ccode) = execCmdEx(quoteShell(cc) & " " & shared &
-      " -O1 -Wall -Werror -Wno-unused -I" & quoteShell(includeDir) &
+      " -O1 -Wall -Wsign-compare -Wunreachable-code -Werror -Wno-unused -I" & quoteShell(includeDir) &
       " -o " & quoteShell(nbuild / "out" / name & ".abi3t.so") & " " & quoteShell(c))
     check ccode == 0, "cc " & name
     if ccode == 0: built.add name
@@ -262,7 +263,7 @@ block nimcStep:
       # and as x86-64's compiler sees it, whose C differs (a `va_list` is an
       # array there)
       let (xout, xcode) = execCmdEx(quoteShell(cc) & " -arch x86_64 " &
-        "-fsyntax-only -Wall -Werror -Wno-unused -I" & quoteShell(includeDir) &
+        "-fsyntax-only -Wall -Wsign-compare -Wunreachable-code -Werror -Wno-unused -I" & quoteShell(includeDir) &
         " " & quoteShell(c))
       check xcode == 0, "cc x86_64 " & name
       if xcode != 0: echo xout.indent(8)

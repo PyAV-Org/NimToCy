@@ -670,3 +670,9 @@ def sortedThree(a: cython.int, b: cython.int, c: cython.int):
 def nestedOver():
     result: list = [a + b * c for a, (b, c) in [(1, (2, 3)), (4, (5, 6))]]
     return result
+
+
+def earlyOut() -> cython.Py_ssize_t:
+    return 1
+    x = 2
+    return x

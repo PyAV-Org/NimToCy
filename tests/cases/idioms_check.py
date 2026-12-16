@@ -164,4 +164,5 @@ for _ in range(3):
 assert len(idioms.Counted(4)) == 5
 assert idioms.sortedThree(3, -1, 2) == (-1, 2, 3, True)
 assert idioms.nestedOver() == [7, 34]
+assert idioms.earlyOut() == 1
 print("idioms: decorators, views and loops passed")

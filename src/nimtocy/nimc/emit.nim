@@ -4413,6 +4413,14 @@ proc pruneOnce(lines: seq[string]): seq[string] =
     if not t.endsWith(";") or t.startsWith("return") or t.startsWith("goto"): return false
     let lhs = t.split('=')[0]
     "(" notin lhs and lhs.strip.split({' ', '*'}).filterIt(it.len > 0).len >= 2
+  proc bare(t: string): string =
+    ## A declaration's line without its value (which nothing runs), or ""
+    ## for one that is not plainly one declaration.
+    if t.count(';') != 1 or t.startsWith("static "): return ""
+    let k = t.find('=')
+    if k < 0: return t
+    let lhs = t[0 ..< k].strip
+    if ',' in lhs or '[' in lhs: "" else: lhs & ";"
   type Opened = object
     kind: char        # 'p': a plain block, 'f': `for (;;)`, 'l': another
                       # loop, 'i': an `if`'s (or `else if`'s), 'e': an
@@ -4449,6 +4457,18 @@ proc pruneOnce(lines: seq[string]): seq[string] =
           i = j
           continue
         dead = false
+      elif declares(t) and bare(t).len > 0:
+        # (gone, or kept without its value for what a label further on
+        # reaches that names it)
+        let name = bare(t)[0 ..< ^1].split({' ', '*'})[^1]
+        var used = false
+        for j in i + 1 .. lines.high:
+          if lines[j].find(name) >= 0 and
+              lines[j].split({' ', '*', '(', ')', ',', ';', '&', '[', ']', '.', '-', '>'}).anyIt(it == name):
+            used = true
+            break
+        if used: result.add l[0 ..< l.len - l.strip(trailing = false).len] & bare(t)
+        continue
       elif declares(t) or t.count('{') != t.count('}') or ":;" in t:
         dead = false
       else: continue

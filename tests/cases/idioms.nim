@@ -492,3 +492,11 @@ proc nestedOver*(): PyList {.def.} =
   result = PyList()
   for a, (b, c) in [(1, (2, 3)), (4, (5, 6))]:
     result.append(a + b * c)
+
+# what follows a `return` is not in the C (as clang's -Wunreachable-code asks)
+proc earlyOut*(): int {.def.} =
+  {.push warning[UnreachableCode]: off.}
+  return 1
+  var x = 2
+  return x
+  {.pop.}
