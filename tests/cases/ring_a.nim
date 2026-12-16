@@ -16,3 +16,5 @@ proc total*(n: Node): cint =
 let ringTag: cint = 1
 
 proc tagA(): cint {.def.} = ringTag
+
+proc tagOfA*(): cint = ringTag

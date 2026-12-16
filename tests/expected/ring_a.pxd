@@ -7,3 +7,4 @@ cdef class Node:
     cdef int value
 
 cdef int total(Node n)
+cdef int tagOfA()

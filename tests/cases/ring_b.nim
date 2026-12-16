@@ -1,4 +1,4 @@
-from ring_a import Node, total
+from ring_a import Node, total, tagOfA
 
 type Link* = ref object of RootObj
   target*: Node
@@ -13,3 +13,12 @@ proc weight*(l: Link): cint =
 let ringTag: cint = 2
 
 proc tagB(): cint {.def.} = ringTag
+
+# (each module calls the other's procs, and makes the other's class)
+proc chain*(cost, value: cint): cint {.def.} =
+  let n = Node()
+  n.value = value
+  let l = Link()
+  l.cost = cost
+  l.target = n
+  weight(l) + tagOfA()

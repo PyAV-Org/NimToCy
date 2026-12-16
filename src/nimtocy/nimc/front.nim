@@ -66,10 +66,29 @@ proc runner*(typed: Typed): CheckRunner =
     conf.writelnHook = proc (s: string) = stderr.writeLine s
     (output, if conf.errorCounter > 0: 1 else: 0)
 
-proc moduleOf*(typed: Typed; name: string): PSym =
-  ## The typed module called `name` (a file's name without `.nim`).
+proc moduleOf*(typed: Typed; file: string): PSym =
+  ## The typed module of `file`: of the checker's copy of it (see
+  ## `mirrored`), which is at its path below the checker's folder.
+  let want = DirSep & mirrored("", absolutePath(file))
   for m in typed.graph.ifaces:
-    if m.module != nil and m.module.name.s == name: return m.module
+    if m.module != nil and
+        toFullPath(typed.conf, m.module.info.fileIndex).endsWith(want):
+      return m.module
+
+proc cycleModules*(typed: Typed): seq[PSym] =
+  ## The modules the checker makes of import cycles, each of several files.
+  for m in typed.graph.ifaces:
+    if m.module != nil and m.module.name.s.startsWith("nimtocy_cycle"):
+      result.add m.module
+
+proc homeFile*(typed: Typed; lines: Table[string, seq[(string, int)]];
+               s: PSym): string =
+  ## The source file (an absolute path) that `s` is declared in.
+  let path = toFullPath(typed.conf, s.info.fileIndex)
+  let line = s.info.line.int
+  if path in lines and line in 1 .. lines[path].len:
+    return absolutePath(lines[path][line - 1][0])
+  path
 
 proc symbols*(typed: Typed; m: PSym): seq[PSym] =
   ## Every symbol the module declares at its top level.

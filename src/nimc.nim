@@ -2,13 +2,15 @@
 ## API (abi3t), from the typed tree of Nim's own semantic pass. A work in
 ## progress: see docs/nim-to-c.md for its stages.
 ##
-##   nimc [--outdir:DIR] [-p:DIR]... [-d:SYM]... file.nim...
+##   nimc [--outdir:DIR] [-p:DIR]... [-d:SYM]... file.nim|dir...
 ##
-## Each file becomes `DIR/<name>.c`. Build with `-d:nimcore` (the compiler's
-## semantic pass is linked in).
+## Each file becomes `DIR/<name>.c`; a file found in a folder `pkg` keeps
+## its place, `DIR/pkg/sub/name.c`. Give all the files of a project in one
+## run: their modules call each other's procs. Build with `-d:nimcore` (the
+## compiler's semantic pass is linked in).
 
-import std/[os, parseopt, strutils]
-import nimtocy/check
+import std/[os, parseopt, strutils, sequtils, algorithm, tables, sets]
+import nimtocy/[check, parse, translate]
 import compiler/[ast, renderer]
 import nimtocy/nimc/[front, emit]
 
@@ -26,33 +28,102 @@ proc main() =
       of "p", "path": paths.add p.val
       of "d", "define": defines.add p.val
       of "h", "help":
-        echo "nimc [--outdir:DIR] [-p:DIR]... [-d:SYM]... file.nim..."
+        echo "nimc [--outdir:DIR] [-p:DIR]... [-d:SYM]... file.nim|dir..."
         quit 0
       else:
         quit "nimc: unknown option --" & p.key
     of cmdArgument: files.add p.key
   if files.len == 0: quit "nimc: no files"
+  # (a directory: every `.nim` file below it, which keeps its place)
+  var given: seq[string]
+  var place: Table[string, string]
+  for f in files:
+    if not dirExists(f):
+      given.add f
+      continue
+    let top = lastPathPart(normalizedPath(absolutePath(f)))
+    var found: seq[string]
+    for rel in walkDirRec(f, relative = true):
+      if rel.endsWith(".nim") and
+          not rel.split({DirSep, AltSep}).anyIt(it.startsWith(".")):
+        found.add rel
+    for rel in found.sorted:
+      given.add f / rel
+      place[f / rel] = top / parentDir(rel)
+  # The translator finds what the files import, and which import each other
+  # (an import cycle is checked as one module), as nimtocy's check does.
+  for f in given:
+    try:
+      discard translate(parseNim(readFile(f), f).tree, extractFilename(f),
+        parentDir(absolutePath(f)), paths.mapIt(absolutePath(it)), defines)
+    except TranslateError as e:
+      stderr.writeLine e.msg.replace(extractFilename(f) & "(", f & "(")
+      quit 1
+  files = given.filterIt(absolutePath(it) notin includedModules())
   let typed = Typed()
-  let res = checkFiles(files, extraPaths = paths, defines = defines,
-    runner = typed.runner, topLevelProcs = true)
+  let checked = files.mapIt(absolutePath(it))
+  let res = checkFiles(checked, importedModules().filterIt(it notin checked),
+    paths, defines, imports = moduleImports(), runner = typed.runner,
+    topLevelProcs = true)
   if res.output.len > 0: stderr.writeLine res.output
   if res.code != 0 or typed.graph == nil: quit 1
-  createDir(outdir)
+  # Each file's Python module: its name in its package (the folders of
+  # `__init__` files above it).
+  let run = Run()
   for f in files:
-    let name = f.splitFile.name
-    let m = typed.moduleOf(name)
-    if m == nil: quit "nimc: Nim typed no module " & name
+    var parts = @[f.splitFile.name]
+    var d = parentDir(absolutePath(f))
+    while ["__init__.py", "__init__.pxd", "__init__.nim", "__init__.pyx"].anyIt(
+        fileExists(d / it)):
+      parts.insert lastPathPart(d)
+      d = parentDir(d)
+    run.modules[absolutePath(f)] = parts.join(".")
+  # (a module of an import cycle is the cycle's, which the checker reads as
+  # one: its symbols are those of the cycle's from its file)
+  var cycleSyms: seq[PSym]
+  for m in typed.cycleModules: cycleSyms.add typed.symbols(m)
+  var failed = false
+  var emitters: seq[(string, Emitter)]
+  for f in files:
+    let m = typed.moduleOf(f)
+    if m == nil: quit "nimc: Nim typed no module of " & f
+    var syms: seq[PSym]
+    var seen: HashSet[int]
+    for s in typed.symbols(m) & cycleSyms:
+      # (the module of a cycle's file exports the cycle's: its own are
+      # those from its file)
+      if s.id notin seen and typed.homeFile(res.lines, s) == absolutePath(f):
+        seen.incl s.id
+        syms.add s
     if getEnv("NIMC_DUMP").len > 0:
       # (each proc's typed body, as nimc reads it)
-      for s in typed.symbols(m):
+      for s in syms:
         if s.kind in {skProc, skFunc} and s.ast != nil and s.ast.len > bodyPos:
           stderr.writeLine "proc ", s.name.s, ":\n", renderTree(s.ast[bodyPos]).indent(2)
     try:
-      let c = emitModule(typed.conf, m, typed.symbols(m), name,
-        f.extractFilename, res.lines, typed.parsed(f), typed.sources)
-      writeFile(outdir / name & ".c", c)
+      emitters.add (f, prepare(run, typed.conf, m, syms,
+        run.modules[absolutePath(f)], f, res.lines, typed.parsed(f),
+        typed.sources))
     except NimcError as e:
+      # (each file's error: one run reports those of all of them)
       stderr.writeLine e.msg
-      quit 1
+      failed = true
+  linkClasses(run)
+  for (f, e) in emitters.mitems:
+    try: analyze(e)
+    except NimcError as err:
+      stderr.writeLine err.msg
+      failed = true
+  findMethods(run)
+  settle(run)
+  for (f, e) in emitters.mitems:
+    let dir = outdir / place.getOrDefault(f)
+    createDir(dir)
+    try:
+      writeFile(dir / f.splitFile.name & ".c", finish(e))
+    except NimcError as err:
+      stderr.writeLine err.msg
+      failed = true
+  if failed: quit 1
 
 main()

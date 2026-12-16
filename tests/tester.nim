@@ -279,32 +279,42 @@ block:
           compiler = d
         let env = if compiler.len > 0 and not dirExists(nimRoot / "dist"):
                     "NIMROOT=" & quoteShell(compiler) & " " else: ""
-        for name in nimcCases:
-          let src = root / "tests/cases" / name & ".nim"
+        # (and the modules that use each other, each group in one run)
+        const nimcGroups = [@["mods_base", "mods_use"], @["ring_a", "ring_b"],
+          @["shapes", "tiles", "shapes_use"], @["cnums", "cnums_use"]]
+        var groups: seq[seq[string]]
+        for name in nimcCases: groups.add @[name]
+        groups.add nimcGroups
+        for group in groups:
+          var srcs = ""
+          for name in group:
+            srcs.add " " & quoteShell(root / "tests/cases" / name & ".nim")
           let (gout, gcode) = execCmdEx(env & quoteShell(nimcExe) &
-            " --outdir:" & quoteShell(nbuild / "out") & " " & quoteShell(src))
-          check gcode == 0, "nimc " & name
+            " --outdir:" & quoteShell(nbuild / "out") & srcs)
+          check gcode == 0, "nimc " & group.join(" ")
           if gcode != 0:
             echo gout.indent(8)
             continue
-          let so = nbuild / "out" / name & ".abi3t.so"
-          let (cout, ccode) = execCmdEx(quoteShell(cc) & " " & shared &
-            " -O1 -Wall -Werror -Wno-unused -I" & quoteShell(includeDir) &
-            " -o " & quoteShell(so) & " " & quoteShell(nbuild / "out" / name & ".c"))
-          check ccode == 0, "cc nimc " & name
-          if ccode != 0:
-            echo cout.indent(8)
-            continue
-          for python in pythons:
-            let checkScript = root / "tests/cases" / name & "_check.py"
-            let cmd =
-              if fileExists(checkScript): quoteShell(python) & " " &
-                quoteShell(checkScript)
-              else: quoteShell(python) & " -c \"import " & name & "\""
-            let (output, code) = execCmdEx("cd " & quoteShell(nbuild / "out") &
-              " && PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 " & cmd)
-            check code == 0, python.extractFilename & " nimc " & name
-            if code != 0: echo output.indent(8)
+          var built: seq[string]
+          for name in group:
+            let so = nbuild / "out" / name & ".abi3t.so"
+            let (cout, ccode) = execCmdEx(quoteShell(cc) & " " & shared &
+              " -O1 -Wall -Werror -Wno-unused -I" & quoteShell(includeDir) &
+              " -o " & quoteShell(so) & " " & quoteShell(nbuild / "out" / name & ".c"))
+            check ccode == 0, "cc nimc " & name
+            if ccode == 0: built.add name
+            else: echo cout.indent(8)
+          for name in built:
+            for python in pythons:
+              let checkScript = root / "tests/cases" / name & "_check.py"
+              let cmd =
+                if fileExists(checkScript): quoteShell(python) & " " &
+                  quoteShell(checkScript)
+                else: quoteShell(python) & " -c \"import " & name & "\""
+              let (output, code) = execCmdEx("cd " & quoteShell(nbuild / "out") &
+                " && PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 " & cmd)
+              check code == 0, python.extractFilename & " nimc " & name
+              if code != 0: echo output.indent(8)
 
       echo "speed"
       if getEnv("NIMTOCY_BENCH") == "0":

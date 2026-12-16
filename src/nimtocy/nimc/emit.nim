@@ -4,7 +4,7 @@
 ## for Python 3.15's limited API with opaque objects (abi3t), as the C
 ## backend's are, on its runtime (cgen/runtime.h).
 
-import std/[strutils, tables, sets, algorithm, sequtils]
+import std/[os, strutils, tables, sets, algorithm, sequtils]
 import compiler/[ast, options, renderer, types, msgs, int128, lineinfos]
 import ../check
 
@@ -53,6 +53,7 @@ type
     ## One of the module's classes (see classes.nim).
     t, obj: PType               ## its `ref` type, and its object
     name, mang, tyVar: string   ## its name, as C names it, and its type's
+    home: string                ## its module (Python's name for it)
     base: ClassInfo
     fields: seq[PSym]           ## its own fields
     vis: seq[seq[string]]       ## each field's pragmas (`readonly`, `public`)
@@ -79,10 +80,30 @@ type
     statics: seq[PSym]    ## its static and class methods
     iter: PSym            ## its `items`, Python's `__iter__`
 
-  Emitter = object
+  Run* = ref object
+    ## What the modules of one run know of each other.
+    modules*: Table[string, string]
+      ## each file's (by its absolute path) Python module: `av.codec.codec`
+    fallible: HashSet[int]          ## the procs that may raise, of them all
+    procs: seq[PSym]                ## every proc of theirs
+    calls: Table[int, seq[PSym]]    ## and the procs each one calls
+    classByObj: Table[int, ClassInfo]   ## their classes, by object type id
+    classes: seq[ClassInfo]             ## (each after its base, once linked)
+    slotOf: Table[int, (ClassInfo, int)]  ## a method's class's slot, by id
+    methodProcs: seq[PSym]              ## their procs that may be methods
+
+  Emitter* = object
+    run: Run
     conf: ConfigRef
     module: PSym
+    ownFile: string                 ## its source file (an absolute path)
     modName, file: string
+    imported: Table[int, string]
+      ## another module's proc's C variable, its function, by symbol id
+    importInits: seq[string]        ## what fills them, as the module starts
+    importedModules: OrderedTable[string, string]
+      ## another of the run's modules, by Python name: its C variable
+    symbols, procs, starts: seq[PSym]   ## (see `prepare`)
     headers: seq[string]
     protos, bodies: seq[string]
     exports: seq[string]
@@ -99,8 +120,8 @@ type
     procNameSet: HashSet[string]
     fallible: HashSet[int]          ## the procs that may raise, by id
     classes: seq[ClassInfo]         ## each after its base
-    classByObj: Table[int, ClassInfo]   ## by its object type's id
-    slotOf: Table[int, (ClassInfo, int)]  ## a method's class's slot, by id
+    foreign: TableRef[int, ClassInfo]
+      ## the classes of the run's other modules that it uses, by object id
     pyClasses: seq[PyClassInfo]       ## each after its base
     pyImports: Table[string, (string, string)]
     docs: Table[int, string]        ## each proc's doc comment, by its line
@@ -127,6 +148,15 @@ proc srcLine(e: Emitter; info: TLineInfo): int =
   let path = toFullPath(e.conf, info.fileIndex)
   if path in e.lines and result in 1 .. e.lines[path].len:
     result = e.lines[path][result - 1][1]
+
+proc homeFile(e: Emitter; s: PSym): string =
+  ## The source file (an absolute path) that `s` is declared in: of the
+  ## checker's copy, whose module may be an import cycle's (see `checkFiles`).
+  let path = toFullPath(e.conf, s.info.fileIndex)
+  let line = s.info.line.int
+  if path in e.lines and line in 1 .. e.lines[path].len:
+    return absolutePath(e.lines[path][line - 1][0])
+  path
 
 proc fail(e: Emitter; n: PNode; msg: string) {.noreturn.} =
   var where = ""
@@ -599,6 +629,8 @@ proc fromSystem(s: PSym): bool =
 proc signature(e: var Emitter; s: PSym; name: string; names = true): string
 proc hasPragma(s: PSym; names: openArray[string]): bool
 
+proc importedModule(e: var Emitter; name: string): string
+
 include classes
 include closures
 
@@ -782,9 +814,9 @@ proc capiCall(e: var Emitter; n: PNode; s: PSym; pattern: string): string =
     e.chk(t & " == -1 && PyErr_Occurred()", n)
     t
 
-proc made(e: var Emitter; n: PNode): string =
-  ## `PyList()` and the like: a new, empty builtin.
-  let t = n.typ
+proc made(e: var Emitter; n: PNode; t: PType = nil): string =
+  ## `PyList()` and the like: a new, empty builtin (of type `t`, or `n`'s).
+  let t = if t != nil: t else: n.typ
   case builtinOf(t)
   of "list": e.objTmp("PyList_New(0)", n)
   of "dict": e.objTmp("PyDict_New()", n)
@@ -1090,7 +1122,8 @@ proc resultOf(e: var Emitter; call: string; s: PSym; n: PNode): string
 
 proc methodCall(e: var Emitter; n: PNode; s: PSym): string =
   ## A `method`'s call: the one of the object's class, from its vtable.
-  let (intro, i) = e.slotOf[s.id]
+  let (intro, i) = e.run.slotOf[s.id]
+  discard e.classOfType(intro.t)   # (one of another module's: it uses it)
   let self = e.expr(n[1])
   var args = @[self]
   for j in 2 ..< n.len:
@@ -1099,12 +1132,41 @@ proc methodCall(e: var Emitter; n: PNode; s: PSym): string =
   e.resultOf("((struct __ntc_vt_" & intro.mang & " *)" & vtab(intro, self) &
     ")->" & slotName(intro.slots[i]) & "(" & args.join(", ") & ")", s, n)
 
+proc exportKey(s: PSym): string =
+  ## The name a module exports a proc by: its name and its parameters'
+  ## types, which tell overloads apart.
+  var params: seq[string]
+  for i in 1 ..< s.typ.n.len: params.add typeToString(s.typ.n[i].typ)
+  s.name.s & "(" & params.join(", ") & ")"
+
+proc importedModule(e: var Emitter; name: string): string =
+  ## Another of the run's modules, imported as this one starts.
+  if name notin e.importedModules:
+    e.importedModules[name] = "__ntc_m" & $(e.importedModules.len + 1)
+  e.importedModules[name]
+
+proc importedProc(e: var Emitter; s: PSym; home: string): string =
+  ## Another module's proc: a function pointer, from its exports.
+  if s.id in e.imported: return e.imported[s.id]
+  let v = "__ntc_i" & $(e.imported.len + 1) & "_" & mangle(s.name.s)
+  e.imported[s.id] = v
+  let m = e.importedModule(e.run.modules[home])
+  e.globals.add "static " & e.signature(s, "(*" & v & ")", names = false) & ";"
+  e.importInits.add "  *(void **)&" & v & " = __ntc_import_c(" & m & ", " &
+    cstr(exportKey(s)) & ", " & cstr(e.signature(s, "", names = false)) & ");"
+  e.importInits.add "  if (!" & v & ") return -1;"
+  v
+
 proc callProc(e: var Emitter; n: PNode; s: PSym): string =
   ## A call of a proc of the module (or C's): one that may raise says so by
   ## its result (see `emitProc`).
   var m = s.owner
   while m != nil and m.kind != skModule: m = m.owner
-  if sfImportc notin s.flags and m != nil and m.id != e.module.id:
+  let home = e.homeFile(s)
+  if sfImportc notin s.flags and home != e.ownFile and home in e.run.modules:
+    # (another module's of the run: its function, which it exports)
+    return e.resultOf(e.importedProc(s, home) & "(" & e.callArgs(n) & ")", s, n)
+  if sfImportc notin s.flags and m != nil and home != e.ownFile:
     # (Nim's library: what Python has of it)
     if s.name.s == "$" and n.len == 2:
       return e.objTmp("PyObject_Str(" & e.obj(n[1]) & ")", n)
@@ -2304,15 +2366,22 @@ proc findFallible(e: var Emitter; procs: seq[PSym]; groups: seq[seq[PSym]]) =
     var acc: seq[PSym]
     callees(s.ast[bodyPos], acc)
     calls.mgetOrPut(s.id, @[]).add acc
+  # (what follows from the calls is the run's: see `settle`)
+  e.run.procs.add procs
+  for id, cs in calls: e.run.calls.mgetOrPut(id, @[]).add cs
+  for id in e.fallible: e.run.fallible.incl id
+
+proc settle*(run: Run) =
+  ## The procs of the run that may raise: those that call one that may.
   var changed = true
   while changed:
     changed = false
-    for s in procs:
+    for s in run.procs:
       let id = s.id
-      if id in e.fallible or id notin calls or noRaise(s): continue
-      for c in calls[id]:
-        if c.id in e.fallible:
-          e.fallible.incl id
+      if id in run.fallible or id notin run.calls or noRaise(s): continue
+      for c in run.calls[id]:
+        if c.id in run.fallible:
+          run.fallible.incl id
           changed = true
           break
 
@@ -2321,7 +2390,7 @@ proc defaultObj(e: var Emitter; t: PType; n: PNode): string =
   ## `defaultValue`): Nim's containers and strings start empty.
   case builtinOf(t)
   of "str": e.konst('s', "")
-  of "list", "dict", "set": e.made(n)
+  of "list", "dict", "set": e.made(n, t)
   else: "Py_None"
 
 proc assignsFirst(body: PNode; sym: PSym): bool =
@@ -2445,7 +2514,7 @@ proc emitProc(e: var Emitter; s: PSym) =
     (head & e.fn.lines).join("\n") & "\n}" & (let u = e.envDefines(s, true);
       if u.len > 0: "\n" & u.strip else: "")
   if sfExported in s.flags:
-    e.exports.add "  if (__ntc_export(" & cstr(s.name.s) & ", (void *)" & name &
+    e.exports.add "  if (__ntc_export(" & cstr(exportKey(s)) & ", (void *)" & name &
       ", " & cstr(e.signature(s, "", names = false)) & ") < 0) return -1;"
 
 proc emitGenerator(e: var Emitter; s: PSym; qual: string; pyclass = false;
@@ -2763,15 +2832,21 @@ proc topLevel*(conf: ConfigRef; n: PNode; inWhen = false): PNode =
         if r != nil: return r
   elif inWhen and n.kind notin topLevelDeclarations: return n
 
-proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
-                 modName, file: string;
-                 lines: Table[string, seq[(string, int)]];
-                 source: PNode;
-                 sources: Table[string, seq[string]]): string =
-  ## The C of `module`, whose top-level symbols are `symbols`. `lines` maps
-  ## the lines of the checker's copies to the source's.
-  var e = Emitter(conf: conf, module: module, modName: modName, file: file,
-    lines: lines, sources: sources)
+proc prepare*(run: Run; conf: ConfigRef; module: PSym; symbols: seq[PSym];
+              modName, ownFile: string;
+              lines: Table[string, seq[(string, int)]];
+              source: PNode;
+              sources: Table[string, seq[string]]): Emitter =
+  ## What nimc learns of a module (of the source file `ownFile`, whose
+  ## top-level symbols are `symbols`) before any of the run's is written:
+  ## its classes, and its procs' calls, of which `settle` then finds those
+  ## that may raise. `lines` maps the lines of the checker's copies to the
+  ## source's.
+  result = Emitter(run: run, conf: conf, module: module, modName: modName,
+    ownFile: absolutePath(ownFile), file: ownFile.extractFilename,
+    lines: lines, sources: sources, symbols: symbols,
+    foreign: newTable[int, ClassInfo]())
+  template e: untyped = result
   let stray = topLevel(conf, source)
   if stray != nil:
     e.fail(stray, "a statement in a top-level `when` is not done yet")
@@ -2808,14 +2883,34 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
       for t in symbols:
         if t.kind == skProc and t.name.s == s.name.s and e.srcLine(t.info) == e.srcLine(s.info):
           e.twinOf[t.id] = s
-  e.findClosures(procs)
-  e.findFallible(procs, e.findMethods(procs))
+  e.procs = procs
+  e.starts = starts
+  run.methodProcs.add procs
+
+proc analyze*(e: var Emitter) =
+  ## What follows from the run's classes, once `linkClasses` has linked
+  ## them: the module's closures, and what its procs call.
+  e.classes.sort(proc (a, b: ClassInfo): int = cmp(depth(a), depth(b)))
+  e.findClosures(e.procs)
+  e.findFallible(e.procs, @[])
+
+proc finish*(e: var Emitter): string =
+  ## The C of a module that `prepare` read, once the run is `settle`d.
+  e.fallible = e.run.fallible
+  let (symbols, procs, starts) = (e.symbols, e.procs, e.starts)
+  let (modName, file) = (e.modName, e.file)
   # (the module's start: an error leaves it, with -1)
   e.fn = Fn(ind: 1, scopes: @[@[]], errLabel: "__ntc_Lerr", full: true)
   e.fn.decls.add "int __ntc_ln = 0;"
+  # (a class whose base is another module's is made once that module is
+  # imported, after the others: a module of an import cycle finds them)
+  var early, late: seq[string]
   for c in e.classes:
     e.classStruct(c)
-    e.fn.lines.add e.classInit(c)
+    var b = c.base
+    while b != nil and b.home == e.modName: b = b.base
+    if b == nil: early.add e.classInit(c)
+    else: late.add e.classInit(c)
   if e.moduleDoc.len > 0:
     e.fn.lines.add "  if (PyDict_SetItem(__ntc_d, " & e.konst('n', "__doc__") & ", " &
       e.konst('s', e.moduleDoc) & ") < 0) return -1;"
@@ -2838,6 +2933,7 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
   e.epilogue(true, "<module>", "", "-1")
   var init: seq[string]
   for d in e.fn.decls: init.add "  " & d
+  let declared = init.len   # (the start's declarations, before the rest)
   init.add e.fn.lines
   for s in symbols:
     if s.kind == skIterator and s.name.s == "items" and e.methodClass(s) != nil:
@@ -2887,6 +2983,12 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
     elif s.name.s in ["=cinit", "=init"] and e.methodClass(s) != nil:
       e.emitWrapper(s, register = false)   # (what the type's slots call)
   for c in e.classes: e.emitClass(c)
+  # (the other modules' classes it uses, each after its base)
+  var foreign = e.foreign.values.toSeq
+  foreign.sort(proc (a, b: ClassInfo): int = cmp(depth(a), depth(b)))
+  var typeImports: seq[string]
+  for c in foreign:
+    typeImports.add e.foreignClass(c, e.classes.anyIt(it.base == c))
   var o: seq[string]
   o.add "/* Generated by nimc from " & file & "; do not edit. */"
   o.add runtimeH
@@ -2899,8 +3001,19 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
   o.add e.globals
   o.add e.protos
   o.add e.bodies
+  for name, v in e.importedModules:
+    o.add "static PyObject *" & v & ";   /* " & name & " */"
   o.add "static int __ntc_f_" & mangle(modName) & "___init(void) {"
-  o.add init
+  o.add init[0 ..< declared]
+  o.add early
+  # (the run's other modules, before what it calls of them)
+  for name, v in e.importedModules:
+    o.add "  " & v & " = PyImport_ImportModule(" & cstr(name) & ");"
+    o.add "  if (!" & v & ") return -1;"
+  o.add typeImports
+  o.add e.importInits
+  o.add late
+  o.add init[declared .. ^1]
   o.add "}"
   o.add "static __ntc_const __ntc_consts[] = {"
   for d in e.constDefs: o.add "  " & d
@@ -2908,8 +3021,9 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
   o.add "static int __ntc_exec(PyObject *__ntc_module) {"
   o.add "  if (__ntc_start(__ntc_module, " & cstr(file) & ") < 0) return -1;"
   o.add "  if (__ntc_make_consts(__ntc_consts) < 0) return -1;"
-  o.add "  if (__ntc_f_" & mangle(modName) & "___init() < 0) return -1;"
+  # (exports first: a module of an import cycle finds them as it starts)
   o.add e.exports
+  o.add "  if (__ntc_f_" & mangle(modName) & "___init() < 0) return -1;"
   o.add e.defs
   o.add "  return 0;\n}"
   let short = modName.split('.')[^1]

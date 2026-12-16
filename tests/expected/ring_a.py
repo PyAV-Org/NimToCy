@@ -22,3 +22,8 @@ ringTag = cython.declare(cython.int, 1)
 
 def tagA() -> cython.int:
     return ringTag
+
+
+@cython.cfunc
+def tagOfA() -> cython.int:
+    return ringTag

@@ -173,7 +173,7 @@ type
       ## for each file Nim read (by its absolute path), the file and line
       ## each of its lines is from
 
-proc mirrored(root, file: string): string =
+proc mirrored*(root, file: string): string =
   ## Where the checker's copy of `file` (an absolute path) is, below `root`.
   ## A file name that is no Nim identifier (`_core.nim`) gets one that is.
   var rel = file.replace(":", "")

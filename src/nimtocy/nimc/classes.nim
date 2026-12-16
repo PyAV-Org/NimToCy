@@ -8,12 +8,17 @@
 # to start with), which the garbage collector is shown.
 
 proc classOfType(e: Emitter; t: PType): ClassInfo =
-  ## The class of the module that `t` is (its `ref`, or its object), or nil.
+  ## The class of the run's that `t` is (its `ref`, or its object), or nil.
+  ## Another module's, with its bases, is one this module uses (`foreign`).
   if t == nil: return nil
   var s = t.skipTypes({tyGenericInst, tyAlias, tySink, tyVar, tyLent, tyOwned})
   if s.kind == tyRef: s = s.elementType.skipTypes({tyGenericInst, tyAlias})
   if s.kind != tyObject: return nil
-  e.classByObj.getOrDefault(s.id)
+  result = e.run.classByObj.getOrDefault(s.id)
+  var c = result
+  while c != nil and c.home != e.modName and e.foreign != nil:
+    e.foreign[c.obj.id] = c
+    c = c.base
 
 proc classValue(e: Emitter; t: PType): ClassInfo =
   ## The class that a `PyClassOf[C]` is, the checker's name for `C` as a
@@ -272,7 +277,7 @@ proc findClasses(e: var Emitter; symbols: seq[PSym]; source: PNode) =
       base = base.skipTypes({tyGenericInst, tyAlias, tyRef, tyPtr})
     if base != nil and base.sym != nil and base.sym.name.s in ["PyObject", "PyObject:ObjectType"]:
       continue   # (a Python class, `{.pyclass.}`: not done yet)
-    let c = ClassInfo(t: s.typ, obj: obj, name: s.name.s,
+    let c = ClassInfo(t: s.typ, obj: obj, name: s.name.s, home: e.modName,
       mang: mangle(e.modName) & "_" & mangle(s.name.s))
     c.tyVar = "__ntc_T_" & c.mang
     c.final = "final" in pragmas.getOrDefault(s.name.s)
@@ -282,11 +287,9 @@ proc findClasses(e: var Emitter; symbols: seq[PSym]; source: PNode) =
         if f.kind == nkSym:
           c.fields.add f.sym
           c.vis.add pragmas.getOrDefault(s.name.s & "." & f.sym.name.s)
-    e.classByObj[obj.id] = c
+    e.run.classByObj[obj.id] = c
+    e.run.classes.add c
     found.add c
-  for c in found:
-    let b = c.obj.baseClass
-    if b != nil: c.base = e.classOfType(b)
   for c in pyFound:
     let b = c.obj.baseClass
     if b == nil: continue
@@ -330,14 +333,23 @@ proc findClasses(e: var Emitter; symbols: seq[PSym]; source: PNode) =
     for d in c.deps: result = max(result, pyDepth(d) + 1)
   pyFound.sort(proc (a, b: PyClassInfo): int = cmp(pyDepth(a), pyDepth(b)))
   e.pyClasses = pyFound
-  # (a base first)
-  proc depth(c: ClassInfo): int =
-    var c = c.base
-    while c != nil:
-      inc result
-      c = c.base
-  found.sort(proc (a, b: ClassInfo): int = cmp(depth(a), depth(b)))
-  e.classes = found
+  e.classes = found   # (each after its base: see `linkClasses`)
+
+proc depth(c: ClassInfo): int =
+  var c = c.base
+  while c != nil:
+    inc result
+    c = c.base
+
+proc linkClasses*(run: Run) =
+  ## Each class's base, of whichever module of the run, once every module
+  ## has found its own; each after its base.
+  for c in run.classes:
+    let b = c.obj.baseClass
+    if b == nil: continue
+    var s = b.skipTypes({tyGenericInst, tyAlias, tySink, tyRef, tyPtr})
+    c.base = run.classByObj.getOrDefault(s.id)
+  run.classes.sort(proc (a, b: ClassInfo): int = cmp(depth(a), depth(b)))
 
 proc methodClass(e: Emitter; s: PSym): ClassInfo =
   ## The class `s` is a method of: its first parameter is `self`, of one of
@@ -375,17 +387,22 @@ proc isCpdef(s: PSym): bool =
   ## A `method` that Python calls too, and a subclass of Python's overrides.
   s.kind == skMethod and s.hasPragma(["cpdef"])
 
-proc findMethods(e: var Emitter; procs: seq[PSym]): seq[seq[PSym]] =
-  ## Each class's vtable: its base's, with its own methods, which override
-  ## a base's of their name or start a slot. Each slot's methods (a group,
-  ## that may raise together).
+proc findMethods*(run: Run) =
+  ## Each class's vtable (of the run's, each after its base): its base's,
+  ## with its own methods, which override a base's of their name or start a
+  ## slot. Each slot's methods may all raise if one may.
   var groups: Table[int, seq[PSym]]   # (by the slot's first method)
-  for c in e.classes:
+  var byClass: Table[int, seq[PSym]]  # (each class's, by its object's id)
+  for s in run.methodProcs:
+    let t = s.typ
+    if s.kind != skMethod or t.n.len < 2 or t.n[1].kind != nkSym: continue
+    var o = t.n[1].sym.typ.skipTypes({tyGenericInst, tyAlias, tySink, tyVar, tyRef})
+    byClass.mgetOrPut(o.id, @[]).add s
+  for c in run.classes:
     if c.base != nil:
       c.slots = c.base.slots
       c.impls = c.base.impls
-    for s in procs:
-      if s.kind != skMethod or e.methodClass(s) != c: continue
+    for s in byClass.getOrDefault(c.obj.id):
       var i = 0
       while i < c.slots.len and c.slots[i].name.s != s.name.s: inc i
       if i == c.slots.len:
@@ -394,9 +411,10 @@ proc findMethods(e: var Emitter; procs: seq[PSym]): seq[seq[PSym]] =
       else: c.impls[i] = s
       var intro = c
       while intro.base != nil and i < intro.base.slots.len: intro = intro.base
-      e.slotOf[s.id] = (intro, i)
+      run.slotOf[s.id] = (intro, i)
       groups.mgetOrPut(c.slots[i].id, @[]).add s
-  for g in groups.values: result.add g
+  for g in groups.values:
+    for s in g: run.calls.mgetOrPut(s.id, @[]).add g
 
 proc addProperty(e: var Emitter; c: ClassInfo; s: PSym) =
   ## A `{.property.}` proc: a getter, or (`name=`) its setter.
@@ -706,8 +724,10 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
   var slots: seq[string]
   let gc = needsGc(c)
   if c.slots.len > 0:
+    # (a base's of another module: its, from that module's vtable, as the
+    # module starts; see `classInit`)
     L.add "static struct __ntc_vt_" & m & " __ntc_V_" & m & " = {" &
-      c.impls.mapIt(e.procName(it)).join(", ") & "};"
+      c.impls.mapIt(if e.homeFile(it) == e.ownFile: e.procName(it) else: "NULL").join(", ") & "};"
 
   # tp_new: the base's, the fields' objects None, and `=cinit`
   L.add "static PyObject *__ntc_new_" & m & "(PyTypeObject *t, PyObject *a, PyObject *k) {"
@@ -788,6 +808,12 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
   L.add "}"
   slots.add "{Py_tp_dealloc, __ntc_dealloc_" & m & "}"
   e.specialSlots(c, L, slots)
+  # (what another module that uses the class checks it by: see
+  # `foreignClass`)
+  L.add "static __ntc_typeinfo __ntc_ti_" & m & " = {sizeof(struct __ntc_o_" & m &
+    "), " & (if c.slots.len > 0: "&__ntc_V_" & m else: "NULL") & "};"
+  e.exports.add "  if (__ntc_export(" & cstr("type " & c.name) & ", &__ntc_ti_" & m &
+    ", \"type\") < 0) return -1;"
   # the fields Python sees: `{.readonly.}`, and `{.public.}`, which it sets
   var gdefs: seq[string]
   for i, f in c.fields:
@@ -895,6 +921,13 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
 proc classInit(e: var Emitter; c: ClassInfo): seq[string] =
   ## Makes the type, as the module starts.
   let T = c.tyVar
+  if c.base != nil and c.base.home != e.modName:
+    # (its base's methods, of another module: from its vtable)
+    for i, s in c.impls:
+      if e.homeFile(s) != e.ownFile:
+        result.add "  __ntc_V_" & c.mang & "." & slotName(c.slots[i]) &
+          " = ((struct __ntc_vt_" & c.base.mang & " *)__ntc_vti_" & c.base.mang &
+          ")->" & slotName(c.slots[i]) & ";"
   result.add "  " & T & " = PyType_FromModuleAndSpec(__ntc_m, &__ntc_spec_" &
     c.mang & ", " & (if c.base != nil: c.base.tyVar else: "NULL") & ");"
   result.add "  if (!" & T & ") return -1;"
@@ -902,6 +935,34 @@ proc classInit(e: var Emitter; c: ClassInfo): seq[string] =
   result.add "  if (__ntc_off_" & c.mang & " < 0) return -1;"
   result.add "  if (PyDict_SetItem(__ntc_d, " & e.konst('n', c.name) & ", " & T &
     ") < 0) return -1;"
+
+proc foreignClass(e: var Emitter; c: ClassInfo; based: bool): seq[string] =
+  ## Another module's class, which this one uses: its structs, which C
+  ## checks the size of as the module imports it (see `__ntc_import_type`),
+  ## and, if a class of this module's is `based` on it, what that one calls
+  ## of it, through the type.
+  e.classStruct(c)
+  let m = c.mang
+  var L = @["static void *__ntc_vti_" & m & ";"]
+  if based:
+    let T = "((PyTypeObject *)" & c.tyVar & ")"
+    L.add "static PyObject *__ntc_new_" & m & "(PyTypeObject *t, PyObject *a, PyObject *k) {"
+    L.add "  return __ntc_base_new(" & T & ", t, a, k);\n}"
+    L.add "static int __ntc_trav_" & m & "(PyObject *o, visitproc visit, void *arg) {"
+    L.add "  traverseproc f = (traverseproc)PyType_GetSlot(" & T & ", Py_tp_traverse);"
+    L.add "  if (f) return f(o, visit, arg);"
+    L.add "  Py_VISIT(Py_TYPE(o));"
+    L.add "  return 0;\n}"
+    L.add "static int __ntc_clear_" & m & "(PyObject *o) {"
+    L.add "  inquiry f = (inquiry)PyType_GetSlot(" & T & ", Py_tp_clear);"
+    L.add "  return f ? f(o) : 0;\n}"
+    L.add "static void __ntc_dealloc_" & m & "(PyObject *o) {"
+    L.add "  __ntc_base_dealloc(" & T & ", o);\n}"
+  e.typeDefs.add L.join("\n")
+  let mv = e.importedModule(c.home)
+  result.add "  " & c.tyVar & " = __ntc_import_type(" & mv & ", " & cstr(c.name) &
+    ", sizeof(struct __ntc_o_" & m & "), &__ntc_off_" & m & ", &__ntc_vti_" & m & ");"
+  result.add "  if (!" & c.tyVar & ") return -1;"
 
 proc autoInit(e: var Emitter; c: PyClassInfo): string =
   ## The `__init__` the translator writes for a plain Python class of only

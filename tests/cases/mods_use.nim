@@ -1,0 +1,38 @@
+## Another module's procs, called as C functions, and its classes: their
+## fields and methods, and a subclass of one here.
+from mods_base import Counter, twice, label, mustBePositive, reset
+
+type Stepper* = ref object of Counter
+  step*: cint
+
+proc `=init`(self: Stepper; step: cint) =
+  self.n = 0
+  self.step = step
+  self.tag = nil
+
+method bump*(self: Stepper; by: cint): cint =
+  self.n += by * self.step
+  self.n
+
+method kind*(self: Stepper): PyStr {.cpdef.} = "stepper"
+
+proc bumped*(c: Counter; by: cint): cint {.def.} = c.bump(by)
+
+proc doubled*(x: cint): cint {.def.} = twice(x) + 1
+
+proc labelled*(o: PyObject): PyStr {.def.} = label(o)
+
+proc positive*(x: cint): cint {.def.} =
+  mustBePositive(x)
+  x
+
+proc countOf*(c: Counter): cint {.def.} = c.n
+
+proc tagged*(c: Counter; t: PyObject) {.def.} =
+  c.tag = t
+
+proc kindOf*(c: Counter): PyStr {.def.} = c.kind()
+
+proc cleared*(c: Counter): cint {.def.} =
+  c.reset()
+  c.n

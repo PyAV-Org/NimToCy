@@ -1,0 +1,33 @@
+import gc
+import mods_base
+import mods_use
+
+c = mods_base.Counter(3)
+assert mods_use.bumped(c, 2) == 5 and mods_use.countOf(c) == 5
+s = mods_use.Stepper(10)
+assert isinstance(s, mods_base.Counter)
+assert mods_use.bumped(s, 2) == 20 and mods_use.bumped(s, 1) == 30
+assert mods_use.kindOf(c) == "counter" and mods_use.kindOf(s) == "stepper"
+assert mods_base.nameOf(s) == "stepper" and s.kind() == "stepper"
+assert mods_use.cleared(s) == 0 and mods_use.bumped(s, 1) == 10
+assert mods_use.doubled(4) == 9
+assert mods_use.labelled(5) == "<5>"
+assert mods_use.positive(3) == 3
+try:
+    mods_use.positive(0)
+except ValueError as e:
+    assert str(e) == "not positive: 0"
+else:
+    raise AssertionError("no ValueError")
+try:
+    mods_use.countOf("x")
+except TypeError:
+    pass
+else:
+    raise AssertionError("no TypeError")
+# (a subclass holds objects as its base does: the collector sees them)
+mods_use.tagged(s, s)
+assert gc.is_tracked(s)
+del s
+gc.collect()
+print("mods_use: all checks passed")
