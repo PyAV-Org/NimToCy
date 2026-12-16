@@ -3,7 +3,7 @@
 
 import cython
 from cython.cimports.libc.stdbool import bool as c_bool
-from cython.cimports.libc.stdint import uint8_t, int64_t
+from cython.cimports.libc.stdint import uint8_t, int16_t, int32_t, uint32_t, int64_t
 
 
 @cython.cfunc
@@ -43,3 +43,12 @@ def scaled(x: int64_t, k: cython.int = 3) -> int64_t:
 
 def nothing(x: cython.int):
     x
+
+
+def widened(a: int32_t, u: uint8_t, w: uint32_t, h: int16_t):
+    big: cython.Py_ssize_t = a
+    unsigned: cython.Py_ssize_t = u
+    wide: int64_t = w
+    half: cython.double = a
+    small: cython.float = h
+    return (big + unsigned + wide, half * 0.5, small, a * 0.5 + u)

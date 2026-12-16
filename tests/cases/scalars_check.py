@@ -20,4 +20,6 @@ for bad, exc in [(lambda: s.clampByte(2**40), OverflowError),
         pass
     else:
         raise AssertionError(bad)
+assert s.widened(-7, 200, 4000000000, -3) == (4000000193, -3.5, -3.0, 196.5)
+assert s.widened(2147483647, 255, 0, 32767) == (2147483902, 1073741823.5, 32767.0, 1073741823.5 + 255)
 print("scalars: all checks passed")

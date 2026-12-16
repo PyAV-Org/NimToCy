@@ -634,6 +634,16 @@ converter strToChars*(x: string): ptr cchar = discard
 converter strTruth*(x: string): bool = discard   ## `if name:`
 converter ptrTruth*[T](x: ptr T): bool = discard
 converter floatTruth*(x: SomeFloat): bool = discard
+# Widening, as C and Cython do it, where Nim's own rules stop: a number to
+# a type that holds every value of it. (Nim widens a signed integer to a
+# wider signed one, an unsigned to a wider unsigned, and a float32 to a
+# float, itself; not an `int` or `int64` to a float, which may round.)
+converter widenToInt16*(x: uint8): int16 = discard
+converter widenToInt32*(x: uint8 | uint16): int32 = discard
+converter widenToInt64*(x: uint8 | uint16 | uint32): int64 = discard
+converter widenToInt*(x: uint8 | uint16 | uint32): int = discard
+converter widenToFloat*(x: int8 | int16 | int32 | uint8 | uint16 | uint32): float = discard
+converter widenToFloat32*(x: int8 | int16 | uint8 | uint16): float32 = discard
 converter decayed*[N, T](x: array[N, T]): ptr T = discard
   ## C's array where a pointer to its first item is expected
 converter ptrTruth*(x: pointer): bool = discard

@@ -22,3 +22,12 @@ proc both*(a, b: bool): bool {.def.} = a and b
 proc scaled*(x: int64; k: cint = 3): int64 {.def.} = x * k
 
 proc nothing*(x: cint) {.def.} = discard x
+
+# Widening needs no conversion: a number to a type that holds all of it
+proc widened*(a: int32; u: uint8; w: uint32; h: int16): PyTuple {.def.} =
+  let big: int = a          # (Nim's own)
+  let unsigned: int = u     # an unsigned integer to a wider signed one
+  let wide: int64 = w
+  let half: float = a       # a 32-bit integer to a float, exactly
+  let small: float32 = h
+  (big + unsigned + wide, half * 0.5, small, a * 0.5 + u)
