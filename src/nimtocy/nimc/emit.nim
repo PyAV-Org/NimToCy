@@ -45,6 +45,7 @@ type
     freeObj: seq[string]      ## temporaries to use again
     touched: seq[seq[string]] ## the temporaries of each `try`'s body
     errLabel: string
+    stmtLine: int           ## the source line of the statement made now
     unwind: seq[Unwind]
     loops: int
     loopScopes: seq[int]    ## how many statements were open as each loop began
@@ -703,8 +704,12 @@ proc ln(e: var Emitter; s: string) = e.fn.lines.add "  ".repeat(e.fn.ind) & s
 # so that an error may leave from anywhere.
 
 proc failGoto(e: Emitter; n: PNode): string =
-  ## C that leaves for the place errors are handled.
-  "{ __ntc_ln = " & $e.srcLine(n.info) & "; goto " & e.fn.errLabel & "; }"
+  ## C that leaves for the place errors are handled: at `n`'s line, or at
+  ## its statement's where `n` is of cy.nim's templates (another file's).
+  let line =
+    if toFullPath(e.conf, n.info.fileIndex) in e.lines or e.fn.stmtLine == 0: e.srcLine(n.info)
+    else: e.fn.stmtLine
+  "{ __ntc_ln = " & $line & "; goto " & e.fn.errLabel & "; }"
 
 proc chk(e: var Emitter; cond: string; n: PNode) =
   e.ln "if (__ntc_unlikely(" & cond & ")) " & e.failGoto(n)
@@ -4384,9 +4389,12 @@ proc stmt(e: var Emitter; n: PNode) =
   if n.kind in {nkStmtList, nkStmtListExpr}:
     e.stmtList(n)
     return
+  let outer = e.fn.stmtLine
+  if toFullPath(e.conf, n.info.fileIndex) in e.lines: e.fn.stmtLine = e.srcLine(n.info)
   e.push
   e.stmt0(n)
   e.pop
+  e.fn.stmtLine = outer
 
 proc stmt0(e: var Emitter; n: PNode) =
   case n.kind
