@@ -373,6 +373,18 @@ def charsAt(data: bytes, i: cython.Py_ssize_t):
     return result
 
 
+def ownAbs(x: object):
+    """`builtins.abs` where the proc imports its own `abs`: that one, as the
+    translator's `abs` finds it in Python
+    """
+    from operator import abs
+    return abs(x)
+
+
+def plainAbs(x: object):
+    return abs(x)
+
+
 def castLen(data: bytes) -> cython.size_t:
     """`cast[ptr cchar](b)` of bytes: its buffer, as Cython's `<char *>b`"""
     return strlen(cython.cast(cython.pointer[cython.char], data))

@@ -83,6 +83,14 @@ assert idioms.applied(21) == 42
 assert idioms.nulAt(b"ab\x00c") == 2
 assert idioms.castLen(b"abc") == 3
 assert idioms.scaled(1.5, 3) == 4
+assert idioms.ownAbs(-2) == 2 and idioms.plainAbs(-3) == 3
+import operator, builtins
+_real_abs = operator.abs
+operator.abs = lambda x: "operator's"
+try:
+    assert idioms.ownAbs(-2) == "operator's" and idioms.plainAbs(-3) == 3
+finally:
+    operator.abs = _real_abs
 assert idioms.charsAt(b"a\xe9", 0) == "97,-23" and idioms.charsAt(b"ab", 1) == "98,0"
 assert idioms.cutAt(b"abcd", 2) == b"ab"
 assert idioms.itemsAt([1, 2, 3], slice(1, None)) == [2, 3] and idioms.itemsAt([1, 2], -1) == 2

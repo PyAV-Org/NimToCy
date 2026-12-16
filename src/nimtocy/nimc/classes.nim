@@ -144,10 +144,14 @@ proc findPyImports(e: var Emitter; source: PNode) =
     of nkInfix: path(n[1]) & "/" & path(n[2])
     of nkPrefix: path(n[1])
     else: ""
+  var procLine = 0
   proc walk(e: var Emitter; n: PNode; local = false) =
     if n.kind in {nkProcDef, nkFuncDef, nkMethodDef, nkIteratorDef, nkConverterDef} and
         n.len > bodyPos:
+      let outer = procLine
+      procLine = n[namePos].info.line.int
       e.walk(n[bodyPos], true)   # (an import in a proc: made as it runs)
+      procLine = outer
       return
     if n.kind in {nkImportStmt, nkFromStmt, nkImportExceptStmt} and not local:
       # (a module of the run that this one imports, as Cython's cimport)
@@ -173,7 +177,9 @@ proc findPyImports(e: var Emitter; source: PNode) =
           name = path(n[i])
           localName = name
         if name.len > 0 and (module != "typing" or name in typingValues):
-          if local: e.localPyImports[localName] = (module, name)
+          if local:
+            e.localPyImports[localName] = (module, name)
+            e.importedIn.incl (procLine, localName)
           else: e.pyImports[localName] = (module, name)
     elif local:
       for i in 0 ..< n.safeLen: e.walk(n[i], true)

@@ -134,6 +134,7 @@ type
     pyClasses: seq[PyClassInfo]       ## each after its base
     pyImports: Table[string, (string, string)]
     localPyImports: Table[string, (string, string)]   ## those in a proc: see `findPyImports`
+    importedIn: HashSet[(int, string)]   ## those, by their proc's line
     fmtText: string   ## the f-string part being made, whose nodes are at its literal
     literals: Table[string, seq[string]]
       ## `let T = Literal["a", "b"]`: Python's, which the checker makes a type
@@ -1209,6 +1210,16 @@ proc pyValue(e: var Emitter; n: PNode): string =
   while cyName(a) in ["toPy", "pyArg"] and a.len == 2: a = unwrapArg(a[1])
   e.obj(a)
 
+proc builtinObj(e: var Emitter; name: string; n: PNode): string =
+  ## Python's builtin `name`, as `builtins.name`, which the translator
+  ## writes `name`: the proc's own import of that name, where it has one,
+  ## as Python finds it first.
+  if e.fn.sym != nil and (e.sourceLine(e.fn.sym.info), name) in e.importedIn:
+    let (module, orig) = e.localPyImports[name]
+    let m = e.objTmp("PyImport_Import(" & e.konst('n', module) & ")", n)
+    return e.objTmp("__ntc_import_from(" & m & ", " & e.konst('n', orig) & ")", n)
+  e.objTmp("__ntc_builtin(" & e.konst('n', name) & ")", n)
+
 proc capiCall(e: var Emitter; n: PNode; s: PSym; pattern: string): string =
   ## A call of one of cy.nim's procs that says its C (`{.capi: ...}`).
   var code = ""
@@ -1623,7 +1634,7 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     var args: seq[DynArg]
     for i in 1 ..< n.len:
       for a in bracketItems(n[i]): args.add DynArg(kind: 'p', value: e.pyValue(a))
-    let f = e.objTmp("__ntc_builtin(" & e.konst('n', builtin.strVal) & ")", n)
+    let f = e.builtinObj(builtin.strVal, n)
     let r = e.dynCall(f, "", "", args, n)
     let ret = s.typ.returnType
     if ret.isVoid: return ""
@@ -1655,7 +1666,7 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     e.objTmp("PyObject_CallFunctionObjArgs((PyObject *)&PySuper_Type, " & T & ", " &
       e.localName(f.typ.n[1].sym) & ", NULL)", n)
   of "pyBuiltin":
-    e.objTmp("__ntc_builtin(" & e.konst('n', n[1].strVal) & ")", n)
+    e.builtinObj(n[1].strVal, n)
   of "pyFieldCalled":
     # (`o.name(args)` of a field that holds an object: a call of it)
     let cls = e.classOfType(n[1].typ)

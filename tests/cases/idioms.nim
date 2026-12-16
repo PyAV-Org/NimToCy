@@ -271,6 +271,15 @@ proc charsAt*(data: PyBytes, i: Py_ssize_t): PyStr {.def.} =
   let d: cchar = (if i + 1 >= len(data): '\0' else: p[i + 1])
   result = &"{int(c)},{int(d)}"
 
+proc ownAbs*(x: PyObject): PyObject {.def.} =
+  ## `builtins.abs` where the proc imports its own `abs`: that one, as the
+  ## translator's `abs` finds it in Python
+  from py/operator import abs
+  builtins.abs(x)
+
+proc plainAbs*(x: PyObject): PyObject {.def.} =
+  builtins.abs(x)
+
 proc castLen*(data: PyBytes): csize_t {.def.} =
   ## `cast[ptr cchar](b)` of bytes: its buffer, as Cython's `<char *>b`
   strlen(cast[ptr cchar](data))
