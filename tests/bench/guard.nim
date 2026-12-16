@@ -122,6 +122,14 @@ proc excLoop(n: int): int {.def.} =
     except ValueError:
       result += 2
 
+# (raised two procs down, and out of the `def` to Python: a traceback's
+# entry for each)
+proc failing(x: int): int =
+  if x > 0: raise newException(ValueError, "x")
+  x
+
+proc failingOut(x: int): int {.def.} = failing(x) + 1
+
 proc strFormat(n: int): int {.def.} =
   for i in 0 ..< n:
     let s = $i & "-" & $(i * 2)

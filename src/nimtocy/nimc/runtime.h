@@ -69,7 +69,8 @@ static PyObject *__ntc_builtins;   /* the builtins module */
 static PyObject *__ntc_empty_tuple;
 static PyObject *__ntc_modname;    /* its __name__ */
 static const char *__ntc_filename; /* the .py the line numbers are of */
-static PyObject *__ntc_tb_cache;   /* (function, line) -> code object */
+static PyObject *__ntc_tb_cache;   /* line -> code object */
+static PyObject *__ntc_tb_getframe, *__ntc_s_getframe, *__ntc_s_name;   /* (for the entries) */
 static PyObject *__ntc_MethodType;
 static PyObject *__ntc_FuncType;   /* functions that bind as methods */
 static PyObject *__ntc_GenType;
@@ -387,46 +388,41 @@ static void __ntc_unbound(const char *name) {
     "cannot access local variable '%s' where it is not associated with a value", name);
 }
 
-/* One more traceback entry: `func`, at `line` of the module's .py. */
+/* One more traceback entry: `func`, at `line` of the module's .py. As
+   Cython has it in the limited API: a code object of `_getframe()` at that
+   line, named for the function (made once), whose frame is the entry */
 static void __ntc_traceback(const char *func, int line) {
-  PyObject *exc, *key = NULL, *code = NULL, *g = NULL, *r;
+  PyObject *exc, *key = NULL, *code = NULL, *g = NULL, *frame = NULL;
   exc = PyErr_GetRaisedException();
   if (!exc) return;
-  key = Py_BuildValue("(si)", func, line);
+  /* (by its line alone, as Cython's: a line of the .py is one function's) */
+  key = PyLong_FromLong(line);
   if (!key) goto done;
   if (PyDict_GetItemRef(__ntc_tb_cache, key, &code) < 0) goto done;
   if (!code) {
-    PyObject *raw, *replace, *kw, *args;
-    Py_ssize_t n = line > 1 ? line - 1 : 0;
-    char *src = (char *)PyMem_Malloc((size_t)n + 32);
-    if (!src) goto done;
-    memset(src, '\n', (size_t)n);
-    strcpy(src + n, "raise __ntc_e");
-    raw = Py_CompileString(src, __ntc_filename, Py_file_input);
-    PyMem_Free(src);
+    PyObject *raw, *replace, *kw;
+    raw = Py_CompileString("_getframe()", __ntc_filename, Py_eval_input);
     if (!raw) goto done;
     replace = PyObject_GetAttrString(raw, "replace");
-    kw = Py_BuildValue("{s:s,s:s}", "co_name", func, "co_qualname", func);
-    args = PyTuple_New(0);
-    if (replace && kw && args) code = PyObject_Call(replace, args, kw);
-    Py_XDECREF(replace); Py_XDECREF(kw); Py_XDECREF(args); Py_DECREF(raw);
+    kw = Py_BuildValue("{s:i,s:s,s:s}", "co_firstlineno", line, "co_name", func,
+                       "co_qualname", func);
+    if (replace && kw) code = PyObject_Call(replace, __ntc_empty_tuple, kw);
+    Py_XDECREF(replace); Py_XDECREF(kw); Py_DECREF(raw);
     if (!code) goto done;
     if (PyDict_SetItem(__ntc_tb_cache, key, code) < 0) goto done;
   }
+  if (!__ntc_tb_getframe) goto done;
   g = PyDict_New();
   if (!g) goto done;
-  if (PyDict_SetItemString(g, "__ntc_e", exc) < 0) goto done;
-  if (PyDict_SetItemString(g, "__name__", __ntc_modname) < 0) goto done;
-  if (PyDict_SetItemString(g, "__builtins__", __ntc_builtins) < 0) goto done;
-  r = PyEval_EvalCode(code, g, g);
-  Py_XDECREF(r);
-  /* (the traceback's frame keeps `g`: without the exception in it, there
-     is no cycle for the GC to find) */
-  PyDict_Clear(g);
-  if (PyErr_Occurred()) { Py_CLEAR(exc); }   /* raised again, with the entry */
+  if (PyDict_SetItem(g, __ntc_s_getframe, __ntc_tb_getframe) < 0) goto done;
+  if (PyDict_SetItem(g, __ntc_s_name, __ntc_modname) < 0) goto done;
+  frame = PyEval_EvalCode(code, g, g);
 done:
   Py_XDECREF(key); Py_XDECREF(code); Py_XDECREF(g);
-  if (exc) { PyErr_Clear(); PyErr_SetRaisedException(exc); }
+  PyErr_Clear();
+  PyErr_SetRaisedException(exc);
+  if (frame && frame != Py_None) PyTraceBack_Here((PyFrameObject *)frame);
+  Py_XDECREF(frame);
 }
 
 static void __ntc_unraisable(const char *func) {
@@ -1934,6 +1930,13 @@ static int __ntc_start(PyObject *m, const char *filename) {
   __ntc_empty_tuple = PyTuple_New(0);
   __ntc_tb_cache = PyDict_New();
   if (!__ntc_modname || !__ntc_empty_tuple || !__ntc_tb_cache) return -1;
+  /* (what a traceback's entry is made with: sys._getframe, which an
+     entry goes without where Python has none) */
+  __ntc_s_getframe = PyUnicode_InternFromString("_getframe");
+  __ntc_s_name = PyUnicode_InternFromString("__name__");
+  if (!__ntc_s_getframe || !__ntc_s_name) return -1;
+  __ntc_tb_getframe = PySys_GetObject("_getframe");
+  Py_XINCREF(__ntc_tb_getframe);
   types = PyImport_ImportModule("types");
   if (!types) return -1;
   __ntc_MethodType = PyObject_GetAttrString(types, "MethodType");

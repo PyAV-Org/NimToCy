@@ -42,6 +42,12 @@ def cases(g):
     q = g.makeRatio(90000, 30000)
     def seconds():
         for _ in range(N): q.seconds
+    def raisedOut():
+        for _ in range(N // 10):
+            try:
+                g.failingOut(1)
+            except ValueError:
+                pass
     return {
         "getter": getter, "method": method, "methodArg": methodArg,
         "construct": construct, "ratio": ratio, "seconds": seconds,
@@ -57,6 +63,7 @@ def cases(g):
         "newPoints": lambda: g.newPoints(N),
         "constTuples": lambda: g.constTuples(5 * N),
         "excLoop": lambda: g.excLoop(N),
+        "raisedOut": raisedOut,
         "strFormat": lambda: g.strFormat(N),
         "cstrOr": lambda: g.cstrOr(5 * N),
     }
