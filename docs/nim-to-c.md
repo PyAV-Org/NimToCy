@@ -233,8 +233,14 @@ Stage 0 lists them and picks one for each.
    call of one is Python's operation, as the translator writes it, so a
    subclass's is found. A class's `items` (the `iters` case) is
    `__iter__`, a generator of the runtime's: its variables, and any C
-   variable that may outlive a `yield`, are its frame's. Still to do:
-   the buffer protocol, descriptors, `pow`, Python classes.
+   variable that may outlive a `yield`, are its frame's. A Python class
+   (`{.pyclass.}`, the `pyclasses` case) is made as the module starts,
+   as a `class` statement is: its procs are functions in its namespace,
+   its fields attributes, and a call of its method is Python's, which
+   finds a subclass's. It gets the `__init__` the translator writes.
+   Still to do: the buffer protocol, descriptors, `pow`, a Python
+   class's properties, class attributes, bases of Python's modules, and
+   `super()`.
 4. **Iterators and closures.** Generators; closures over locals; lambdas.
 5. **Modules.** Imports between modules: C functions and types, imported
    at module start as today. PyAV builds.

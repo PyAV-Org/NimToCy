@@ -63,6 +63,15 @@ type
     props: seq[tuple[name: string; get, set: PSym]]   ## its properties
     specials: Table[string, PSym]   ## its special methods, by Python's name
 
+  PyClassInfo = ref object
+    ## One of the module's Python classes, `{.pyclass.}` (see classes.nim).
+    obj: PType
+    name, tyVar: string
+    base: PyClassInfo     ## a Python class of the module's, its base
+    baseExc: string       ## or one of Python's exceptions
+    fields: seq[PSym]     ## its attributes, which its `__init__` may take
+    procs: seq[PSym]      ## its methods
+
   Emitter = object
     conf: ConfigRef
     module: PSym
@@ -85,6 +94,8 @@ type
     classes: seq[ClassInfo]         ## each after its base
     classByObj: Table[int, ClassInfo]   ## by its object type's id
     slotOf: Table[int, (ClassInfo, int)]  ## a method's class's slot, by id
+    pyClasses: seq[PyClassInfo]       ## each after its base
+    pyClassByObj: Table[int, PyClassInfo]
     lines: Table[string, seq[(string, int)]]
       ## where each line of a file Nim read is from (see `checkFiles`)
     sources: Table[string, seq[string]]   ## the text of those files
@@ -964,6 +975,8 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     let args = e.dynArgs(n[2][2])
     let c = e.classOfType(n.typ)
     if c != nil: return e.dynCall(c.tyVar, "", "", args, n)
+    let pc = e.pyClassOf(n.typ)
+    if pc != nil: return e.dynCall(pc.tyVar, "", "", args, n)
     if args.len == 0: return e.made(n)
     let b = builtinOf(n.typ)
     if b.len == 0: e.fail(n, "a new `" & typeToString(n.typ) & "` is not done yet")
@@ -1089,8 +1102,10 @@ proc expr(e: var Emitter; n: PNode): string =
       if isPyClassOf(s.typ):
         # (`CPyClass`: the class)
         let c = e.classValue(s.typ)
-        if c == nil: e.fail(n, "a class of Python's as a value is not done yet")
-        return c.tyVar
+        if c != nil: return c.tyVar
+        let pc = e.pyClassOf(s.typ.skipTypes({tyAlias}).firstGenericParam)
+        if pc == nil: e.fail(n, "a class of Python's as a value is not done yet")
+        return pc.tyVar
       if sfGlobal in s.flags:
         if s.owner == nil or s.owner.kind != skModule:
           e.fail(n, "a {.global.} variable of a proc is not done yet")
@@ -1129,7 +1144,9 @@ proc expr(e: var Emitter; n: PNode): string =
       return e.convert(n[1], n.typ, n)
     if s.kind == skMethod: return e.methodCall(n, s)
     if specialName(s).len > 0 and e.methodClass(s) != nil:
-      return e.specialCall(n, s)
+      return e.specialCall(n, s, specialName(s))
+    if e.pyMethodClass(s) != nil:
+      return e.specialCall(n, s, pyMethodName(s))
     if e.dotCalled(n) and n.len >= 2 and isPy(n[1].typ) and
         not isClass(n[1].typ):
       # (`x.f()` of a Python object is its method, as the translator writes
@@ -1198,6 +1215,13 @@ proc expr(e: var Emitter; n: PNode): string =
   of nkDotExpr:
     if n[1].kind != nkSym or n[1].sym.kind != skField:
       e.fail(n, "a field of no symbol")
+    if e.pyClassOf(n[0].typ) != nil:
+      # (a Python class's: an attribute)
+      var o = n[0]
+      if o.kind in {nkHiddenDeref, nkDerefExpr}: o = o[0]
+      let r = e.objTmp("PyObject_GetAttr(" & e.obj(o) & ", " &
+        e.konst('n', n[1].sym.name.s) & ")", n)
+      return (if isPy(n.typ): r else: e.unboxed(n.typ, r, n))
     let cls = e.fieldClass(n[0].typ, n[1].sym)
     if cls != nil:
       # (a class's field: in its struct, through the object)
@@ -1378,7 +1402,25 @@ proc assignInto(e: var Emitter; dst: string; t: PType; src: PNode) =
     else:
       e.ln dst & " = " & e.expr(src) & ";"
 
+proc pyField(e: Emitter; n: PNode): (PNode, PSym) =
+  ## A Python class's attribute that `n` is: the object and the field.
+  var n = n
+  if n.kind == nkHiddenAddr: n = n[0]
+  if n.kind == nkDotExpr and n[1].kind == nkSym and n[1].sym.kind == skField and
+      e.pyClassOf(n[0].typ) != nil:
+    var o = n[0]
+    if o.kind in {nkHiddenDeref, nkDerefExpr}: o = o[0]
+    return (o, n[1].sym)
+
+proc setAttr(e: var Emitter; o: PNode; f: PSym; value: string; n: PNode) =
+  e.chk("PyObject_SetAttr(" & e.obj(o) & ", " & e.konst('n', f.name.s) & ", " &
+    value & ") < 0", n)
+
 proc assign(e: var Emitter; dst, src: PNode) =
+  let (o, f) = e.pyField(dst)
+  if f != nil:
+    e.setAttr(o, f, (if isPy(f.typ): e.stored(src, f.typ) else: e.obj(src)), dst)
+    return
   e.assignInto(e.expr(dst), dst.typ, src)
 
 proc condValue(e: var Emitter; n: PNode): string =
@@ -2033,7 +2075,20 @@ proc stmt0(e: var Emitter; n: PNode) =
       let c = e.expr(n[0])
       if not isPy(n[0].typ) and not c.startsWith("__ntc_c"): e.ln "(void)" & c & ";"
   of nkCallKinds:
-    if n[0].kind == nkSym and n[0].sym.magic in {mInc, mDec}:
+    if n[0].kind == nkSym and (n[0].sym.magic in {mInc, mDec} or
+        n[0].sym.name.s in ["+=", "-=", "*=", "/="] and fromSystem(n[0].sym)) and
+        e.pyField(n[1])[1] != nil:
+      # (an attribute's: read, worked out, and set)
+      let (o, f) = e.pyField(n[1])
+      let op = case n[0].sym.magic
+               of mInc: "+"
+               of mDec: "-"
+               else: n[0].sym.name.s[0 .. 0]
+      let v = "(" & e.expr(if n[1].kind == nkHiddenAddr: n[1][0] else: n[1]) &
+        " " & op & " " &
+        (if n.len > 2: e.expr(n[2]) else: "1") & ")"
+      e.setAttr(o, f, e.objTmp(e.box(f.typ, v, n), n), n)
+    elif n[0].kind == nkSym and n[0].sym.magic in {mInc, mDec}:
       let op = if n[0].sym.magic == mInc: " += " else: " -= "
       e.ln e.expr(n[1]) & op & (if n.len > 2: e.expr(n[2]) else: "1") & ";"
     elif n[0].kind == nkSym and n[0].sym.name.s in ["+=", "-=", "*=", "/="] and
@@ -2568,6 +2623,7 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
   for c in e.classes:
     e.classStruct(c)
     e.fn.lines.add e.classInit(c)
+  for c in e.pyClasses: e.fn.lines.add e.pyClassInit(c, procs)
   for s in starts:
     if s.kind == skProc:
       if s.id in e.fallible:
@@ -2594,7 +2650,9 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
     if s.isGenericRoutine or s.ast[genericParamsPos].kind != nkEmpty:
       continue   # (made for each use)
     e.emitProc(s)
-    if specialName(s).len > 0 and e.methodClass(s) != nil:
+    if e.pyMethodClass(s) != nil:
+      e.emitWrapper(s, register = false)   # (its class's: see `pyClassInit`)
+    elif specialName(s).len > 0 and e.methodClass(s) != nil:
       e.methodClass(s).specials[specialName(s)] = s
       e.emitWrapper(s, register = false)   # (what the type's slot calls)
     elif e.methodClass(s) != nil and (s.hasPragma(["property"]) or

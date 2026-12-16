@@ -36,12 +36,16 @@ proc fieldClass(e: Emitter; t: PType; f: PSym): ClassInfo =
 proc fieldAccess(e: Emitter; cls: ClassInfo; o: string; f: PSym): string =
   "__ntc_D_" & cls.mang & "(" & o & ")->" & fieldName(f)
 
+proc pyClassOf(e: Emitter; t: PType): PyClassInfo
+
 proc classObj(e: var Emitter; t: PType; n: PNode): string =
   ## A class as a C value: one of the module's, Python's builtin or one of
   ## its exceptions.
   let t = t.skipTypes({tyTypeDesc, tyGenericInst, tyAlias})
   let c = e.classOfType(t)
   if c != nil: return c.tyVar
+  let pc = e.pyClassOf(t)
+  if pc != nil: return pc.tyVar
   let b = builtinOf(t)
   if b.len > 0: return typeObj(b)
   e.excClass(t, n)
@@ -61,6 +65,44 @@ proc checked(e: var Emitter; o: string; t: PType; n: PNode) =
   if tp.len > 0:
     e.chk((if exact: "__ntc_exacttest(" else: "__ntc_typetest(") & o & ", " &
       tp & ") < 0", n)
+
+proc pyClassOf(e: Emitter; t: PType): PyClassInfo =
+  ## The Python class of the module's that `t` is, or nil.
+  if t == nil: return nil
+  var s = t.skipTypes({tyGenericInst, tyAlias, tySink, tyVar, tyLent, tyOwned})
+  if s.kind == tyRef: s = s.elementType.skipTypes({tyGenericInst, tyAlias})
+  if s.kind != tyObject: return nil
+  e.pyClassByObj.getOrDefault(s.id)
+
+proc pyMethodClass(e: Emitter; s: PSym): PyClassInfo =
+  ## The Python class `s` is a method of (its first parameter is `self`).
+  let t = s.typ
+  if t == nil or t.n == nil or t.n.len < 2 or t.n[1].kind != nkSym: return nil
+  if t.n[1].sym.name.s != "self": return nil
+  e.pyClassOf(t.n[1].sym.typ)
+
+proc pyClassNames(source: PNode; valued: var seq[PNode]): HashSet[string] =
+  ## The names of the module's `{.pyclass.}`es; `valued`, their attributes
+  ## with values (class attributes, which Nim's type has not).
+  proc walk(n: PNode; acc: var HashSet[string]; valued: var seq[PNode]) =
+    if n.kind == nkTypeDef and n[0].kind == nkPragmaExpr:
+      var py = false
+      for p in n[0][1]:
+        let k = if p.kind in {nkExprColonExpr, nkCall}: p[0] else: p
+        if k.kind == nkIdent and k.ident.s == "pyclass": py = true
+      if py:
+        var name = n[0][0]
+        if name.kind == nkPostfix: name = name[1]
+        if name.kind == nkIdent: acc.incl name.ident.s
+        proc defs(n: PNode; valued: var seq[PNode]) =
+          if n.kind == nkIdentDefs:
+            if n[^1].kind != nkEmpty: valued.add n
+          else:
+            for i in 0 ..< n.safeLen: defs(n[i], valued)
+        defs(n[^1], valued)
+      return
+    for i in 0 ..< n.safeLen: walk(n[i], acc, valued)
+  walk(source, result, valued)
 
 proc fieldPragmas(source: PNode): Table[string, seq[string]] =
   ## The pragmas of each field of the module's types (`Type.field`), as the
@@ -91,16 +133,30 @@ proc fieldPragmas(source: PNode): Table[string, seq[string]] =
 proc findClasses(e: var Emitter; symbols: seq[PSym]; source: PNode) =
   ## The module's classes, each after its base, with their fields.
   let pragmas = fieldPragmas(source)
+  var valued: seq[PNode]
+  let pyNames = pyClassNames(source, valued)
+  if valued.len > 0:
+    e.fail(valued[0], "a Python class's attribute with a value is not done yet")
   var found: seq[ClassInfo]
+  var pyFound: seq[PyClassInfo]
   for s in symbols:
     if s.kind != skType or s.typ == nil or s.typ.kind != tyRef: continue
     let obj = s.typ.elementType.skipTypes({tyGenericInst, tyAlias})
     if obj.kind != tyObject or (obj.sym != nil and sfImportc in obj.sym.flags):
       continue
+    if s.name.s in pyNames:
+      let c = PyClassInfo(obj: obj, name: s.name.s,
+        tyVar: "__ntc_pc_" & mangle(e.modName) & "_" & mangle(s.name.s))
+      if obj.n != nil:
+        for f in obj.n:
+          if f.kind == nkSym: c.fields.add f.sym
+      e.pyClassByObj[obj.id] = c
+      pyFound.add c
+      continue
     var base = obj.baseClass
     if base != nil:
       base = base.skipTypes({tyGenericInst, tyAlias, tyRef, tyPtr})
-    if base != nil and base.sym != nil and base.sym.name.s == "PyObject":
+    if base != nil and base.sym != nil and base.sym.name.s in ["PyObject", "PyObject:ObjectType"]:
       continue   # (a Python class, `{.pyclass.}`: not done yet)
     let c = ClassInfo(t: s.typ, obj: obj, name: s.name.s,
       mang: mangle(e.modName) & "_" & mangle(s.name.s))
@@ -115,6 +171,20 @@ proc findClasses(e: var Emitter; symbols: seq[PSym]; source: PNode) =
   for c in found:
     let b = c.obj.baseClass
     if b != nil: c.base = e.classOfType(b)
+  for c in pyFound:
+    let b = c.obj.baseClass
+    if b == nil: continue
+    let bs = b.skipTypes({tyGenericInst, tyAlias, tyRef, tyPtr})
+    if bs.sym != nil and bs.sym.name.s in ["PyObject", "PyObject:ObjectType"]: continue
+    c.base = e.pyClassOf(b)
+    if c.base == nil: c.baseExc = e.excClass(b, nil)
+  proc pyDepth(c: PyClassInfo): int =
+    var c = c.base
+    while c != nil:
+      inc result
+      c = c.base
+  pyFound.sort(proc (a, b: PyClassInfo): int = cmp(pyDepth(a), pyDepth(b)))
+  e.pyClasses = pyFound
   # (a base first)
   proc depth(c: ClassInfo): int =
     var c = c.base
@@ -198,14 +268,20 @@ proc specialName(s: PSym): string =
       "__" & name[1 .. ^1] & "__"
     else: ""
 
-proc specialCall(e: var Emitter; n: PNode; s: PSym): string =
-  ## A call of a class's special method from Nim: Python's operation (as
-  ## the translator writes it: `len(x)`, `x[i]`, `str(x)`), which finds a
-  ## subclass's.
+proc pyMethodName(s: PSym): string =
+  ## A Python class's proc's name in its class.
+  if s.name.s == "=init": "__init__"
+  elif specialName(s).len > 0: specialName(s)
+  else: s.name.s
+
+proc specialCall(e: var Emitter; n: PNode; s: PSym; name: string): string =
+  ## A call of a class's special method from Nim, or of a Python class's
+  ## method: Python's (as the translator writes it: `len(x)`, `x[i]`,
+  ## `x.f()`), which finds a subclass's.
   var args: seq[string]
   for i in 1 ..< n.len:
     if not isMarker(n[i].typ): args.add e.obj(n[i])
-  let r = e.objTmp("PyObject_VectorcallMethod(" & e.konst('n', specialName(s)) &
+  let r = e.objTmp("PyObject_VectorcallMethod(" & e.konst('n', name) &
     ", (PyObject *[]){" & args.join(", ") & "}, " & $args.len & ", NULL)", n)
   let ret = s.typ.returnType
   if ret.isVoid: ""
@@ -561,4 +637,77 @@ proc classInit(e: var Emitter; c: ClassInfo): seq[string] =
   result.add "  __ntc_off_" & c.mang & " = __ntc_data_offset(" & T & ");"
   result.add "  if (__ntc_off_" & c.mang & " < 0) return -1;"
   result.add "  if (PyDict_SetItem(__ntc_d, " & e.konst('n', c.name) & ", " & T &
+    ") < 0) return -1;"
+
+proc autoInit(e: var Emitter; c: PyClassInfo): string =
+  ## The `__init__` the translator writes for a plain Python class of only
+  ## fields: each field from its argument, converted as a def function's.
+  let w = "__ntc_ai_" & c.tyVar[9 .. ^1]
+  var names = @["&" & e.konst('n', "self")]
+  for f in c.fields: names.add "&" & e.konst('n', f.name.s)
+  let n = names.len
+  var L = @["static PyObject **const " & w & "_names[] = {" & names.join(", ") & "};",
+    "static PyObject *" & w & "(PyObject *__ntc_f, PyObject *const *__ntc_args, Py_ssize_t __ntc_nargs, PyObject *__ntc_kwnames) {",
+    "  PyObject *a[" & $n & "];",
+    "  if (__ntc_parse(\"__init__\", __ntc_args, __ntc_nargs, __ntc_kwnames, " & w &
+      "_names, 0, " & $n & ", 0, " & cstr(repeat('1', n)) & ", a, NULL, NULL) < 0) goto err;"]
+  for i, f in c.fields:
+    let o = "a[" & $(i + 1) & "]"
+    let k = e.konst('n', f.name.s)
+    if isPy(f.typ):
+      let (tp, _) = e.typeTest(f.typ)
+      if tp.len > 0:
+        L.add "  if (__ntc_argtest(" & o & ", " & tp & ", 0, " & cstr(f.name.s) & ") < 0) goto err;"
+      L.add "  if (PyObject_SetAttr(a[0], " & k & ", " & o & ") < 0) goto err;"
+    else:
+      L.add "  { " & e.decl(f.typ, "x", f.ast) & "; PyObject *v;"
+      L.add "    " & e.unbox(f.typ, o, "x", "goto err", f.ast)
+      L.add "    v = " & e.box(f.typ, "x", f.ast) & ";"
+      L.add "    if (!v || PyObject_SetAttr(a[0], " & k & ", v) < 0) { Py_XDECREF(v); goto err; }"
+      L.add "    Py_DECREF(v); }"
+  L.add "  Py_RETURN_NONE;"
+  L.add "  err:;"
+  L.add "  __ntc_traceback(\"__init__\", " & $e.srcLine(c.obj.sym.info) & ");"
+  L.add "  return NULL;"
+  L.add "}"
+  e.bodies.add L.join("\n")
+  w
+
+proc pyClassInit(e: var Emitter; c: PyClassInfo; procs: seq[PSym]): seq[string] =
+  ## Makes the class, as the module starts, as Python does a `class`
+  ## statement: its namespace prepared, its functions put in it.
+  var members: seq[(string, string)]   # (name, its function's wrapper)
+  var hasInit = false
+  for s in procs:
+    if e.pyMethodClass(s) != c: continue
+    if s.hasPragma(["property"]) or s.name.s.endsWith("=") and
+        s.name.s notin ["[]="]:
+      e.fail(s.ast, "a Python class's property is not done yet")
+    let name = pyMethodName(s)
+    if name == "__init__": hasInit = true
+    members.add (name, e.procName(s).replace("__ntc_f_", "__ntc_w_"))
+  if not hasInit and c.base == nil and c.baseExc.len == 0 and c.fields.len > 0:
+    members.add ("__init__", e.autoInit(c))
+  let bases = if c.base != nil: "PyTuple_Pack(1, " & c.base.tyVar & ")"
+              elif c.baseExc.len > 0: "PyTuple_Pack(1, " & c.baseExc & ")"
+              else: "PyTuple_New(0)"
+  e.globals.add "static PyObject *" & c.tyVar & ";"
+  result.add "  { PyObject *bases = " & bases & ", *meta, *ns, *res, *kw, *cls = NULL;"
+  result.add "    if (!bases) return -1;"
+  result.add "    if (__ntc_class_prepare(" & e.konst('n', c.name) & ", " &
+    e.konst('s', c.name) & ", bases, NULL, &meta, &ns, &res, &kw) == 0) {"
+  result.add "      do {"
+  for (name, w) in members:
+    result.add "        { PyObject *f = __ntc_func_new(" & w & ", " & e.konst('n', name) &
+      ", " & e.konst('s', c.name & "." & name) & ", NULL, NULL);"
+    result.add "          if (!f || PyObject_SetItem(ns, " & e.konst('n', name) &
+      ", f) < 0) { Py_XDECREF(f); break; }"
+    result.add "          Py_DECREF(f); }"
+  result.add "        cls = __ntc_class_finish(" & e.konst('n', c.name) & ", meta, ns, res, kw);"
+  result.add "      } while (0);"
+  result.add "    }"
+  result.add "    Py_DECREF(bases); Py_XDECREF(meta); Py_XDECREF(ns); Py_XDECREF(res); Py_XDECREF(kw);"
+  result.add "    if (!cls) return -1;"
+  result.add "    " & c.tyVar & " = cls; }"
+  result.add "  if (PyDict_SetItem(__ntc_d, " & e.konst('n', c.name) & ", " & c.tyVar &
     ") < 0) return -1;"
