@@ -1023,7 +1023,14 @@ proc genClass(g: Gen; cls: ClassInfo; node: Stmt) =
       lines.add "      if (!r || r == Py_NotImplemented) return r;"
       lines.add "      t = PyObject_IsTrue(r);\n      Py_DECREF(r);"
       lines.add "      if (t < 0) return NULL;\n      return PyBool_FromLong(!t);\n    }"
-    lines.add "    default: Py_RETURN_NOTIMPLEMENTED;\n  }\n}"
+    if cls.base != nil:
+      # (the others are the base's, as Cython has it)
+      lines.add "    default: {"
+      lines.add "      richcmpfunc f = (richcmpfunc)PyType_GetSlot((PyTypeObject *)" &
+        tyVar(cls.base) & ", Py_tp_richcompare);"
+      lines.add "      if (f) return f(o, x, op);"
+      lines.add "      Py_RETURN_NOTIMPLEMENTED;\n    }\n  }\n}"
+    else: lines.add "    default: Py_RETURN_NOTIMPLEMENTED;\n  }\n}"
     slots.add "{Py_tp_richcompare, __ntc_sl_" & mang & "__rich}"
   if has("__getbuffer__"):
     lines.add "static int __ntc_sl_" & mang & "__getbuffer__(PyObject *o, Py_buffer *view, int flags) {"

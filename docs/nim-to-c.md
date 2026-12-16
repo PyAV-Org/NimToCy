@@ -228,7 +228,11 @@ Stage 0 lists them and picks one for each.
    are a vtable per class, its base's slots first; a cpdef one checks
    for a Python subclass's method of its name, and a slot's methods may
    all raise if one may. Properties, and `name=` setters, are getsets.
-   Still to do: special methods, Python classes.
+   Special methods (the `specials` case) fill the type's slots, each
+   calling the method's Python function as the C backend's do; Nim's
+   call of one is Python's operation, as the translator writes it, so a
+   subclass's is found. Still to do: `items` (`__iter__`), the buffer
+   protocol, descriptors, `pow`, Python classes.
 4. **Iterators and closures.** Generators; closures over locals; lambdas.
 5. **Modules.** Imports between modules: C functions and types, imported
    at module start as today. PyAV builds.

@@ -179,6 +179,167 @@ proc addProperty(e: var Emitter; c: ClassInfo; s: PSym) =
   if i == c.props.len: c.props.add (name, nil, nil)
   if setter: c.props[i].set = s else: c.props[i].get = s
 
+proc specialName(s: PSym): string =
+  ## The special method of Python's that a class's proc is, as the
+  ## translator names it, or "".
+  if s.typ == nil or s.typ.n == nil: return ""
+  let np = s.typ.n.len - 1
+  let name = s.name.s
+  case name
+  of "$": (if np == 1: "__str__" else: "")
+  of "len": (if np == 1: "__len__" else: "")
+  of "[]": (if np == 2: "__getitem__" else: "")
+  of "[]=": (if np == 3: "__setitem__" else: "")
+  of "=del": (if np == 2: "__delitem__" else: "")
+  of "contains": (if np == 2: "__contains__" else: "")
+  of "=init", "=cinit", "=destroy": ""
+  else:
+    if name.len > 1 and name[0] == '=' and name[1] in IdentStartChars:
+      "__" & name[1 .. ^1] & "__"
+    else: ""
+
+proc specialCall(e: var Emitter; n: PNode; s: PSym): string =
+  ## A call of a class's special method from Nim: Python's operation (as
+  ## the translator writes it: `len(x)`, `x[i]`, `str(x)`), which finds a
+  ## subclass's.
+  var args: seq[string]
+  for i in 1 ..< n.len:
+    if not isMarker(n[i].typ): args.add e.obj(n[i])
+  let r = e.objTmp("PyObject_VectorcallMethod(" & e.konst('n', specialName(s)) &
+    ", (PyObject *[]){" & args.join(", ") & "}, " & $args.len & ", NULL)", n)
+  let ret = s.typ.returnType
+  if ret.isVoid: ""
+  elif isPy(ret): r
+  else: e.unboxed(ret, r, n)
+
+const
+  unarySlots = {"__repr__": "Py_tp_repr", "__str__": "Py_tp_str",
+    "__int__": "Py_nb_int", "__float__": "Py_nb_float",
+    "__index__": "Py_nb_index", "__neg__": "Py_nb_negative",
+    "__pos__": "Py_nb_positive", "__abs__": "Py_nb_absolute",
+    "__invert__": "Py_nb_invert"}
+  binarySlots = {"add": "Py_nb_add", "sub": "Py_nb_subtract",
+    "mul": "Py_nb_multiply", "truediv": "Py_nb_true_divide",
+    "floordiv": "Py_nb_floor_divide", "mod": "Py_nb_remainder",
+    "lshift": "Py_nb_lshift", "rshift": "Py_nb_rshift", "and": "Py_nb_and",
+    "or": "Py_nb_or", "xor": "Py_nb_xor",
+    "matmul": "Py_nb_matrix_multiply"}
+  richOps = {"__lt__": "Py_LT", "__le__": "Py_LE", "__eq__": "Py_EQ",
+    "__ne__": "Py_NE", "__gt__": "Py_GT", "__ge__": "Py_GE"}
+
+proc specialSlots(e: var Emitter; c: ClassInfo; L, slots: var seq[string]) =
+  ## The type's slots of its special methods: each calls the method's
+  ## Python function (its arguments checked and converted as a call's
+  ## are), as the C backend's do.
+  let m = c.mang
+  var done: HashSet[string]
+  var wrappers: Table[string, string]
+  for name, s in c.specials:
+    wrappers[name] = e.procName(s).replace("__ntc_f_", "__ntc_w_")
+  proc has(name: string): bool = name in wrappers
+  proc w(name: string): string =
+    done.incl name
+    wrappers[name]
+  for (name, slot) in unarySlots:
+    if has(name):
+      L.add "static PyObject *__ntc_sl_" & m & name & "(PyObject *o) { return " &
+        w(name) & "(o, NULL, 0, NULL); }"
+      slots.add "{" & slot & ", __ntc_sl_" & m & name & "}"
+  if has("__call__"):
+    L.add "static PyObject *__ntc_sl_" & m & "__call__(PyObject *o, PyObject *a, PyObject *k) {"
+    L.add "  return __ntc_call_td(" & w("__call__") & ", o, a, k);\n}"
+    slots.add "{Py_tp_call, __ntc_sl_" & m & "__call__}"
+  if has("__hash__"):
+    L.add "static Py_hash_t __ntc_sl_" & m & "__hash__(PyObject *o) {"
+    L.add "  PyObject *r = " & w("__hash__") & "(o, NULL, 0, NULL);\n  Py_hash_t h;"
+    L.add "  if (!r) return -1;"
+    L.add "  h = PyLong_AsSsize_t(r);"
+    L.add "  if (h == -1 && PyErr_Occurred()) { PyErr_Clear(); h = PyObject_Hash(r); }"
+    L.add "  Py_DECREF(r);\n  return h == -1 && !PyErr_Occurred() ? -2 : h;\n}"
+    slots.add "{Py_tp_hash, __ntc_sl_" & m & "__hash__}"
+  elif has("__eq__"):
+    slots.add "{Py_tp_hash, PyObject_HashNotImplemented}"
+  if has("__len__"):
+    L.add "static Py_ssize_t __ntc_sl_" & m & "__len__(PyObject *o) {"
+    L.add "  PyObject *r = " & w("__len__") & "(o, NULL, 0, NULL);\n  Py_ssize_t n;"
+    L.add "  if (!r) return -1;\n  n = PyLong_AsSsize_t(r);\n  Py_DECREF(r);\n  return n;\n}"
+    slots.add "{Py_sq_length, __ntc_sl_" & m & "__len__}"
+    slots.add "{Py_mp_length, __ntc_sl_" & m & "__len__}"
+  if has("__bool__"):
+    L.add "static int __ntc_sl_" & m & "__bool__(PyObject *o) {"
+    L.add "  PyObject *r = " & w("__bool__") & "(o, NULL, 0, NULL);\n  int t;"
+    L.add "  if (!r) return -1;\n  t = PyObject_IsTrue(r);\n  Py_DECREF(r);\n  return t;\n}"
+    slots.add "{Py_nb_bool, __ntc_sl_" & m & "__bool__}"
+  if has("__getitem__"):
+    L.add "static PyObject *__ntc_sl_" & m & "__getitem__(PyObject *o, PyObject *k) { return " &
+      w("__getitem__") & "(o, &k, 1, NULL); }"
+    L.add "static PyObject *__ntc_sl_" & m & "__sq_item(PyObject *o, Py_ssize_t i) {"
+    L.add "  PyObject *k = PyLong_FromSsize_t(i), *r;\n  if (!k) return NULL;"
+    L.add "  r = " & w("__getitem__") & "(o, &k, 1, NULL);\n  Py_DECREF(k);\n  return r;\n}"
+    slots.add "{Py_mp_subscript, __ntc_sl_" & m & "__getitem__}"
+    slots.add "{Py_sq_item, __ntc_sl_" & m & "__sq_item}"
+  if has("__setitem__") or has("__delitem__"):
+    L.add "static int __ntc_sl_" & m & "__setitem__(PyObject *o, PyObject *k, PyObject *v) {"
+    L.add "  PyObject *r;"
+    if has("__setitem__"):
+      L.add "  if (v) { PyObject *a[2] = {k, v}; r = " & w("__setitem__") & "(o, a, 2, NULL); }"
+    else:
+      L.add "  if (v) { PyErr_Format(PyExc_TypeError, \"%T object does not support item assignment\", o); return -1; }"
+    if has("__delitem__"):
+      L.add "  else r = " & w("__delitem__") & "(o, &k, 1, NULL);"
+    else:
+      L.add "  else { PyErr_Format(PyExc_TypeError, \"%T object does not support item deletion\", o); return -1; }"
+    L.add "  if (!r) return -1;\n  Py_DECREF(r);\n  return 0;\n}"
+    slots.add "{Py_mp_ass_subscript, __ntc_sl_" & m & "__setitem__}"
+  if has("__contains__"):
+    L.add "static int __ntc_sl_" & m & "__contains__(PyObject *o, PyObject *k) {"
+    L.add "  PyObject *r = " & w("__contains__") & "(o, &k, 1, NULL);\n  int t;"
+    L.add "  if (!r) return -1;\n  t = PyObject_IsTrue(r);\n  Py_DECREF(r);\n  return t;\n}"
+    slots.add "{Py_sq_contains, __ntc_sl_" & m & "__contains__}"
+  for (stem, slot) in binarySlots:
+    let (l, r, i) = ("__" & stem & "__", "__r" & stem & "__", "__i" & stem & "__")
+    if has(l) or has(r):
+      L.add "static PyObject *__ntc_sl_" & m & l & "(PyObject *a, PyObject *b) {"
+      if has(l):
+        L.add "  if (PyObject_TypeCheck(a, (PyTypeObject *)" & c.tyVar & ")) {"
+        L.add "    PyObject *r = " & w(l) & "(a, &b, 1, NULL);"
+        L.add "    if (r != Py_NotImplemented) return r;\n    Py_DECREF(r);\n  }"
+      if has(r):
+        L.add "  if (PyObject_TypeCheck(b, (PyTypeObject *)" & c.tyVar & ")) return " &
+          w(r) & "(b, &a, 1, NULL);"
+      L.add "  Py_RETURN_NOTIMPLEMENTED;\n}"
+      slots.add "{" & slot & ", __ntc_sl_" & m & l & "}"
+    if has(i):
+      L.add "static PyObject *__ntc_sl_" & m & i & "(PyObject *a, PyObject *b) { return " &
+        w(i) & "(a, &b, 1, NULL); }"
+      slots.add "{" & slot.replace("Py_nb_", "Py_nb_inplace_") & ", __ntc_sl_" & m & i & "}"
+  var rich = false
+  for (name, _) in richOps: rich = rich or has(name)
+  if rich:
+    L.add "static PyObject *__ntc_sl_" & m & "__rich(PyObject *o, PyObject *x, int op) {"
+    L.add "  switch (op) {"
+    for (name, op) in richOps:
+      if has(name):
+        L.add "    case " & op & ": return " & w(name) & "(o, &x, 1, NULL);"
+    if has("__eq__") and not has("__ne__"):
+      L.add "    case Py_NE: {"
+      L.add "      PyObject *r = " & w("__eq__") & "(o, &x, 1, NULL);\n      int t;"
+      L.add "      if (!r || r == Py_NotImplemented) return r;"
+      L.add "      t = PyObject_IsTrue(r);\n      Py_DECREF(r);"
+      L.add "      if (t < 0) return NULL;\n      return PyBool_FromLong(!t);\n    }"
+    if c.base != nil:
+      # (the others are the base's, as Cython has it)
+      L.add "    default: {"
+      L.add "      richcmpfunc f = (richcmpfunc)PyType_GetSlot((PyTypeObject *)" &
+        c.base.tyVar & ", Py_tp_richcompare);"
+      L.add "      if (f) return f(o, x, op);"
+      L.add "      Py_RETURN_NOTIMPLEMENTED;\n    }\n  }\n}"
+    else: L.add "    default: Py_RETURN_NOTIMPLEMENTED;\n  }\n}"
+    slots.add "{Py_tp_richcompare, __ntc_sl_" & m & "__rich}"
+  for name, s in c.specials:
+    if name notin done:
+      e.fail(s.ast, "the special method " & name & " is not done yet")
+
 proc needsGc(c: ClassInfo): bool =
   ## Whether the class, or a base, holds objects: only such a class is the
   ## collector's, as in Cython.
@@ -294,6 +455,7 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
   else: L.add "  __ntc_dealloc_" & c.base.mang & "(o);"
   L.add "}"
   slots.add "{Py_tp_dealloc, __ntc_dealloc_" & m & "}"
+  e.specialSlots(c, L, slots)
   # the fields Python sees: `{.readonly.}`, and `{.public.}`, which it sets
   var gdefs: seq[string]
   for i, f in c.fields:

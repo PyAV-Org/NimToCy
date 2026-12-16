@@ -59,6 +59,7 @@ type
     slots: seq[PSym]            ## its vtable: the `method` that starts each
     impls: seq[PSym]            ## and the one of each that it calls
     props: seq[tuple[name: string; get, set: PSym]]   ## its properties
+    specials: Table[string, PSym]   ## its special methods, by Python's name
 
   Emitter = object
     conf: ConfigRef
@@ -1084,6 +1085,8 @@ proc expr(e: var Emitter; n: PNode): string =
       if n.len != 2: e.fail(n, "a converter of " & $(n.len - 1) & " arguments")
       return e.convert(n[1], n.typ, n)
     if s.kind == skMethod: return e.methodCall(n, s)
+    if specialName(s).len > 0 and e.methodClass(s) != nil:
+      return e.specialCall(n, s)
     if e.dotCalled(n) and n.len >= 2 and isPy(n[1].typ) and
         not isClass(n[1].typ):
       # (`x.f()` of a Python object is its method, as the translator writes
@@ -2431,6 +2434,9 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
         not s.isGenericRoutine and s.ast[genericParamsPos].kind == nkEmpty:
       procs.add s
   e.findClasses(symbols, source)
+  for s in symbols:
+    if s.kind == skIterator and s.name.s == "items" and e.methodClass(s) != nil:
+      e.fail(s.ast, "a class's `items` (`__iter__`) is not done yet")
   for s in procs:
     let c = e.methodClass(s)
     if c == nil: continue
@@ -2467,7 +2473,10 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
     if s.isGenericRoutine or s.ast[genericParamsPos].kind != nkEmpty:
       continue   # (made for each use)
     e.emitProc(s)
-    if e.methodClass(s) != nil and (s.hasPragma(["property"]) or
+    if specialName(s).len > 0 and e.methodClass(s) != nil:
+      e.methodClass(s).specials[specialName(s)] = s
+      e.emitWrapper(s, register = false)   # (what the type's slot calls)
+    elif e.methodClass(s) != nil and (s.hasPragma(["property"]) or
         s.hasPragma(["def"]) and s.name.s.len > 1 and s.name.s.endsWith("=") and
         s.name.s notin ["[]=", "=init", "=cinit", "=destroy"]):
       e.addProperty(e.methodClass(s), s)
