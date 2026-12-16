@@ -272,7 +272,22 @@ Stage 0 lists them and picks one for each.
    one a nested `def` declares `nonlocal`. Not done: a closure in a
    closure, one over a loop's variable or `result`, and nested iterators.
 5. **Modules.** Imports between modules: C functions and types, imported
-   at module start as today. PyAV builds.
+   at module start as today. PyAV builds. Done so far: `nimc` takes
+   folders and checks its files as nimtocy's check does, the modules of an
+   import cycle as one (each file's symbols are those from its lines). A
+   module calls another's procs through the C functions it exports (by
+   name and parameter types, checked by their C signature), and uses
+   another's classes through their structs, its type imported as it
+   starts (`__ntc_import_type`, which checks the struct's size); a
+   subclass takes its base's slots and the base's vtable. A class whose
+   base is local is made before the module imports the others, so the
+   modules of a cycle find each other's. Which procs may raise is worked
+   out over the whole run. The `mods_*`, `ring_*`, `shapes`/`tiles` and
+   `cnums` groups test it, and `idioms` the Python and C that PyAV
+   writes. Still to do, as PyAV's files show: sets and C callbacks as
+   types, a C string or array given to Python, Python classes of other
+   modules and exceptions as bases, decorators with arguments, `pyUnpack`
+   and more of cy.nim's dynamic forms.
 6. **Switch.** PyAV's 3.15 abi3t wheel uses `nimc`. The current C backend
    (`--c`) is retired once `nimc` covers what it does.
 
