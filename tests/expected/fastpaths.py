@@ -251,3 +251,48 @@ def grown(a: list, b: bytes):
 
 def absOf(i: cython.Py_ssize_t, f: cython.double):
     return (abs(i), abs(f), abs(-3))
+
+
+def setOf(n: cython.Py_ssize_t) -> cython.Py_ssize_t:
+    i: cython.Py_ssize_t
+    s = {cython.cmod(i, 4) for i in range(n)}
+    return len(s)
+
+
+def sortedOf(xs: list):
+    ys = list(xs)
+    ys.sort()
+    return ys
+
+
+def counted3(xs: list) -> cython.Py_ssize_t:
+    return cython.cast(cython.Py_ssize_t, xs.count(3))
+
+
+def counted3o(f: object) -> cython.Py_ssize_t:
+    xs: list = f()
+    return cython.cast(cython.Py_ssize_t, xs.count(3))
+
+
+def upperOf(s: str):
+    return s.upper()
+
+
+def missing(s: str):
+    return s.nosuch()
+
+
+def madeOf(o: object):
+    return (list(o), tuple(o), len(set(o)))
+
+
+def scaled(o: object):
+    return o * 1.5
+
+
+def splitOf(s: str | None, sep: str | None):
+    return s.split(sep)
+
+
+def startsHe(s: str | None) -> c_bool:
+    return s.startswith("he")

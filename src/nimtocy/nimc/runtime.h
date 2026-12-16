@@ -92,8 +92,15 @@ typedef PyObject *(*__ntc_fastfn)(PyObject *, PyObject *const *, Py_ssize_t, PyO
 /* ---- integers ------------------------------------------------------- */
 
 #define __NTC_SIGNED(T) (((T)-1) < (T)1)
-#define __NTC_FROM_INT(T, x) (__NTC_SIGNED(T) ? PyLong_FromLongLong((long long)(x)) \
-  : PyLong_FromUnsignedLongLong((unsigned long long)(x)))
+/* (PyLong_FromSsize_t of any that it holds: it is the quickest, of small
+   ints most, in 3.15) */
+#define __NTC_FROM_INT(T, x) \
+  ((__NTC_SIGNED(T) ? sizeof(T) <= sizeof(Py_ssize_t) : sizeof(T) < sizeof(Py_ssize_t)) \
+   ? PyLong_FromSsize_t((Py_ssize_t)(x)) \
+   : __NTC_SIGNED(T) ? PyLong_FromLongLong((long long)(x)) \
+   : PyLong_FromUnsignedLongLong((unsigned long long)(x)))
+#define __NTC_FROM_LL(x) __NTC_FROM_INT(long long, x)
+#define __NTC_FROM_ULL(x) __NTC_FROM_INT(unsigned long long, x)
 
 /* Methods of a str and a dict that C does in one call, as Cython has them.
    Any other object (a subclass, or None) is asked for its method by name,
@@ -111,12 +118,15 @@ static PyObject *__ntc_callm(PyObject *name, PyObject *o, PyObject *a, PyObject 
   return PyObject_VectorcallMethod(name, v, 1 + (a != NULL) + (b != NULL), NULL);
 }
 
-/* (x_str: x is a str literal, which needs no look) */
+/* A str's methods, of a str and arguments that nimc has for `str`s (which
+   Cython calls at once too: a `str` of its is one, of no look). None's
+   is Python's AttributeError; the PyUnicode_ functions refuse any other
+   object that is no str. (x_str: x is a literal, of no look either) */
 static inline int __ntc_str_tailmatch(PyObject *s, PyObject *x, int x_str, int dir,
                                       PyObject *name) {
   PyObject *r;
   int t;
-  if (PyUnicode_CheckExact(s) && (x_str || PyUnicode_Check(x)))
+  if (s != Py_None && (x_str || PyUnicode_Check(x)))   /* (x: or a tuple) */
     return (int)PyUnicode_Tailmatch(s, x, 0, PY_SSIZE_T_MAX, dir);
   r = __ntc_callm(name, s, x, NULL);
   if (!r) return -1;
@@ -130,7 +140,7 @@ static inline Py_ssize_t __ntc_str_find(PyObject *s, PyObject *x, int x_str, int
                                          PyObject *name) {
   PyObject *r;
   Py_ssize_t n;
-  if (PyUnicode_CheckExact(s) && (x_str || PyUnicode_Check(x))) {
+  if (s != Py_None && (x_str || PyUnicode_Check(x))) {
     if (dir == 0) {
       n = PyUnicode_Count(s, x, 0, PY_SSIZE_T_MAX);
       return n < 0 ? -2 : n;
@@ -146,20 +156,18 @@ static inline Py_ssize_t __ntc_str_find(PyObject *s, PyObject *x, int x_str, int
 }
 
 static PyObject *__ntc_str_replace(PyObject *s, PyObject *a, PyObject *b, PyObject *name) {
-  if (PyUnicode_CheckExact(s) && PyUnicode_Check(a) && PyUnicode_Check(b))
-    return PyUnicode_Replace(s, a, b, -1);
+  if (s != Py_None) return PyUnicode_Replace(s, a, b, -1);
   return __ntc_callm(name, s, a, b);
 }
 
 static PyObject *__ntc_str_joinm(PyObject *s, PyObject *xs, PyObject *name) {
-  if (PyUnicode_CheckExact(s)) return PyUnicode_Join(s, xs);
+  if (s != Py_None) return PyUnicode_Join(s, xs);
   return __ntc_callm(name, s, xs, NULL);
 }
 
-/* s.split() or s.split(sep) */
+/* s.split() or s.split(sep) (None's: as no sep) */
 static PyObject *__ntc_str_split(PyObject *s, PyObject *sep, PyObject *name) {
-  if (PyUnicode_CheckExact(s) && (!sep || PyUnicode_Check(sep)))
-    return PyUnicode_Split(s, sep, -1);
+  if (s != Py_None) return PyUnicode_Split(s, sep == Py_None ? NULL : sep, -1);
   return __ntc_callm(name, s, sep, NULL);
 }
 
@@ -386,10 +394,10 @@ static PyObject *__ntc_builtin(PyObject *name) {
   return NULL;
 }
 
-/* a builtin found as the module started, else looked up again (its
-   NameError) */
-static inline PyObject *__ntc_builtin_at(PyObject *found, PyObject *name) {
-  return found ? Py_NewRef(found) : __ntc_builtin(name);
+/* a builtin found as the module started, else looked up (its NameError),
+   and kept: a borrowed reference */
+static inline PyObject *__ntc_builtin_at(PyObject **found, PyObject *name) {
+  return *found ? *found : (*found = __ntc_builtin(name));
 }
 
 /* `import name` in a function, as it runs: the module of sys.modules, as
@@ -1052,9 +1060,9 @@ static PyObject *__ntc_add_ll(PyObject *o, long long c, int sub, int c_first) {
     int ov = 0;
     long long v = PyLong_AsLongLongAndOverflow(o, &ov);
     if (!ov && __NTC_SMALL(v))
-      return PyLong_FromLongLong(!sub ? v + c : c_first ? c - v : v - c);
+      return __NTC_FROM_LL(!sub ? v + c : c_first ? c - v : v - c);
   }
-  k = PyLong_FromLongLong(c);
+  k = __NTC_FROM_LL(c);
   if (!k) return NULL;
   if (c_first) r = sub ? PyNumber_Subtract(k, o) : PyNumber_Add(k, o);
   else r = sub ? PyNumber_Subtract(o, k) : PyNumber_Add(o, k);
@@ -1087,7 +1095,7 @@ static int __ntc_cmp_ll(PyObject *o, long long c, int op, int c_first) {
     }
     PyErr_Clear();
   }
-  k = PyLong_FromLongLong(c);
+  k = __NTC_FROM_LL(c);
   if (!k) return -1;
   r = c_first ? __ntc_cmp(k, o, op) : __ntc_cmp(o, k, op);
   Py_DECREF(k);
@@ -1909,7 +1917,8 @@ typedef struct { PyObject **dst; char kind; const char *s; Py_ssize_t n; } __ntc
 
 /* kinds: 'n' an interned name, 's' a str, 'b' bytes, 'i' an int (decimal),
    'f' a float (repr), 'B' a builtin of that name, as Cython takes one once
-   (NULL where this Python has none: see __ntc_builtin_at) */
+   (NULL where this Python has none: see __ntc_builtin_at), 'U' a builtin
+   type's method (NULL where it has none: see __ntc_call_meth) */
 static int __ntc_make_consts(__ntc_const *c) {
   for (; c->dst; c++) {
     PyObject *o = NULL;
@@ -1926,6 +1935,14 @@ static int __ntc_make_consts(__ntc_const *c) {
         if (PyObject_GetOptionalAttrString(__ntc_builtins, c->s, &o) < 0) return -1;
         *c->dst = o;
         continue;
+      case 'U': {   /* (a builtin type's method: its code, then its name) */
+        PyTypeObject *tp = c->s[0] == 's' ? &PyUnicode_Type : c->s[0] == 'l' ? &PyList_Type
+          : c->s[0] == 'd' ? &PyDict_Type : c->s[0] == 'S' ? &PySet_Type
+          : c->s[0] == 'b' ? &PyBytes_Type : &PyTuple_Type;
+        if (PyObject_GetOptionalAttrString((PyObject *)tp, c->s + 1, &o) < 0) return -1;
+        *c->dst = o;
+        continue;
+      }
       case 'T': {   /* (nimc's: a tuple of the constants made before it) */
         PyObject **const *xs = (PyObject **const *)(const void *)c->s;
         Py_ssize_t i;

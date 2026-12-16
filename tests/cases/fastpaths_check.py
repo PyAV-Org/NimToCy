@@ -149,4 +149,31 @@ else:
     raise AssertionError("no TypeError")
 assert m.grown([1], b"a") == ([1, 1, 1], b"aa")
 assert m.absOf(-4, -2.5) == (4, 2.5, 3)
+assert m.setOf(10) == 4 and m.sortedOf([3, 1, 2]) == [1, 2, 3]
+assert m.counted3([3, 1, 3]) == 2 and m.upperOf("ab") == "AB"
+class L(list):
+    def count(self, x):
+        return 99
+assert m.counted3o(lambda: [3]) == 1
+try:   # (Cython refuses the subclass; nimc calls its own method)
+    assert m.counted3o(lambda: L([3])) == 99
+except TypeError:
+    assert not m.__file__.endswith(".abi3t.so")
+try:
+    m.missing("x")
+except AttributeError:
+    pass
+else:
+    raise AssertionError("no AttributeError")
+assert m.madeOf((1, 2, 2)) == ([1, 2, 2], (1, 2, 2), 2)
+assert m.scaled(2) == 3.0 and m.scaled(2.0) == 3.0
+assert m.splitOf("a b", None) == ["a", "b"] and m.splitOf("a,b", ",") == ["a", "b"]
+assert m.startsHe("hello") and not m.startsHe("x")
+for f, args in [(m.splitOf, (None, ",")), (m.startsHe, (None,))]:
+    try:
+        f(*args)
+    except (AttributeError, TypeError):
+        pass
+    else:
+        raise AssertionError(f)
 print("fastpaths ok")

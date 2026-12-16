@@ -134,3 +134,28 @@ proc grown(a: PyList; b: PyBytes): PyTuple {.def.} =
 
 # Nim's `abs` of a C number: C's
 proc absOf(i: int; f: float): PyTuple {.def.} = (abs(i), abs(f), abs(-3'i32))
+
+# a builtin's method: C's (`add` of a set, `sort` of a list), or its type's
+# own, taken once; of a subclass, its own
+proc setOf(n: int): int {.def.} =
+  var s = PySet()
+  for i in 0 ..< n: s.add(i mod 4)
+  len(s)
+proc sortedOf(xs: PyList): PyList {.def.} =
+  var ys = PyList(xs)
+  ys.sort()
+  ys
+proc counted3(xs: PyList): int {.def.} = int(xs.count(3))
+proc counted3o(f: PyObject): int {.def.} =
+  let xs: PyList = f()   # (of a subclass: Python's call is its)
+  int(xs.count(3))
+proc upperOf(s: PyStr): PyStr {.def.} = s.upper()
+proc missing(s: PyStr): PyObject {.def.} = s.nosuch()
+proc madeOf(o: PyObject): PyTuple {.def.} = (PyList(o), PyTuple(o), len(PySet(o)))
+
+# a float literal: an object made once
+proc scaled(o: PyObject): PyObject {.def.} = o * 1.5
+
+# a str's methods of None: Python's AttributeError
+proc splitOf(s: OrNone[PyStr]; sep: OrNone[PyStr]): PyList {.def.} = s.split(sep)
+proc startsHe(s: OrNone[PyStr]): bool {.def.} = s.startswith("he")

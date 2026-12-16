@@ -921,6 +921,9 @@ proc obj(e: var Emitter; n: PNode): string =
     else: break
   if lit.kind in {nkIntLit .. nkInt64Lit} and not isPy(n.typ):
     return e.konst('i', $lit.intVal)   # (made once, as the module starts)
+  if lit.kind in {nkFloatLit, nkFloat64Lit} and not isPy(n.typ) and lit.typ != nil and
+      lit.typ.skipTypes(abstractRange).kind in {tyFloat, tyFloat64}:
+    return e.konst('f', $lit.floatVal)   # (too; `$` of it is its value again)
   if lit.kind == nkSym and lit.sym.kind == skType:
     # (a class as a value: `(ValueError,)`)
     return e.objTmp("Py_NewRef(" & e.classObj(lit.sym.typ, n) & ")", n)
@@ -1408,7 +1411,11 @@ proc builtinObj(e: var Emitter; name: string; n: PNode): string =
     let (module, orig) = e.localPyImports[name]
     let m = e.objTmp("__ntc_import_mod(" & e.konst('n', module) & ")", n)
     return e.objTmp("__ntc_import_from(" & m & ", " & e.konst('n', orig) & ")", n)
-  e.objTmp("__ntc_builtin_at(" & e.konst('B', name) & ", " & e.konst('n', name) & ")", n)
+  # (a borrowed reference, as Cython's: the module's own, kept)
+  let t = e.cVar("PyObject *")
+  e.ln t & " = __ntc_builtin_at(&" & e.konst('B', name) & ", " & e.konst('n', name) & ");"
+  e.chk("!" & t, n)
+  t
 
 const floatOps = {"PyNumber_Add(#1, #2)": " + ", "PyNumber_Subtract(#1, #2)": " - ",
   "PyNumber_Multiply(#1, #2)": " * ", "PyNumber_TrueDivide(#1, #2)": " / "}.toTable
@@ -1646,6 +1653,13 @@ proc classMethodCall(e: var Emitter; n: PNode; c: ClassInfo): string =
   elif isPy(ret): r
   else: e.box(ret, r, n)
 
+const boolObjEnd = " ? Py_True : Py_False)"
+
+proc boolObj(c: string): string =
+  ## Python's bool of the C value `c`, a borrowed reference (to an immortal
+  ## object), which `unbox` takes `c` of again.
+  "(" & c & boolObjEnd
+
 proc knownMethod(e: var Emitter; recv: PNode; o, name: string; items: seq[PNode];
                  args: seq[DynArg]; n: PNode): string =
   ## `o.name(args)` of a str or a dict that C does in one call, as Cython
@@ -1670,7 +1684,7 @@ proc knownMethod(e: var Emitter; recv: PNode; o, name: string; items: seq[PNode]
       e.ln t & " = __ntc_str_tailmatch(" & o & ", " & args[0].value & ", " & lit(0) & ", " &
         (if name == "startswith": "-1" else: "1") & ", " & nm & ");"
       e.chk(t & " < 0", n)
-      e.objTmp("PyBool_FromLong(" & t & ")", n)
+      boolObj(t)
     of "find", "rfind", "count":
       if args.len != 1 or not isStr(0): return ""
       let t = e.cVar("Py_ssize_t")
@@ -1742,6 +1756,37 @@ proc callMethod(e: var Emitter; n: PNode): string =
     return "Py_None"
   let known = e.knownMethod(n[1], o, name, bracketItems(n[3]), args, n)
   if known.len > 0: return known
+  let bt = builtinOf(n[1].typ)
+  var positional = true
+  for a in args:
+    if a.kind != 'p': positional = false
+  if name == "add" and bt == "set" and args.len == 1 and positional:
+    # (as `append` of a list: C's, as Cython's)
+    e.chk("PySet_Add(" & o & ", " & args[0].value & ") < 0", n)
+    return "Py_None"
+  if name == "sort" and bt == "list" and args.len == 0:
+    e.chk("PyList_Sort(" & o & ") < 0", n)
+    return "Py_None"
+  const types = {"str": ('s', "PyUnicode_Type"), "list": ('l', "PyList_Type"),
+    "dict": ('d', "PyDict_Type"), "set": ('S', "PySet_Type"),
+    "bytes": ('b', "PyBytes_Type"), "tuple": ('t', "PyTuple_Type")}.toTable
+  if bt in types and positional:
+    # (a method of a builtin's: its type's own, taken as the module starts,
+    # called of the object where it is of that type, as Cython calls it; a
+    # subclass's by its name)
+    let (code, tp) = types[bt]
+    let um = e.konst('U', code & name)
+    var vals = @[o]
+    for a in args: vals.add a.value
+    inc e.fn.tmps
+    let v = "__ntc_va" & $e.fn.tmps
+    e.ln "{ PyObject *" & v & "[] = {" & vals.join(", ") & "};"
+    inc e.fn.ind
+    let r = e.objTmp("__ntc_call_meth(" & um & ", &" & tp & ", " & e.konst('n', name) &
+      ", " & v & ", " & $vals.len & ", NULL)", n)
+    dec e.fn.ind
+    e.ln "}"
+    return r
   e.dynCall("", o, name, args, n)
 
 proc literal(e: var Emitter; n: PNode): string =
@@ -2171,6 +2216,16 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
         of "PyFloat":
           if k in ints + {tyFloat .. tyFloat64}:
             return e.objTmp("PyFloat_FromDouble((double)(" & e.expr(x) & "))", n)
+        of "PyList", "PyTuple", "PySet":
+          # (`list(o)`, `tuple(o)`, `set(o)` of an object: C's, as Cython's)
+          let tn = typeToString(n.typ.skipTypes({tyAlias, tyGenericInst}))
+          if k == tyNone and v[1].kind == nkSym and v[1].sym.name.s == tn & "PyClass" and
+              fromCy(v[1].sym):
+            let f = case tn
+                    of "PyList": "PySequence_List("
+                    of "PyTuple": "PySequence_Tuple("
+                    else: "PySet_New("
+            return e.objTmp(f & e.pyValue(items[0][1]) & ")", n)
         else: discard
     if cyName(v) == "pyCall" and builtinOf(n.typ).len > 0 and
         bracketItems(v[2]).len == 0:
@@ -3551,8 +3606,8 @@ proc pyLoop(e: var Emitter; src: PNode; vars: seq[PSym]; body, n: PNode; srcC = 
       if it.typ == nil or isPy(it.typ): ct = "-"; break
       let k = it.typ.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind
       let (c, b) =
-        if k in {tyInt .. tyInt64}: ("long long", "PyLong_FromLongLong")
-        elif k in {tyUInt .. tyUInt64}: ("unsigned long long", "PyLong_FromUnsignedLongLong")
+        if k in {tyInt .. tyInt64}: ("long long", "__NTC_FROM_LL")
+        elif k in {tyUInt .. tyUInt64}: ("unsigned long long", "__NTC_FROM_ULL")
         elif k in {tyFloat .. tyFloat64}: ("double", "PyFloat_FromDouble")
         else: ("-", "")
       if ct.len > 0 and ct != c: ct = "-"; break
@@ -5216,7 +5271,7 @@ proc box(e: var Emitter; t: PType; c: string; n: PNode): string =
     if ct.startsWith("enum "):
       # (C's enum, which its header may not finish, its values macros: as
       # an integer)
-      return "PyLong_FromLongLong((long long)(" & c & "))"
+      return "__NTC_FROM_LL((long long)(" & c & "))"
     "__NTC_FROM_INT(" & ct & ", " & c & ")"
   of kFloat: "PyFloat_FromDouble((double)" & c & ")"
   of kBool: "PyBool_FromLong(" & c & ")"
@@ -5264,6 +5319,9 @@ proc unbox(e: var Emitter; t: PType; o, dst, fail: string; n: PNode): string =
     "{ double __ntc_d = PyFloat_AsDouble(" & o & "); if (__ntc_d == -1 && " &
       "PyErr_Occurred()) " & fail & "; " & dst & " = (" & ct & ")__ntc_d; }"
   of kBool:
+    if o.startsWith("(") and o.endsWith(boolObjEnd) and o.count('?') == 1:
+      # (one of `boolObj`'s: its C value)
+      return dst & " = " & o[1 ..< o.len - boolObjEnd.len] & ";"
     "{ int __ntc_b = PyObject_IsTrue(" & o & "); if (__ntc_b < 0) " & fail &
       "; " & dst & " = __ntc_b; }"
   of kTuple:
