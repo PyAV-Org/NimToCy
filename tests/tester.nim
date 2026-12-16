@@ -262,7 +262,7 @@ block:
       echo "nimc"
       block nimcTests:
         # the cases of `nimc`'s stages so far (see docs/nim-to-c.md)
-        const nimcCases = ["cints", "carrays", "scalars", "plain", "objects", "raising", "calls", "comprehensions", "counters", "dispatch", "specials", "iters", "pyclasses", "statics", "hooks", "pyextras", "docs"]
+        const nimcCases = ["cints", "carrays", "scalars", "plain", "objects", "raising", "calls", "comprehensions", "counters", "dispatch", "specials", "iters", "pyclasses", "statics", "hooks", "pyextras", "docs", "closures"]
         let nbuild = getTempDir() / "nimtocy_nimc"
         removeDir(nbuild / "out")
         createDir(nbuild / "out")

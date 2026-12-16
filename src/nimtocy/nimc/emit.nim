@@ -104,6 +104,14 @@ type
     pyClasses: seq[PyClassInfo]       ## each after its base
     pyImports: Table[string, (string, string)]
     docs: Table[int, string]        ## each proc's doc comment, by its line
+    nestedOf: Table[int, PSym]      ## a nested proc's (a closure's) proc
+    nested: Table[int, seq[PSym]]   ## and each proc's nested procs
+    envVars: Table[int, seq[PSym]]  ## each proc's variables that its
+                                    ## closures share (see closures.nim)
+    envField: Table[int, string]    ## each one's C name, its env's field
+    twinOf: Table[int, PSym]
+      ## the checker's twin of a `def` iterator (a proc of its name, which
+      ## gives its generator where no loop calls it): the iterator
     classDocs: Table[string, string]  ## each class's, and `Class.field`'s
     moduleDoc: string
       ## `from py/m import x [as y]`: y's module and name
@@ -263,7 +271,8 @@ proc isPy(t: PType): bool =
   if isPyClassOf(t): return true
   let s = t.skipTypes({tyGenericInst, tyAlias, tySink, tyVar, tyLent, tyOwned})
   if s.kind == tyVarargs: return isPy(s.elementType)
-  s.kind in {tyString, tyRef, tyNil}
+  # (a Nim closure is an object of the runtime's: see closures.nim)
+  s.kind in {tyString, tyRef, tyNil} or s.kind == tyProc and s.callConv == ccClosure
 
 proc isClass(t: PType): bool =
   ## A class of the program's (`ref object`), whose procs are its methods,
@@ -591,6 +600,7 @@ proc signature(e: var Emitter; s: PSym; name: string; names = true): string
 proc hasPragma(s: PSym; names: openArray[string]): bool
 
 include classes
+include closures
 
 proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
   template arg(i: int): string = e.expr(n[i])
@@ -966,8 +976,13 @@ proc format(e: var Emitter; n: PNode): string =
   let t = e.packTuple(pieces, n)
   e.objTmp("PyUnicode_Join(" & e.konst('s', "") & ", " & t & ")", n)
 
+proc yieldFrom(e: var Emitter; n: PNode)
+
 proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
   template arg(i: int): string = e.expr(n[i])
+  if s.name.s == "yieldFrom":
+    e.yieldFrom(n)
+    return ""
   if s.name.s == "add" and n.len == 3 and builtinOf(n[1].typ) == "list":
     # (Nim's `add` takes its item over: a list, a copy, where Nim's is)
     let item = if isPy(n[2].typ): e.stored(n[2], nil) else: e.obj(n[2])
@@ -1094,7 +1109,10 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
     if s.name.s == "$" and n.len == 2:
       return e.objTmp("PyObject_Str(" & e.obj(n[1]) & ")", n)
     e.fail(n, "Nim's `" & s.name.s & "` (of " & m.name.s & ") has no C yet")
-  e.resultOf(e.procName(s) & "(" & e.callArgs(n) & ")", s, n)
+  var args = e.callArgs(n)
+  if s.id in e.nestedOf:
+    args = (if args.len > 0: args & ", " else: "") & "__ntc_env"   # (see closures.nim)
+  e.resultOf(e.procName(s) & "(" & args & ")", s, n)
 
 proc resultOf(e: var Emitter; call: string; s: PSym; n: PNode): string =
   ## The value of `call`, a call of `s`, which says by it whether it raised.
@@ -1153,7 +1171,9 @@ proc expr(e: var Emitter; n: PNode): string =
       if s.astdef == nil: e.fail(n, "a constant with no value")
       e.expr(s.astdef)
     of skEnumField: $s.position
-    of skProc, skFunc: e.procName(s)
+    of skProc, skFunc:
+      if s.id in e.nestedOf: e.closureValue(s, n)   # (a closure, as a value)
+      else: e.procName(s)
     else: e.fail(n, "no C yet for a " & $s.kind)
   of nkCharLit: e.castTo(n.typ, $n.intVal, n)
   of nkIntLit .. nkInt64Lit:
@@ -1173,10 +1193,15 @@ proc expr(e: var Emitter; n: PNode): string =
     else: cstr(n.strVal)
   of nkNilLit: (if isPy(n.typ): "Py_None" else: "NULL")
   of nkCallKinds:
-    if n[0].kind != nkSym: e.fail(n, "a call of a value is not done yet")
+    if n[0].kind != nkSym or n[0].sym.kind in {skParam, skVar, skLet, skTemp,
+        skForVar, skResult}:
+      return e.closureCall(n)
     let s = n[0].sym
     if s.magic != mNone: return e.magicCall(n, s.magic)
     if fromCy(s) and s.kind != skConverter: return e.cyCall(n, s)
+    if s.id in e.twinOf:
+      # (a generator's maker, where no loop calls it: its object)
+      return e.objTmp(e.procName(e.twinOf[s.id]) & "(" & e.callArgs(n) & ")", n)
     if s.owner != nil and s.owner.kind == skModule and s.owner.name.s == "nimtocy_shared":
       # (a member that two classes have, the checker's, of an unchecked
       # value: Python's lookup)
@@ -1284,6 +1309,7 @@ proc expr(e: var Emitter; n: PNode): string =
       if o.kind in {nkHiddenDeref, nkDerefExpr}: o = o[0]
       return e.fieldAccess(cls, e.expr(o), n[1].sym)
     e.expr(n[0]) & "." & memberName(n[0].typ, n[1].sym)
+  of nkLambda, nkDo: e.closureValue(n[namePos].sym, n)
   of nkCheckedFieldExpr: e.fail(n, "a field of an object's case is not done yet")
   of nkIfExpr, nkIfStmt, nkCaseStmt, nkBlockExpr, nkBlockStmt:
     # (a value made by statements: into a temporary, first)
@@ -1308,6 +1334,17 @@ proc setObj(e: var Emitter; dst, c: string) =
 proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
   let name = e.localName(s)
   let t = s.typ.skipTypes({tyGenericInst, tyAlias, tySink})
+  if s.id in e.envField:
+    # (one that closures share: its env's field, declared there)
+    if isPy(s.typ):
+      if value == nil or value.kind == nkEmpty: e.setObj(name, "Py_None")
+      else: e.assignInto(name, s.typ, value)
+    elif value == nil or value.kind == nkEmpty:
+      e.ln "memset(&" & name & ", 0, sizeof(" & name & "));"
+    elif t.kind == tyArray:
+      e.ln "memcpy(" & name & ", " & e.expr(value) & ", sizeof(" & name & "));"
+    else: e.ln name & " = " & e.expr(value) & ";"
+    return
   if isPy(s.typ):
     # (declared first, as every object of the function is: see `objVar`)
     if name notin e.fn.objVars and
@@ -1552,7 +1589,7 @@ proc ownedLocal(e: var Emitter; s: PSym): string =
     e.fn.decls.add "PyObject *" & result & " = NULL;"
     e.fn.objVars.add result
 
-proc pyLoop(e: var Emitter; src: PNode; vars: seq[PSym]; body, n: PNode) =
+proc pyLoop(e: var Emitter; src: PNode; vars: seq[PSym]; body, n: PNode; srcC = "") =
   ## A `for` over a Python object, as Python's: an iterator, and each item
   ## it gives, unpacked into several names (each converted to its type).
   for v in vars:
@@ -1560,7 +1597,7 @@ proc pyLoop(e: var Emitter; src: PNode; vars: seq[PSym]; body, n: PNode) =
       e.fail(n, "a `for` over a `str`'s characters is not done yet")
   let iter = e.objVar
   e.push
-  e.ln "__NTC_SET(" & iter & ", PyObject_GetIter(" & e.obj(src) & "));"
+  e.ln "__NTC_SET(" & iter & ", PyObject_GetIter(" & (if srcC.len > 0: srcC else: e.obj(src)) & "));"
   e.pop
   e.chk("!" & iter, n)
   var holders: seq[string]
@@ -1646,6 +1683,11 @@ proc forStmt(e: var Emitter; n: PNode) =
   if call.kind notin nkCallKinds or call[0].kind != nkSym:
     e.fail(n, "a `for` over no iterator")
   let it = call[0].sym
+  if it.kind == skIterator and not fromCy(it) and it.hasPragma(["def"]):
+    # (a generator of the module's: its object, iterated as Python's)
+    let g = e.objTmp(e.procName(it) & "(" & e.callArgs(call) & ")", n)
+    e.pyLoop(call, @[v], n[2], n, g)
+    return
   let name = e.localName(v)
   let k = e.tmp
   let stop = e.tmp
@@ -2035,6 +2077,32 @@ proc stmtList(e: var Emitter; n: PNode) =
 
 proc stmtOf(e: var Emitter; n: PNode) = e.stmt(n)
 
+proc yieldFrom(e: var Emitter; n: PNode) =
+  ## `yield from source`, in a generator: each item of the source given in
+  ## turn. (An exception thrown in, or `close`, is the generator's own: the
+  ## source is let go with its frame.)
+  if not e.fn.gen: e.fail(n, "a `yieldFrom` outside a generator")
+  let iter = e.objVar
+  e.push
+  e.ln "__NTC_SET(" & iter & ", PyObject_GetIter(" & e.obj(n[1]) & "));"
+  e.pop
+  e.chk("!" & iter, n)
+  e.ln "for (;;) {"
+  inc e.fn.ind
+  e.ln "__ntc_y = PyIter_Next(" & iter & ");"
+  e.ln "if (!__ntc_y) {"
+  e.chk("PyErr_Occurred()", n)
+  e.ln "  break;"
+  e.ln "}"
+  inc e.fn.resumes
+  let k = e.fn.resumes
+  e.ln "__ntc_F->__ntc_state = " & $k & "; return __ntc_y;"
+  e.ln "__ntc_R" & $k & ":;"
+  e.chk("!__ntc_sent", n)
+  dec e.fn.ind
+  e.ln "}"
+  e.ln "Py_CLEAR(" & iter & ");"
+
 proc stmt(e: var Emitter; n: PNode) =
   ## A statement, whose temporaries are given back as it ends.
   if n.kind in {nkStmtList, nkStmtListExpr}:
@@ -2124,7 +2192,15 @@ proc stmt0(e: var Emitter; n: PNode) =
     e.leaveLoop(n)
     e.ln "continue;"
   of nkTryStmt: e.tryStmt(n)
-  of nkRaiseStmt: e.raiseStmt(n)
+  of nkRaiseStmt:
+    var x = n[0]
+    while x.kind in {nkHiddenSubConv, nkHiddenStdConv, nkConv}: x = x[1]
+    if e.fn.gen and x.kind == nkObjConstr and x.typ != nil and
+        typeToString(x.typ.skipTypes(abstractInst)).contains("StopIteration"):
+      # (a generator's bare `return`, as the checker writes it: its end)
+      e.leave(0, n)
+      e.ln "goto __ntc_Lend;"
+    else: e.raiseStmt(n)
   of nkDiscardStmt:
     if n[0].kind != nkEmpty:
       let c = e.expr(n[0])
@@ -2173,7 +2249,12 @@ proc signature(e: var Emitter; s: PSym; name: string; names = true): string =
   for i in 1 ..< t.n.len:
     let p = t.n[i].sym
     if isMarker(p.typ): continue
-    params.add e.decl(p.typ, (if names: e.localName(p) else: ""), t.n[i]).strip
+    let pn = if not names: ""
+             elif p.id in e.envField: "__ntc_p_" & e.envField[p.id]   # (its env has it)
+             else: e.localName(p)
+    params.add e.decl(p.typ, pn, t.n[i]).strip
+  if s.id in e.nestedOf:
+    params.add(if names: "PyObject *__ntc_env" else: "PyObject *")   # (closures.nim)
   if isCpdef(s):
     # (1 where it is called as Python's: no subclass's is looked for)
     params.add(if names: "int __ntc_skip" else: "int")
@@ -2314,10 +2395,11 @@ proc overrideCheck(e: var Emitter; s: PSym) =
 proc emitProc(e: var Emitter; s: PSym) =
   e.fn = Fn(scopes: @[@[]], errLabel: "__ntc_Lerr", sym: s)
   let name = e.procName(s)
+  e.envNames(s)   # (before the signature, which names a shared parameter)
   let sig = e.signature(s, name)
   e.protos.add "static " & sig & ";"
   let fallible = s.id in e.fallible
-  e.fn.full = fallible or touchesPython(s.ast[bodyPos])
+  e.fn.full = fallible or touchesPython(s.ast[bodyPos]) or s.id in e.envVars
   e.fn.ret = s.typ.returnType
   if not e.fn.ret.isVoid:
     e.fn.resultSym = s.ast[resultPos].sym
@@ -2337,6 +2419,7 @@ proc emitProc(e: var Emitter; s: PSym) =
     e.protos.add "static PyObject *" & name.replace("__ntc_f_", "__ntc_w_") &
       "(PyObject *, PyObject *const *, Py_ssize_t, PyObject *);"
     e.overrideCheck(s)
+  e.envStart(s)
   e.stmt(s.ast[bodyPos])
   if e.fn.full:
     let r = if e.fn.ret.isVoid: "" else: e.localName(e.fn.resultSym)
@@ -2351,31 +2434,49 @@ proc emitProc(e: var Emitter; s: PSym) =
       of tyInt .. tyUInt64, tyChar, tyEnum:
         errValue = r & " = " & e.castTo(e.fn.ret, "-1", s.ast) & ";"
       else: discard   # (the caller asks Python whether it raised)
-    e.epilogue(fallible, s.name.s, errValue,
+    e.epilogue(fallible, pyMethodName(s), errValue,
       if e.fn.ret.isVoid: (if fallible: "__ntc_st" else: "") else: r)
   elif not e.fn.ret.isVoid and (e.fn.lines.len == 0 or
       not e.fn.lines[^1].strip.startsWith("return ")):
     e.ln "return " & e.localName(e.fn.resultSym) & ";"
   var head: seq[string]
   for d in e.fn.decls: head.add "  " & d
-  e.bodies.add "static " & sig & " {\n" & (head & e.fn.lines).join("\n") & "\n}"
+  e.bodies.add e.envDefines(s, false) & "static " & sig & " {\n" &
+    (head & e.fn.lines).join("\n") & "\n}" & (let u = e.envDefines(s, true);
+      if u.len > 0: "\n" & u.strip else: "")
   if sfExported in s.flags:
     e.exports.add "  if (__ntc_export(" & cstr(s.name.s) & ", (void *)" & name &
       ", " & cstr(e.signature(s, "", names = false)) & ") < 0) return -1;"
 
-proc emitGenerator(e: var Emitter; s: PSym; clsName: string; pyclass = false) =
-  ## A class's `items` iterator, as Python's `__iter__`: a function that
-  ## makes a generator (the runtime's), whose frame has the iterator's
-  ## variables, and the function that runs its body from one `yield` to
-  ## the next. (Each variable's name is its frame's in that function.)
+proc emitGenerator(e: var Emitter; s: PSym; qual: string; pyclass = false;
+                   genName = "__iter__") =
+  ## A generator: a `def` iterator, or a class's `items` (Python's
+  ## `__iter__`). A function makes it (the runtime's), whose frame has the
+  ## iterator's parameters and variables, and another runs its body from
+  ## one `yield` to the next. (Each variable's name is its frame's in that
+  ## function.)
   e.fn = Fn(scopes: @[@[]], errLabel: "__ntc_Lerr", sym: s, gen: true, full: true)
   let name = e.procName(s)
   let stem = name[8 .. ^1]
   let t = s.typ
-  if t.n.len != 2: e.fail(s.ast, "a class's `items` of more than `self`")
-  let self = e.localName(t.n[1].sym)
-  e.fn.decls.add "PyObject *" & self & ";"
-  e.fn.objVars.add self
+  var params, takes: seq[string]
+  for i in 1 ..< t.n.len:
+    let p = t.n[i].sym
+    if isMarker(p.typ): continue
+    let v = e.localName(p)
+    let a = "__ntc_a" & $i
+    params.add e.decl(p.typ, a, t.n[i]).strip
+    if isPy(p.typ):
+      e.fn.decls.add "PyObject *" & v & ";"
+      e.fn.objVars.add v
+      takes.add "  __ntc_F->" & v & " = Py_XNewRef(" & a & ");"
+    else:
+      e.fn.decls.add e.decl(p.typ, v, t.n[i]).strip & ";"
+      takes.add(if p.typ.skipTypes(abstractInst).kind == tyArray:
+                  "  memcpy(__ntc_F->" & v & ", " & a & ", sizeof(__ntc_F->" & v & "));"
+                else: "  __ntc_F->" & v & " = " & a & ";")
+  let sig = "PyObject *" & name & "(" & (if params.len == 0: "void" else: params.join(", ")) & ")"
+  e.protos.add "static " & sig & ";"
   e.fn.ind = 1
   e.stmt(s.ast[bodyPos])
   let fr = "struct __ntc_fr_" & stem
@@ -2414,17 +2515,17 @@ proc emitGenerator(e: var Emitter; s: PSym; clsName: string; pyclass = false) =
   L.add "  __ntc_Lerr:;"
   L.add "  __ntc_F->__ntc_state = -1;"
   L.add "  __ntc_gen_error();"
-  L.add "  __ntc_traceback(" & cstr(clsName & ".__iter__") & ", __ntc_ln);"
+  L.add "  __ntc_traceback(" & cstr(qual) & ", __ntc_ln);"
   L.add "  return NULL;"
   L.add "}"
   for v in names: L.add "#undef " & v
-  L.add "static PyObject *" & name & "(PyObject *self) {"
+  L.add "static " & sig & " {"
   L.add "  " & fr & " *__ntc_F = (" & fr & " *)PyMem_Calloc(1, sizeof(" & fr & "));"
   L.add "  if (!__ntc_F) return PyErr_NoMemory();"
-  L.add "  __ntc_F->" & self & " = Py_NewRef(self);"
+  L.add takes
   L.add "  return __ntc_gen_new(__ntc_rs_" & stem & ", __ntc_F, __ntc_tr_" & stem &
-    ", __ntc_cl_" & stem & ", " & e.konst('n', "__iter__") & ", " &
-    e.konst('s', clsName & ".__iter__") & ");"
+    ", __ntc_cl_" & stem & ", " & e.konst('n', genName) & ", " &
+    e.konst('s', qual) & ");"
   L.add "}"
   if pyclass:
     # (a Python class's is a function: `self`, its one argument)
@@ -2580,7 +2681,7 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
   head.add "static PyObject *" & w & "(PyObject *__ntc_self, PyObject *const *__ntc_args, Py_ssize_t __ntc_nargs, PyObject *__ntc_kwnames) {"
   head.add "  PyObject *__ntc_a[" & $max(n, 1) & "];"
   head.add "  PyObject *__ntc_va = NULL, *__ntc_kw = NULL, *__ntc_res = NULL;"
-  let parse = "__ntc_parse(" & cstr(s.name.s) & ", __ntc_args, __ntc_nargs, __ntc_kwnames, __ntc_an_" &
+  let parse = "__ntc_parse(" & cstr(pyMethodName(s)) & ", __ntc_args, __ntc_nargs, __ntc_kwnames, __ntc_an_" &
     w[8 .. ^1] & ", " & $nposonly & ", " & $npos & ", " & $nkwonly & ", " &
     cstr(required.join) & ", __ntc_a, " & (if star: "&__ntc_va" else: "NULL") &
     ", " & (if starKw: "&__ntc_kw" else: "NULL") & ") < 0"
@@ -2612,7 +2713,7 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
     body.add "    __ntc_res = " & e.box(ret, "__ntc_r", s.ast) & "; }"
   body.add "  goto __ntc_Ldone;"
   body.add "  __ntc_Lerr:;"
-  body.add "  __ntc_traceback(" & cstr(s.name.s) & ", " & line & ");"
+  body.add "  __ntc_traceback(" & cstr(pyMethodName(s)) & ", " & line & ");"
   body.add "  __ntc_Ldone:;"
   body.add "  Py_XDECREF(__ntc_va); Py_XDECREF(__ntc_kw);"
   body.add "  return __ntc_res;"
@@ -2702,6 +2803,12 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
     of "=init": c.init = s
     of "xdestroy", "=destroy": c.destroy = s
     else: discard
+  for s in symbols:
+    if s.kind == skIterator and s.hasPragma(["def"]):
+      for t in symbols:
+        if t.kind == skProc and t.name.s == s.name.s and e.srcLine(t.info) == e.srcLine(s.info):
+          e.twinOf[t.id] = s
+  e.findClosures(procs)
   e.findFallible(procs, e.findMethods(procs))
   # (the module's start: an error leaves it, with -1)
   e.fn = Fn(ind: 1, scopes: @[@[]], errLabel: "__ntc_Lerr", full: true)
@@ -2735,13 +2842,21 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
   for s in symbols:
     if s.kind == skIterator and s.name.s == "items" and e.methodClass(s) != nil:
       # (a class's: Python's `__iter__`)
-      e.emitGenerator(s, e.methodClass(s).name)
+      e.emitGenerator(s, e.methodClass(s).name & ".__iter__")
       e.methodClass(s).specials["__iter__"] = s
       continue
     if s.kind == skIterator and s.name.s == "items" and e.pyMethodClass(s) != nil:
       # (a Python class's: its `__iter__`, a function of `self`)
-      e.emitGenerator(s, e.pyMethodClass(s).name, pyclass = true)
+      e.emitGenerator(s, e.pyMethodClass(s).name & ".__iter__", pyclass = true)
       continue
+    if s.kind == skIterator and s.hasPragma(["def"]):
+      # (a generator: a function of the module's, or a class's method)
+      let c = e.methodClass(s)
+      e.emitGenerator(s, (if c != nil: c.name & "." else: "") & s.name.s,
+        genName = s.name.s)
+      e.emitWrapper(s)
+      continue
+    if s.id in e.twinOf: continue   # (see `twinOf`)
     if s.kind notin {skProc, skFunc, skMethod} or sfDispatcher in s.flags:
       continue
     if sfImportc in s.flags:
@@ -2751,6 +2866,7 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
     if s.isGenericRoutine or s.ast[genericParamsPos].kind != nkEmpty:
       continue   # (made for each use)
     e.emitProc(s)
+    for n in e.nested.getOrDefault(s.id): e.emitProc(n)   # (its closures)
     if e.pyMethodClass(s) != nil:
       e.emitWrapper(s, register = false)   # (its class's: see `pyClassInit`)
     elif specialName(s).len > 0 and e.methodClass(s) != nil:

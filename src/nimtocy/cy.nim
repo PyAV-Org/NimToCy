@@ -1591,7 +1591,9 @@ macro with*(args: varargs[untyped]): untyped =
 template global*(names: varargs[untyped]) = discard
   ## `global name`: the proc assigns to the module's variable
 template del*(targets: varargs[untyped]) = discard
-template yieldFrom*(source: untyped) = discard source
+proc yieldFrom*[T](source: T) = discard
+  ## `yield from source` (a call, which a back end that reads the typed
+  ## tree, nimc, sees)
   ## `yield from source`
 
 proc b*(s: string): PyBytes = discard

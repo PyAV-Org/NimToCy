@@ -1256,6 +1256,21 @@ static PyObject *__ntc_box_new(size_t size, int (*traverse)(void *, visitproc, v
   return o;
 }
 
+/* A Nim closure (nimc's): its C function, which takes `env` last, and the
+   environment of the variables it shares with the proc that made it. */
+typedef struct { void *fn; PyObject *env; } __ntc_nclo;
+#define __NTC_NCLO(o) ((__ntc_nclo *)__NTC_BOX(o)->data)
+static int __ntc_nclo_tr(void *d, visitproc visit, void *arg) {
+  Py_VISIT(((__ntc_nclo *)d)->env);
+  return 0;
+}
+static void __ntc_nclo_cl(void *d) { Py_CLEAR(((__ntc_nclo *)d)->env); }
+static PyObject *__ntc_nclo_new(void *fn, PyObject *env) {
+  PyObject *o = __ntc_box_new(sizeof(__ntc_nclo), __ntc_nclo_tr, __ntc_nclo_cl);
+  if (o) { __NTC_NCLO(o)->fn = fn; __NTC_NCLO(o)->env = Py_XNewRef(env); }
+  return o;
+}
+
 /* ---- functions that bind as methods ---------------------------------- */
 
 typedef struct {
