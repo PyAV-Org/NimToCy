@@ -53,6 +53,8 @@ proc classObj(e: var Emitter; t: PType; n: PNode): string =
   if pc != nil: return pc.tyVar
   let b = builtinOf(t)
   if b.len > 0: return typeObj(b)
+  let tn = typeToString(t.skipTypes({tyAlias}))
+  if tn in classValues: return "(PyObject *)&" & classValues[tn]
   e.excClass(t, n)
 
 proc typeTest(e: Emitter; t: PType): (string, bool) =

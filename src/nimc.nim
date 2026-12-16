@@ -2,7 +2,8 @@
 ## API (abi3t), from the typed tree of Nim's own semantic pass. A work in
 ## progress: see docs/nim-to-c.md for its stages.
 ##
-##   nimc [--outdir:DIR] [-p:DIR]... [-d:SYM]... file.nim|dir...
+##   nimc [--outdir:DIR] [-p:DIR]... [-d:SYM]... [--directive:N=V]...
+##        file.nim|dir...
 ##
 ## Each file becomes `DIR/<name>.c`; a file found in a folder `pkg` keeps
 ## its place, `DIR/pkg/sub/name.c`. Give all the files of a project in one
@@ -15,7 +16,7 @@ import compiler/[ast, renderer]
 import nimtocy/nimc/[front, emit]
 
 proc main() =
-  var files, paths, defines: seq[string]
+  var files, paths, defines, directives: seq[string]
   var outdir = "."
   var p = initOptParser()
   while true:
@@ -27,8 +28,9 @@ proc main() =
       of "outdir", "o": outdir = p.val
       of "p", "path": paths.add p.val
       of "d", "define": defines.add p.val
+      of "directive": directives.add p.val
       of "h", "help":
-        echo "nimc [--outdir:DIR] [-p:DIR]... [-d:SYM]... file.nim|dir..."
+        echo "nimc [--outdir:DIR] [-p:DIR]... [-d:SYM]... [--directive:N=V]... file.nim|dir..."
         quit 0
       else:
         quit "nimc: unknown option --" & p.key
@@ -70,6 +72,17 @@ proc main() =
   # Each file's Python module: its name in its package (the folders of
   # `__init__` files above it).
   let run = Run()
+  # (Cython's directives, as nimtocy's `--c` takes them, that change C)
+  for d in directives:
+    let parts = d.split('=', 1)
+    if parts.len != 2: quit "nimc: --directive takes NAME=VALUE, not: " & d
+    case parts[0]
+    of "c_string_encoding":
+      run.cStringUtf8 = parts[1].toLowerAscii in ["utf8", "utf-8", "ascii", "default"]
+    of "c_string_type", "language_level", "binding", "embedsignature",
+        "auto_pickle", "emit_code_comments", "freethreading_compatible":
+      discard
+    else: quit "nimc: the directive " & parts[0] & " is not known"
   for f in files:
     var parts = @[f.splitFile.name]
     var d = parentDir(absolutePath(f))

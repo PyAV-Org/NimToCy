@@ -327,6 +327,22 @@ proc pyCallMethod*[O](o: O; name: static[string];
 proc pyCall*[O](o: O; args: varargs[PyArg]): PyDyn {.discardable.} = discard
   ## `o(args)`
 
+proc pyDynName(field: NimNode): string
+
+proc pyWritten(e: NimNode): NimNode =
+  ## The value of an argument as written: `x`, `name = x`, `*x` or `**x`.
+  if e.kind == nnkExprEqExpr: e[1]
+  elif e.kind == nnkPrefix and (e[0].eqIdent("**") or e[0].eqIdent("*")): e[1]
+  else: e
+
+proc pyArgOf(e: NimNode): NimNode =
+  ## An argument of a dynamic call, as a back end reads it (see `PyArg`).
+  if e.kind == nnkExprEqExpr:
+    newCall(bindSym"pyKwArg", newLit(pyDynName(e[0])), e[1])
+  elif e.kind == nnkPrefix and e[0].eqIdent("**"): newCall(bindSym"pyStarKwArg", e[1])
+  elif e.kind == nnkPrefix and e[0].eqIdent("*"): newCall(bindSym"pyStarArg", e[1])
+  else: newCall(bindSym"pyArg", e)
+
 proc pyDynName(field: NimNode): string =
   if field.kind == nnkAccQuoted:
     for c in field: result.add c.strVal
@@ -585,6 +601,8 @@ proc property*(fget: auto; rest: varargs[PyObject, toPy]): PyObject = discard
 converter toChars*(x: PyObject): ptr cchar = discard
 type PyByte* = ref object of PyDyn   ## `data[i]`, of `bytes`: a number
 converter byteToChar*(x: PyByte): char = discard
+proc pyNarrowedTo*[T](x: auto; cls: typedesc[T]): T = discard
+  ## `x` as a `T`, which it is known to be (see `pyNarrowed`).
 template pyNarrowed*(x: typed; cls: untyped): untyped =
   ## `x` inside `if isinstance(x, C):` or `if x of C:`, as the checker
   ## writes it (`let x = pyNarrowed(x, C)`): a `C`, where `C` is a type and
@@ -594,7 +612,7 @@ template pyNarrowed*(x: typed; cls: untyped): untyped =
   when compiles(default(cls)):
     when cls is (ref | string) and typeof(x) isnot cls and
         (typeof(x) is PyObject or cls is typeof(x)):
-      default(cls)
+      pyNarrowedTo(x, cls)
     else: x
   else: x
 
@@ -1310,12 +1328,12 @@ proc `[]`*(a: PyTuple | PyBytes; s: HSlice): PyDyn = discard
 # A `float`'s arithmetic gives a `float`, and an `int`'s an `int` (or, by
 # `/`, a `float`).
 template pyNumber(T, Other: typedesc) =
-  proc `+`*(a: T; b: Other): T = discard
-  proc `-`*(a: T; b: Other): T = discard
-  proc `*`*(a: T; b: Other): T = discard
-  proc `div`*(a: T; b: Other): T = discard
-  proc `mod`*(a: T; b: Other): T = discard
-  proc `/`*(a: T; b: Other): PyFloat = discard
+  proc `+`*(a: T; b: Other): T {.capi: "PyNumber_Add(#1, #2)".} = discard
+  proc `-`*(a: T; b: Other): T {.capi: "PyNumber_Subtract(#1, #2)".} = discard
+  proc `*`*(a: T; b: Other): T {.capi: "PyNumber_Multiply(#1, #2)".} = discard
+  proc `div`*(a: T; b: Other): T {.capi: "PyNumber_FloorDivide(#1, #2)".} = discard
+  proc `mod`*(a: T; b: Other): T {.capi: "PyNumber_Remainder(#1, #2)".} = discard
+  proc `/`*(a: T; b: Other): PyFloat {.capi: "PyNumber_TrueDivide(#1, #2)".} = discard
 pyNumber(PyFloat, PyFloat)
 pyNumber(PyFloat, SomeNumber)
 pyNumber(PyInt, PyInt)
@@ -1383,18 +1401,8 @@ macro pySpread*(call: varargs[untyped]): untyped =
   var args: seq[NimNode]
   let read = newStmtList()
   for i in 1 ..< call.len:
-    var e = call[i]
-    if e.kind == nnkExprEqExpr:
-      args.add newCall(bindSym"pyKwArg", newLit(pyDynName(e[0])), e[1])
-      e = e[1]
-    elif e.kind == nnkPrefix and e[0].eqIdent("**"):
-      e = e[1]
-      args.add newCall(bindSym"pyStarKwArg", e)
-    elif e.kind == nnkPrefix and e[0].eqIdent("*"):
-      e = e[1]
-      args.add newCall(bindSym"pyStarArg", e)
-    else: args.add newCall(bindSym"pyArg", e)
-    read.add nnkDiscardStmt.newTree(e)
+    args.add pyArgOf(call[i])
+    read.add nnkDiscardStmt.newTree(pyWritten(call[i]))
   let made =
     if callee.kind == nnkDotExpr:
       newCall(bindSym"pyCallMethod", callee[0], newLit(pyDynName(callee[1])))
@@ -1493,8 +1501,22 @@ proc pyIsInstance*[X; S](x: X; cls: typedesc[S]): bool = discard
   ## writes `x =?= C`. (Nim's `of` is of related types only, and it takes
   ## one that cannot be for `false`.)
 template `=?=`*(x: typed; cls: typedesc): bool = pyIsInstance(x, cls)
-template isinstance*(x: typed; cls: untyped): bool = pyAnswer()
-  ## `cls` is a class or a tuple of classes
+macro isinstance*(x: typed; cls: untyped): untyped =
+  ## `cls` is a class or a tuple of classes. (Of a class that is no type,
+  ## only its answer: see `pyAnswer`.)
+  var classes: seq[NimNode]
+  if cls.kind in {nnkPar, nnkTupleConstr}:
+    for c in cls: classes.add c
+  else: classes.add cls
+  result = newEmptyNode()
+  for c in classes:
+    let call = newCall(bindSym"pyIsInstance", x, c)
+    let test = nnkWhenStmt.newTree(
+      nnkElifBranch.newTree(newCall(ident"compiles", call), call),
+      nnkElse.newTree(newCall(bindSym"pyAnswer")))
+    result = if result.kind == nnkEmpty: test
+             else: infix(newPar(result), "or", newPar(test))
+  if result.kind == nnkEmpty: result = newCall(bindSym"pyAnswer")
 template issubclass*(cls, base: untyped): bool = pyAnswer()
 proc getattr*(o: auto; name: string): PyDyn {.capi: "PyObject_GetAttr(#1, #2)".} = discard
 proc getattr*(o: auto; name: string; default: auto): PyDyn {.capiBuiltin: "getattr".} = discard
@@ -1536,8 +1558,16 @@ proc postdecrement*[T](x: var T): T {.discardable.} = discard
 type CythonModule* = object
 const cython* = CythonModule()
   ## `cython.critical_section(x)` and the rest of Cython's own module
-template `.()`*(m: CythonModule; f: untyped; args: varargs[untyped]): PyObject =
-  pyResult()
+type PyCriticalSection* = object
+  ## `cython.critical_section(x)`: `x`'s lock, which a `with` holds
+proc pyCriticalSection*(o: PyObject): PyCriticalSection = discard
+macro `.()`*(m: CythonModule; f: untyped; args: varargs[untyped]): untyped =
+  ## (`critical_section` kept, for a back end; the rest read)
+  if f.eqIdent("critical_section") and args.len == 1:
+    return newCall(bindSym"pyCriticalSection", args[0])
+  result = newStmtList()
+  for a in args: result.add nnkDiscardStmt.newTree(a)
+  result.add newCall(bindSym"pyResult")
 template `.`*(m: CythonModule; f: untyped): PyObject = PyObject()
 
 # --- Python statements ------------------------------------------------------
@@ -1617,8 +1647,12 @@ proc pyAnd*[T](a: T; rest: varargs[T]): T = discard
 type PyBuiltins* = object
 const builtins* = PyBuiltins()
   ## `builtins.id(x)` calls Python's builtin where `id(x)` would mean `x.id`.
-template `.()`*(b: PyBuiltins; f: untyped; args: varargs[untyped]): PyObject =
-  pyResult()
+proc pyBuiltin*(name: static[string]): PyObject = discard
+  ## Python's builtin `name`, as a value.
+macro `.()`*(b: PyBuiltins; f: untyped; args: varargs[untyped]): untyped =
+  ## (a call of the builtin, as a back end reads it)
+  result = newCall(bindSym"pyCall", newCall(bindSym"pyBuiltin", newLit(f.strVal)))
+  for a in args: result.add pyArgOf(a)
 
 template `=new`*[T: ref](cls, same: typedesc[T]; args: varargs[untyped]): T =
   ## ``C.`=new`(C, args)`` is `C.__new__(C, args)`: an instance of the class

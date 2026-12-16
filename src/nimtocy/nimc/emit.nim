@@ -7,6 +7,7 @@
 import std/[os, strutils, tables, sets, algorithm, sequtils]
 import compiler/[ast, options, renderer, types, msgs, int128, lineinfos]
 import ../check
+import ./stdfuncs
 
 const runtimeH = staticRead("../cgen/runtime.h")
 
@@ -17,13 +18,14 @@ type
     uHandler   ## an `except` branch (or `finally` after an error)
     uFinally   ## the body of a `try` that has `finally`
     uWith      ## the body of a `with`
+    uCritical  ## the body of a `with cython.critical_section(x)`
 
   Unwind = object
     ## What leaving a block by `return`, `break` or `continue` must do.
     kind: UnwindKind
     old, exc: string   ## uHandler: the exception handled before, and this one
     body: PNode        ## uFinally: the `finally` code
-    exit: string       ## uWith: the manager's `__exit__`
+    exit: string       ## uWith: the manager's `__exit__`; uCritical: the lock
     outer: string      ## uFinally, uWith: where an error outside it goes
     loops: int         ## the loops around it
 
@@ -82,6 +84,8 @@ type
 
   Run* = ref object
     ## What the modules of one run know of each other.
+    cStringUtf8*: bool
+      ## `c_string_encoding=utf8`, Cython's directive: a str is a `char *`
     modules*: Table[string, string]
       ## each file's (by its absolute path) Python module: `av.codec.codec`
     fallible: HashSet[int]          ## the procs that may raise, of them all
@@ -120,6 +124,8 @@ type
     procNameSet: HashSet[string]
     fallible: HashSet[int]          ## the procs that may raise, by id
     classes: seq[ClassInfo]         ## each after its base
+    critical: Table[int, PNode]
+      ## a `with cython.critical_section(x)`'s manager, by id: `x`
     foreign: TableRef[int, ClassInfo]
       ## the classes of the run's other modules that it uses, by object id
     pyClasses: seq[PyClassInfo]       ## each after its base
@@ -342,6 +348,14 @@ proc builtinOf(t: PType): string =
   builtinNames.getOrDefault(name, "")
 
 proc typeObj(b: string): string = "(PyObject *)&" & builtinTypes[b]
+
+const classValues = {"PyObject": "PyBaseObject_Type", "PyInt": "PyLong_Type",
+  "PyBool": "PyBool_Type", "PyFloat": "PyFloat_Type",
+  "PyStr": "PyUnicode_Type", "PyByteArray": "PyByteArray_Type",
+  "PyFrozenSet": "PyFrozenSet_Type", "PyComplex": "PyComplex_Type",
+  "PySlice": "PySlice_Type", "PyRange": "PyRange_Type"}.toTable
+  ## Python's classes that are values (`isinstance(x, int)`), not types
+  ## checked exactly (see `builtinOf`)
 
 proc cType(e: var Emitter; t: PType; n: PNode = nil): string =
   ## The C type of `t` (an array's is its item's: see `decl`).
@@ -634,6 +648,19 @@ proc importedModule(e: var Emitter; name: string): string
 include classes
 include closures
 
+proc made(e: var Emitter; n: PNode; t: PType = nil): string
+
+proc setObj(e: var Emitter; dst, c: string)
+
+proc truthOf(e: var Emitter; n: PNode): string =
+  ## Whether `n` is true, as Python has it of an object: 1 or 0 (an error
+  ## leaves).
+  if not isPy(n.typ): return "(" & e.expr(n) & " ? 1 : 0)"
+  let o = e.obj(n)
+  result = e.cVar("int")
+  e.ln result & " = PyObject_IsTrue(" & o & ");"
+  e.chk(result & " < 0", n)
+
 proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
   template arg(i: int): string = e.expr(n[i])
   proc bin(e: var Emitter; op: string): string =
@@ -691,6 +718,16 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
   of mOrd, mChr: e.castTo(n.typ, arg(1), n)
   of mAbsI: e.castTo(n.typ, "llabs((long long)" & arg(1) & ")", n)
   of mAddr: "(&" & arg(1) & ")"
+  of mDefault:
+    # (as cy.nim has it: `pyEmpty`'s and `pyEmptyAs`'s containers are empty
+    # ones, of what is declared; another object is None)
+    let t = n.typ
+    if builtinOf(t) in ["list", "dict", "set"]: e.made(n, t)
+    elif isPy(t): "Py_None"
+    elif t.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind in
+        {tyObject, tyTuple, tyArray}:
+      "((" & e.cType(t, n) & "){0})"
+    else: e.castTo(t, "0", n)
   of mConStrStr:
     # `a & b & c`: Python's `+` of `str`s
     var acc = e.obj(n[1])
@@ -1020,6 +1057,14 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     let item = if isPy(n[2].typ): e.stored(n[2], nil) else: e.obj(n[2])
     e.chk("PyList_Append(" & e.obj(n[1]) & ", " & item & ") < 0", n)
     return ""
+  if s.name.s in ["=@=", "!@="] and n.len == 3 and
+      not (isPy(n[1].typ) and isPy(n[2].typ)) and
+      (not isPy(n[1].typ) or not isPy(n[2].typ)):
+    # (`p is nil` of a C pointer: C's)
+    proc side(e: var Emitter; x: PNode): string =
+      if x.typ.skipTypes(abstractInst).kind == tyNil: "NULL" else: e.expr(x)
+    return "(" & e.side(n[1]) & (if s.name.s == "=@=": " == " else: " != ") &
+      e.side(n[2]) & ")"
   let pattern = pragmaArg(s, "capi")
   if pattern != nil and pattern.kind in {nkStrLit .. nkTripleStrLit}:
     return e.capiCall(n, s, pattern.strVal)
@@ -1060,6 +1105,38 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     else: e.fail(n, "`super()` outside a method")
     e.objTmp("PyObject_CallFunctionObjArgs((PyObject *)&PySuper_Type, " & T & ", " &
       e.localName(f.typ.n[1].sym) & ", NULL)", n)
+  of "pyBuiltin":
+    e.objTmp("__ntc_builtin(" & e.konst('n', n[1].strVal) & ")", n)
+  of "pyNarrowedTo": e.expr(n[1])   # (an object known to be one: as it is)
+  of "pyCast":
+    # (`cast[C](x)`: the object, unchecked, as Cython's `<C>x`)
+    if not isPy(n[1].typ): e.fail(n, "a `cast` of no object to a class")
+    e.expr(n[1])
+  of "or", "and":
+    # (Python's `a or b`: `a` if it is true, else `b`, which runs only then)
+    if n.len != 3: e.fail(n, "cy.nim's `" & s.name.s & "` has no C yet")
+    let isOr = s.name.s == "or"
+    if not isPy(n.typ):
+      # (of a `bool` and an object: a `bool`)
+      let r = e.cVar("int")
+      e.ln r & " = " & e.truthOf(n[1]) & ";"
+      e.ln "if (" & (if isOr: "!" else: "") & r & ") {"
+      inc e.fn.ind
+      e.ln r & " = " & e.truthOf(n[2]) & ";"
+      dec e.fn.ind
+      e.ln "}"
+      return r
+    let r = e.objVar
+    e.setObj(r, e.obj(n[1]))
+    let t = e.cVar("int")
+    e.ln t & " = PyObject_IsTrue(" & r & ");"
+    e.chk(t & " < 0", n)
+    e.ln "if (" & (if isOr: "!" else: "") & t & ") {"
+    inc e.fn.ind
+    e.setObj(r, e.obj(n[2]))
+    dec e.fn.ind
+    e.ln "}"
+    r
   of "pyCallMethod": e.callMethod(n)
   of "pyCall": e.dynCall(e.obj(n[1]), "", "", e.dynArgs(n[2]), n)
   of "pyGetAttr":
@@ -1073,6 +1150,12 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
   of "pyIsInstance":
     "PyObject_TypeCheck(" & e.obj(n[1]) & ", (PyTypeObject *)" &
       e.classObj(n[2].typ, n) & ")"
+  of "[]":
+    let p = n[1].typ.skipTypes(abstractVar + {tyGenericInst, tyAlias})
+    if p.kind == tyPtr and n.len == 3 and
+        n[2].typ.skipTypes(abstractRange).kind in {tyInt .. tyUInt64}:
+      return "(" & e.expr(n[1]) & ")[" & e.expr(n[2]) & "]"   # (C's)
+    e.fail(n, "cy.nim's `[]` of a `" & typeToString(n[1].typ) & "` has no C yet")
   of "+=", "-=", "*=", "/=":
     if not isPy(n[1].typ): e.fail(n, "cy.nim's `" & s.name.s & "` has no C yet")
     # (Python's in-place operator: its result is the variable's again)
@@ -1122,6 +1205,9 @@ proc resultOf(e: var Emitter; call: string; s: PSym; n: PNode): string
 
 proc methodCall(e: var Emitter; n: PNode; s: PSym): string =
   ## A `method`'s call: the one of the object's class, from its vtable.
+  if s.id notin e.run.slotOf:
+    # (its class's module failed before its methods were found)
+    e.fail(n, "the method `" & s.name.s & "` of a class nimc did not read")
   let (intro, i) = e.run.slotOf[s.id]
   discard e.classOfType(intro.t)   # (one of another module's: it uses it)
   let self = e.expr(n[1])
@@ -1131,6 +1217,39 @@ proc methodCall(e: var Emitter; n: PNode; s: PSym): string =
   if isCpdef(s): args.add "0"
   e.resultOf("((struct __ntc_vt_" & intro.mang & " *)" & vtab(intro, self) &
     ")->" & slotName(intro.slots[i]) & "(" & args.join(", ") & ")", s, n)
+
+proc stubOf(file: string): string =
+  ## The stub of Cython's own module (`libc/string`, `cpython/bytes`: see
+  ## `stubNames`) that `file` is the checker's copy of, or "".
+  let (dir, name, _) = splitFile(file)
+  if not dir.contains("nimtocy-check-"): return ""
+  if name == "cpython" and lastPathPart(dir).startsWith("nimtocy-check-"):
+    return "cpython"
+  let stub = lastPathPart(dir) & "/" & name
+  if stub in stubNames: stub else: ""
+
+proc stubCall(e: var Emitter; n: PNode; s: PSym; stub: string): string =
+  ## A call of a C function that Cython's own module declares: C's (by the
+  ## name the C backend gives it), with its header, failing as Cython
+  ## declares it does: an object NULL, another its `except` value.
+  let f = stdFunc(stub, s.name.s)
+  if f.header.len > 0 and f.header != "*":
+    let h = if f.header[0] in {'<', '"'}: f.header else: "<" & f.header & ">"
+    if h notin e.headers and h != "<Python.h>": e.headers.add h
+  let call = f.c & "(" & e.callArgs(n) & ")"
+  let ret = s.typ.returnType
+  if isPy(ret): return e.objTmp(call, n)
+  if f.exc.len == 0: return call
+  if ret.isVoid:
+    e.ln call & ";"
+    e.chk("PyErr_Occurred()", n)
+    return ""
+  let t = e.cVar(e.cType(ret, n))
+  e.ln t & " = " & call & ";"
+  if f.exc == "*": e.chk("PyErr_Occurred()", n)
+  elif f.check: e.chk(t & " == " & f.exc & " && PyErr_Occurred()", n)
+  else: e.chk(t & " == " & f.exc, n)
+  t
 
 proc exportKey(s: PSym): string =
   ## The name a module exports a proc by: its name and its parameters'
@@ -1163,6 +1282,9 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
   var m = s.owner
   while m != nil and m.kind != skModule: m = m.owner
   let home = e.homeFile(s)
+  let stub = stubOf(home)
+  if stub.len > 0 and sfImportc notin s.flags:
+    return e.stubCall(n, s, stub)
   if sfImportc notin s.flags and home != e.ownFile and home in e.run.modules:
     # (another module's of the run: its function, which it exports)
     return e.resultOf(e.importedProc(s, home) & "(" & e.callArgs(n) & ")", s, n)
@@ -1223,7 +1345,12 @@ proc expr(e: var Emitter; n: PNode): string =
         if pc != nil: return pc.tyVar
         let b = builtinOf(inner)
         if b.len > 0: return typeObj(b)
-        e.fail(n, "a class of Python's as a value is not done yet")
+        let tn = typeToString(inner.skipTypes({tyAlias}))
+        if tn in classValues:
+          # (`object`, `int`, ...: Python's builtins, as values)
+          return "(PyObject *)&" & classValues[tn]
+        e.fail(n, "a class of Python's (`" & typeToString(inner) &
+          "`) as a value is not done yet")
       if sfGlobal in s.flags:
         if s.owner == nil or s.owner.kind != skModule:
           e.fail(n, "a {.global.} variable of a proc is not done yet")
@@ -1844,6 +1971,7 @@ proc leave(e: var Emitter; first: int; n: PNode) =
     of uWith:
       e.fn.errLabel = u.outer
       e.exitNone(u.exit, n)
+    of uCritical: e.ln "PyCriticalSection_End(&" & u.exit & ");"
   e.fn.unwind = saved
   e.fn.errLabel = savedLabel
 
@@ -2108,6 +2236,38 @@ proc withStmt(e: var Emitter; mgr: PNode; name: PSym; body: seq[PNode];
     outer & ";"
   e.ln endL & ":;"
 
+proc criticalSection(e: var Emitter; held: PNode; body: seq[PNode]; n: PNode) =
+  ## `with cython.critical_section(x):` the body, with `x`'s lock held
+  ## (released as it ends, or as an error or `return` leaves it).
+  inc e.fn.tmps
+  let k = $e.fn.tmps
+  let (errL, endL) = ("__ntc_Lcs" & k, "__ntc_Lcsdone" & k)
+  let cs = "__ntc_cs" & k
+  e.fn.decls.add "PyCriticalSection " & cs & ";"
+  let o = e.objVar
+  e.push
+  e.setObj(o, e.obj(held))
+  e.pop
+  e.ln "PyCriticalSection_Begin(&" & cs & ", " & o & ");"
+  let outer = e.fn.errLabel
+  e.fn.errLabel = errL
+  e.fn.touched.add @[]
+  e.fn.unwind.add Unwind(kind: uCritical, exit: cs, outer: outer, loops: e.fn.loops)
+  e.ln "{"
+  inc e.fn.ind
+  for b in body: e.stmt(b)
+  dec e.fn.ind
+  e.ln "}"
+  discard e.fn.unwind.pop()
+  let touched = e.fn.touched.pop()
+  e.fn.errLabel = outer
+  e.ln "PyCriticalSection_End(&" & cs & "); Py_CLEAR(" & o & ");"
+  e.ln "goto " & endL & ";"
+  e.ln errL & ":;"
+  for t in touched.deduplicate: e.ln "Py_CLEAR(" & t & ");"
+  e.ln "PyCriticalSection_End(&" & cs & "); Py_CLEAR(" & o & "); goto " & outer & ";"
+  e.ln endL & ":;"
+
 proc entered(n: PNode): (PNode, PSym) =
   ## `pyEnter(mgr)`, or `var name = pyEnter(mgr)`: the start of a `with`
   ## (see `with` in cy.nim), its manager and name.
@@ -2124,6 +2284,13 @@ proc stmtList(e: var Emitter; n: PNode) =
   var i = 0
   while i < n.len:
     let (mgr, name) = entered(n[i])
+    if n[i].kind == nkLetSection and n[i].len == 1 and n[i][0].kind == nkIdentDefs and
+        n[i][0][0].kind == nkSym and cyName(n[i][0][2]) == "pyCriticalSection":
+      # (`with cython.critical_section(x)`'s manager: the lock, which the
+      # `with` takes; see `criticalSection`)
+      e.critical[n[i][0][0].sym.id] = n[i][0][2][1]
+      inc i
+      continue
     if mgr == nil:
       e.stmt(n[i])
       inc i
@@ -2134,7 +2301,9 @@ proc stmtList(e: var Emitter; n: PNode) =
         n[j][1].sym.id == mgr.sym.id):
       inc j
     # (none: the body leaves, and goes on to the end, unreachable after it)
-    e.withStmt(mgr, name, n.sons[i + 1 ..< j], n[i])
+    if mgr.kind == nkSym and mgr.sym.id in e.critical:
+      e.criticalSection(e.critical[mgr.sym.id], n.sons[i + 1 ..< j], n[i])
+    else: e.withStmt(mgr, name, n.sons[i + 1 ..< j], n[i])
     i = j + 1
 
 proc stmtOf(e: var Emitter; n: PNode) = e.stmt(n)
@@ -2667,7 +2836,16 @@ proc unbox(e: var Emitter; t: PType; o, dst, fail: string; n: PNode): string =
   of kTuple:
     "if (__ntc_unbox_" & e.tupleHelpers(t, n) & "(" & o & ", &" & dst &
       ") < 0) " & fail & ";"
-  of kOther: e.fail(n, "a `" & typeToString(t) & "` from Python is not done yet")
+  of kOther:
+    let tt = t.skipTypes(abstractRange + {tyGenericInst, tyAlias})
+    if tt.kind == tyCstring or tt.kind == tyPtr and
+        tt.elementType.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind in
+          {tyChar, tyInt8, tyUInt8}:
+      # (a C string: the object's own, as Cython's `char *`)
+      # (and a str's UTF-8, under `c_string_encoding=utf8`)
+      return "if (!(" & dst & " = (" & ct & ")" & (if e.run.cStringUtf8:
+        "__ntc_as_cstring_u(" else: "__ntc_as_cstring(") & o & "))) " & fail & ";"
+    e.fail(n, "a `" & typeToString(t) & "` from Python is not done yet")
 
 proc emitWrapper(e: var Emitter; s: PSym; register = true) =
   ## A def proc's Python function: its arguments parsed and converted as
