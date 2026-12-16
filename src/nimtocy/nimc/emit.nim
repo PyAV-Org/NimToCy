@@ -2328,6 +2328,10 @@ proc expr(e: var Emitter; n: PNode): string =
       return cstr(src.strVal)   # (a literal, C's own)
     if isPy(src.typ) and to.kind in {tyInt .. tyUInt64, tyFloat .. tyFloat128, tyBool, tyChar}:
       return e.unboxed(n.typ, e.obj(src), n)   # (`cast[cint](n)` of an `int` object)
+    if isPy(src.typ) and (to.kind == tyCstring or to.kind == tyPtr and
+        to.elementType.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind in
+          {tyChar, tyInt8, tyUInt8}):
+      return e.unboxed(n.typ, e.obj(src), n)   # (`<char *>b` of bytes: its buffer, Cython's)
     if src0.kind == tyArray and to.kind in {tyPtr, tyArray, tyOpenArray}:
       e.expr(src)   # (an array is its first item's address to C)
     elif to.kind == tyArray or src0.kind == tyNil: e.expr(src)

@@ -217,6 +217,10 @@ proc applied*(x: cint): cint {.def.} =
   let f: Unary = twice
   f(x)
 
+proc castLen*(data: PyBytes): csize_t {.def.} =
+  ## `cast[ptr cchar](b)` of bytes: its buffer, as Cython's `<char *>b`
+  strlen(cast[ptr cchar](data))
+
 proc nulAt*(data: PyBytes): Py_ssize_t {.def.} =
   var b: PyBytes = data
   b.find(b"\x00")

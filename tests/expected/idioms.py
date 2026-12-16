@@ -307,6 +307,11 @@ def applied(x: cython.int) -> cython.int:
     return f(x)
 
 
+def castLen(data: bytes) -> cython.size_t:
+    """`cast[ptr cchar](b)` of bytes: its buffer, as Cython's `<char *>b`"""
+    return strlen(cython.cast(cython.pointer[cython.char], data))
+
+
 def nulAt(data: bytes) -> cython.Py_ssize_t:
     b: bytes = data
     return b.find(b"\x00")
