@@ -82,6 +82,11 @@ assert idioms.stepped(b"AB") == 66
 assert idioms.applied(21) == 42
 assert idioms.nulAt(b"ab\x00c") == 2
 assert idioms.castLen(b"abc") == 3
+assert idioms.scaled(1.5, 3) == 4
+import types
+ns = types.SimpleNamespace(name=1, other=2)
+assert idioms.dropped({"a": 1, "b": 2}, "a", ns) == {"b": 2} and vars(ns) == {"other": 2}
+assert idioms.droppedFirst([1, 2, 3, 4]) == [2, 3]
 assert idioms.escaped() == b"a\x00\nA"
 assert idioms.zeros(3) == [0, 0, 0]
 assert idioms.negatedFirst((1, 2, 3)) == (-1, 2, 3)

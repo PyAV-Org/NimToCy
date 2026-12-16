@@ -1740,6 +1740,13 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     e.ln "}"
     r
   of "pyCallMethod": e.callMethod(n)
+  of "pyDelItem":
+    e.chk("PyObject_DelItem(" & e.obj(n[1]) & ", " & e.indexKey(n[2]) & ") < 0", n)
+    ""
+  of "pyDelAttr":
+    e.chk("PyObject_DelAttr(" & e.obj(n[1]) & ", " & e.konst('n', attrName(n[2].strVal)) &
+      ") < 0", n)
+    ""
   of "pyStarredTuple":
     # (`(a, *rest)`: a list of the items, `rest`'s each, made a tuple)
     let l = e.objTmp("PyList_New(0)", n)
@@ -2326,6 +2333,14 @@ proc expr(e: var Emitter; n: PNode): string =
     if isPy(src.typ) and isPy(n.typ): return e.expr(src)
     if src.kind in {nkStrLit .. nkTripleStrLit} and to.kind == tyCstring:
       return cstr(src.strVal)   # (a literal, C's own)
+    if n.kind == nkCast and typeToString(src.typ.skipTypes({tyAlias, tyVar})) == "PyFloat" and
+        to.kind in {tyInt .. tyInt64, tyUInt .. tyUInt64}:
+      # (`cast[int64](x * n)` of a float: C's, which truncates, as the
+      # translator's C arithmetic gives it)
+      let d = e.cVar("double")
+      e.ln d & " = PyFloat_AsDouble(" & e.obj(src) & ");"
+      e.chk(d & " == -1 && PyErr_Occurred()", n)
+      return e.castTo(n.typ, d, n)
     if isPy(src.typ) and to.kind in {tyInt .. tyUInt64, tyFloat .. tyFloat128, tyBool, tyChar}:
       return e.unboxed(n.typ, e.obj(src), n)   # (`cast[cint](n)` of an `int` object)
     if isPy(src.typ) and (to.kind == tyCstring or to.kind == tyPtr and

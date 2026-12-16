@@ -13,7 +13,7 @@ from cython.cimports.libc.string import strlen
 from cython.cimports.cpython.unicode import PyUnicode_AsUTF8AndSize
 from cython.cimports.cpython.bytes import PyBytes_AsString
 from cython.cimports.libc.stdbool import bool as c_bool
-from cython.cimports.libc.stdint import uint8_t
+from cython.cimports.libc.stdint import uint8_t, int64_t, uint64_t
 from cython.cimports.libc.limits import INT_MAX
 
 
@@ -305,6 +305,27 @@ def twice(x: cython.int) -> cython.int:
 def applied(x: cython.int) -> cython.int:
     f: Unary = twice
     return f(x)
+
+
+def scaled(rate: cython.double, n: uint64_t) -> int64_t:
+    """a `cdouble` times a `uint64`, which Nim makes a Python float: cast
+    to an integer, C's, which truncates
+    """
+    return cython.cast(int64_t, rate * n)
+
+
+def dropped(d: dict, key: str, o: object):
+    """`del d[key]`, `del o.name`"""
+    del d[key]
+    del o.name
+    return d
+
+
+def droppedFirst(xs: list):
+    xs = list(xs)
+    del xs[0]
+    del xs[-1]
+    return xs
 
 
 def castLen(data: bytes) -> cython.size_t:

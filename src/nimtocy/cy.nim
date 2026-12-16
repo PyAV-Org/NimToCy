@@ -1649,7 +1649,18 @@ macro with*(args: varargs[untyped]): untyped =
 
 template global*(names: varargs[untyped]) = discard
   ## `global name`: the proc assigns to the module's variable
-template del*(targets: varargs[untyped]) = discard
+proc pyDelItem*[O, K](o: O; key: K) = discard   ## `del o[key]`
+proc pyDelAttr*[O](o: O; name: static[string]) = discard   ## `del o.name`
+macro del*(targets: varargs[untyped]): untyped =
+  ## `del o[key]`, `del o.name` (each a call that a back end that reads the
+  ## typed tree, nimc, sees), and `del name`, which only unbinds it.
+  result = newStmtList()
+  for t in targets:
+    if t.kind == nnkBracketExpr and t.len == 2:
+      result.add newCall(bindSym"pyDelItem", t[0], t[1])
+    elif t.kind == nnkDotExpr and t[1].kind in {nnkIdent, nnkAccQuoted}:
+      result.add newCall(bindSym"pyDelAttr", t[0], newLit(pyDynName(t[1])))
+  if result.len == 0: result.add nnkDiscardStmt.newTree(newEmptyNode())
 proc yieldFrom*[T](source: T) = discard
   ## `yield from source` (a call, which a back end that reads the typed
   ## tree, nimc, sees)

@@ -217,6 +217,23 @@ proc applied*(x: cint): cint {.def.} =
   let f: Unary = twice
   f(x)
 
+proc scaled*(rate: cdouble, n: uint64): int64 {.def.} =
+  ## a `cdouble` times a `uint64`, which Nim makes a Python float: cast
+  ## to an integer, C's, which truncates
+  cast[int64](rate * n)
+
+proc dropped*(d: PyDict, key: PyStr, o: PyObject): PyDict {.def.} =
+  ## `del d[key]`, `del o.name`
+  del d[key]
+  del o.name
+  d
+
+proc droppedFirst*(xs: PyList): PyList {.def.} =
+  var xs = xs
+  del xs[0]
+  del xs[^1]
+  xs
+
 proc castLen*(data: PyBytes): csize_t {.def.} =
   ## `cast[ptr cchar](b)` of bytes: its buffer, as Cython's `<char *>b`
   strlen(cast[ptr cchar](data))
