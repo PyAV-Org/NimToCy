@@ -126,3 +126,7 @@ def heldValue(lock: object, x: object):
 
 def excInfo(why: str):
     return (RuntimeError, RuntimeError("clock: ", why), None)
+
+
+def defective():
+    raise Exception("no such field")

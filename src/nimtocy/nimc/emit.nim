@@ -3563,8 +3563,7 @@ proc excClass(e: Emitter; t: PType; n: PNode): string =
       of "NilAccessDefect": return "PyExc_AttributeError"
       of "ObjectConversionDefect": return "PyExc_TypeError"
       else: discard
-      if name == "CatchableError": return "PyExc_Exception"
-      if name in ["Defect"]: return "PyExc_BaseException"
+      if name in ["CatchableError", "Defect"]: return "PyExc_Exception"
     t = t.baseClass
   e.fail(n, "no Python class for the exception `" & typeToString(given) & "`")
 

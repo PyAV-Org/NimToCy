@@ -23,6 +23,12 @@ try:
 finally:
     gc.enable()
 assert r.reason({"a": 1}, "a") == "found"
+try:
+    r.defective()
+except Exception as e:
+    assert type(e) is Exception and str(e) == "no such field"
+else:
+    raise AssertionError("no Exception")
 assert r.reason({}, "b") == "missing 'b'"
 log = []
 assert r.steps(log, False) == "ok" and log == ["start", "done", "cleanup"]

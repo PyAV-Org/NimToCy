@@ -95,3 +95,7 @@ proc heldValue*(lock: PyObject; x: PyObject): PyObject {.def.} =
 # `sys.exc_info()` gives them)
 proc excInfo*(why: PyStr): PyObject {.def.} =
   (RuntimeError, RuntimeError("clock: ", why), nil)
+
+# Nim's other defects are Python's `Exception`, as `CatchableError` is
+proc defective*() {.def.} =
+  raise newException(FieldDefect, "no such field")

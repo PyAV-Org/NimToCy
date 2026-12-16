@@ -303,7 +303,15 @@ const
     "RangeDefect": "ValueError", "NilAccessDefect": "AttributeError",
     "ObjectConversionDefect": "TypeError", "IOError": "IOError",
     "OSError": "OSError", "ValueError": "ValueError", "KeyError": "KeyError",
-    "EOFError": "EOFError", "Exception": "Exception"}
+    "EOFError": "EOFError", "Exception": "Exception",
+    # (Nim's other defects: `Exception`, as `Defect` is, and as nimc's are)
+    "FieldDefect": "Exception", "AccessViolationDefect": "Exception",
+    "ReraiseDefect": "Exception", "StackOverflowDefect": "Exception",
+    "OutOfMemDefect": "Exception", "DeadThreadDefect": "Exception",
+    "ArithmeticDefect": "Exception", "FloatingPointDefect": "Exception",
+    "FloatInvalidOpDefect": "Exception", "FloatDivByZeroDefect": "Exception",
+    "FloatOverflowDefect": "Exception", "FloatUnderflowDefect": "Exception",
+    "FloatInexactDefect": "Exception"}
 
   binOps = {"+": ("+", 9), "-": ("-", 9), "*": ("*", 10), "/": ("/", 10),
     "div": ("//", 10), "mod": ("%", 10), "&": ("+", 9), "shl": ("<<", 8),
@@ -1517,10 +1525,8 @@ proc raisesList(t: var Translator; lst: PNode): seq[string] =
   for e in lst:
     if e.kind notin {nkIdent, nkAccQuoted, nkDotExpr}:
       t.fail(e, "{.raises.} lists exception classes")
-    elif norm(identText(if e.kind == nkDotExpr: e[1] else: e)) notin
-        ["Defect", "AssertionDefect", "IndexDefect", "RangeDefect",
-         "OverflowDefect", "DivByZeroDefect", "NilAccessDefect",
-         "ObjectConversionDefect"].mapIt(norm(it)):
+    elif not (let k = norm(identText(if e.kind == nkDotExpr: e[1] else: e));
+        exceptionNames.anyIt(norm(it[0]) == k and it[0].endsWith("Defect"))):
       result.add t.excName(e)
 
 proc excName(t: var Translator; n: PNode): string =
