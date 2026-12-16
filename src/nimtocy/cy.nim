@@ -1619,7 +1619,6 @@ proc next*(it: PyObject): PyDyn {.capiBuiltin: "next".} = discard
 proc next*(it: PyObject; default: auto): PyDyn {.capiBuiltin: "next".} = discard
 proc sorted*(x: auto): PyList {.capiBuiltin: "sorted".} = discard
 proc reversed*(x: auto): PyObject {.capiBuiltin: "reversed".} = discard
-proc enumerate*(x: auto): PyObject {.capiBuiltin: "enumerate".} = discard
 proc zip*(a: auto; rest: varargs[PyObject, toPy]): PyObject {.capiBuiltin: "zip".} = discard
 proc sum*(x: PyObject): PyDyn {.capiBuiltin: "sum".} = discard
 proc `**`*[T: SomeNumber](a: T; b: SomeNumber): T = discard

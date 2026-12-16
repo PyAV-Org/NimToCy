@@ -16,7 +16,8 @@ def evens(xs: object):
     return res
 
 
-def index(xs: object):
+def index(xs: str):
+    i: cython.Py_ssize_t
     res = {x: i for i, x in enumerate(xs)}
     return res
 

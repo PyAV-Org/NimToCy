@@ -14,9 +14,9 @@ proc evens*(xs: PyObject): PyList {.def.} =
       res.add x
   res
 
-proc index*(xs: PyObject): PyDict {.def.} =
+proc index*(xs: PyStr): PyDict {.def.} =
   var res = PyDict()
-  for i, x in enumerate(xs):
+  for i, x in xs:
     res[x] = i
   res
 
