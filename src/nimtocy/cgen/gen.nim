@@ -64,6 +64,8 @@ type
     setterOf: string
     others: seq[Expr]   ## decorators that are applied as Python does
     captures: seq[Local]
+    cells: Table[string, string]   ## of its captures, those that are cells:
+                                   ## each one's C struct (see `cellsOf`)
     ent: Entity
 
   Fn = ref object
@@ -73,6 +75,9 @@ type
     locals: Table[string, Local]
     order: seq[Local]
     globals: HashSet[string]
+    cells: Table[string, string]
+      ## its variables that a nested function declares `nonlocal`: each
+      ## kept in a box (its cell, `__ntc_cl_<name>`), whose C struct this is
     ret: Ty
     exc: ExcKind
     excVal: string

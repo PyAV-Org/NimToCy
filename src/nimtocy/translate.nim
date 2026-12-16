@@ -174,6 +174,8 @@ type
     assignedGlobals: seq[string]
       ## the module's variables the proc assigns, which Python must be
       ## told are global
+    assignedNonlocals: seq[string]
+      ## and an enclosing proc's (a closure's): `nonlocal`
     ret: CyType
     usesResult: bool
     tmpCounter: int
@@ -936,6 +938,15 @@ proc resolveType(t: var Translator; n: PNode): CyType =
       return newPtr(voidType)
     newPtr(t.resolveType(n[0]))
   of nkProcTy:
+    block closure:
+      # (no calling convention: Nim's closure, which Python calls as any
+      # callable; a C function pointer says `{.cdecl.}`)
+      for p in n[1]:
+        let k = if p.kind in {nkExprColonExpr, nkCall}: p[0] else: p
+        if k.kind == nkIdent and norm(k.ident.s) in ["cdecl", "noconv", "nimcall",
+            "stdcall", "fastcall", "syscall", "inline", "safecall", "thiscall"]:
+          break closure
+      return newPy("object")
     let fp = n[0]
     var params: seq[CyType]
     var names: seq[string]
@@ -5376,6 +5387,15 @@ proc checkAssignable(t: var Translator; target: PNode) =
           s.outName notin t.fn.assignedGlobals and
           not (1 .. t.scopes.high).toSeq.anyIt(k in t.scopes[it]):
         t.fn.assignedGlobals.add s.outName   # a module's variable, rebound
+      if n == target and t.fn.active and s != nil and s.kind in {syVar, syParam}:
+        # (a variable of the proc a closure is in: Nim's closure shares it)
+        var at = -1
+        for j in countdown(t.scopes.high, 0):
+          if k in t.scopes[j] and t.scopes[j][k] == s:
+            at = j
+            break
+        if at >= 1 and at < t.fn.paramDepth - 1 and s.outName notin t.fn.assignedNonlocals:
+          t.fn.assignedNonlocals.add s.outName
       if s != nil and s.kind == syParam and s.typ != nil and s.typ.byRef:
         return   # a `var` parameter: the caller's variable
       if s != nil and s.kind == syParam and s.sink:
@@ -6390,6 +6410,8 @@ proc emitProc(t: var Translator; info: ProcInfo; ind: int) =
     for w in words(line): seen.incl w
   if t.fn.assignedGlobals.len > 0:
     t.emit(ind + 1, "global " & t.fn.assignedGlobals.join(", "))
+  if t.fn.assignedNonlocals.len > 0:
+    t.emit(ind + 1, "nonlocal " & t.fn.assignedNonlocals.join(", "))
   # the declarations that open the body stay ahead of the bare ones
   t.lines.add bodyLines[0 ..< leading]
   if leading > 0: bodyLines.delete(0 .. leading - 1)

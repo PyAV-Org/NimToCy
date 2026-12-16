@@ -197,6 +197,47 @@ proc declareLocals(g: Gen) =
     let cn = "v_" & l.name
     l.c = g.slot(cDecl(l.ty, cn), cn, zeroOf(l.ty))
 
+proc boundNames(node: Stmt): HashSet[string]
+
+proc nonlocalsOf(node: Stmt): HashSet[string] =
+  ## The names that the functions nested in `node` declare `nonlocal`, and
+  ## those that nested code (a lambda's too) reads and `node` binds more
+  ## than once: each is a cell, which nested code sees as it is when it
+  ## runs, not as it was when it was made.
+  var acc, used: HashSet[string]
+  var binds: CountTable[string]
+  let a = node.args
+  for p in a.posonly & a.args & a.kwonly: binds.inc p.name
+  proc tgt(e: Expr) =
+    var names: seq[string]
+    targetNames(e, names)
+    for n in names: binds.inc n
+  let none = proc (e: Expr) = discard
+  let inner = proc (t: Stmt) =
+    if t.kind == skNonlocal:
+      for n in t.names: acc.incl n
+  let outer = proc (s: Stmt) =
+    case s.kind
+    of skFuncDef:
+      walkStmts(s.body, inner, none)
+      used.incl usedNames(s.body) - boundNames(s)
+    of skAssign:
+      for t in s.targets: tgt(t)
+    of skAnnAssign:
+      if s.value != nil: tgt(s.target)
+    of skAugAssign, skFor: tgt(s.target)
+    else: discard
+  let exprs = proc (e: Expr) =
+    if e.kind == ekLambda:
+      var own: HashSet[string]
+      for p in e.args.posonly & e.args.args & e.args.kwonly: own.incl p.name
+      used.incl usedNames(@[], e.a) - own
+    elif e.kind == ekNamedExpr: binds.inc e.a.s
+  walkStmts(node.body, outer, exprs)
+  for n in used:
+    if binds.getOrDefault(n) > 1: acc.incl n
+  acc
+
 proc genFunction(g: Gen; fi: FuncInfo) =
   let outer = g.fn
   let fn = Fn(kind: scFunc, info: fi, qual: fi.qual, ret: fi.ty.base,
@@ -218,6 +259,28 @@ proc genFunction(g: Gen; fi: FuncInfo) =
       not fi.isStatic and not fi.isClassMethod:
     fn.selfName = fi.params[0].name
   g.collectLocals(fi.node.body)
+  # A variable that a nested function declares `nonlocal` is shared with
+  # it, as Python's (and Nim's closure's) is: it is kept in a box, its cell.
+  for name in nonlocalsOf(fi.node):
+    if name notin fn.locals: continue
+    if fi.isGen: err(fi.node, "a generator's variable that a nested function sets")
+    let l = fn.locals[name]
+    let st = "struct __ntc_cell_" & fi.cbody & "_" & name
+    var lines = @[st & " { " & cDecl(l.ty, "v") & "; };"]
+    if l.ty.isObj:
+      lines.add "static int __ntc_ct_" & st[7 .. ^1] & "(void *f, visitproc visit, void *arg) { Py_VISIT(((" &
+        st & " *)f)->v); return 0; }"
+      lines.add "static void __ntc_cc_" & st[7 .. ^1] & "(void *f) { Py_CLEAR(((" & st & " *)f)->v); }"
+    g.protos.add lines.join("\n")
+    fn.cells[name] = st
+    fn.decls.add "PyObject *__ntc_cl_" & name & " = NULL;"
+    fn.objTmps.add "__ntc_cl_" & name
+    l.c = "(((" & st & " *)__NTC_BOX(__ntc_cl_" & name & ")->data)->v)"
+  for name, st in fi.cells:
+    # (one of the enclosing function's, which this one gets as its box)
+    let l = fn.locals[name]
+    l.c = "(((" & st & " *)__NTC_BOX(((struct __ntc_clo_" & fi.cbody &
+      " *)__ntc_clo)->" & name & ")->data)->v)"
   # As Cython has it: an argument is the caller's reference, unless the
   # function gives the name something else to hold. (What runs when an
   # object is freed is handed one that cannot be kept at all.)
@@ -232,7 +295,11 @@ proc genFunction(g: Gen; fi: FuncInfo) =
     # on x86-64 a `va_list` is an array, which C cannot assign.)
     for p in fi.params:
       let l = fn.locals[p.name]
-      if not l.ty.isObj and l.ty.kind != tMemView: l.c = "p_" & p.name
+      if not l.ty.isObj and l.ty.kind != tMemView and p.name notin fn.cells:
+        l.c = "p_" & p.name
+  # (a cell's value is its box's to release)
+  for name in fn.cells.keys: fn.locals[name].borrowed = true
+  for name in fi.cells.keys: fn.locals[name].borrowed = true
   g.declareLocals()
   # A str (a local typed `str`, or not typed) that the function builds
   # with `+=` keeps the pieces in a list, joined when it is next read: a
@@ -251,9 +318,16 @@ proc genFunction(g: Gen; fi: FuncInfo) =
   var pre: seq[string]
   var optIndex = 0
   let body0 = fn.body.len
+  for name, st in fn.cells:
+    let ty = fn.locals[name].ty
+    g.ln "__ntc_cl_" & name & " = __ntc_box_new(sizeof(" & st & "), " &
+      (if ty.isObj: "__ntc_ct_" & st[7 .. ^1] & ", __ntc_cc_" & st[7 .. ^1] else: "NULL, NULL") & ");"
+    g.chk("!__ntc_cl_" & name, fi.node.line)
   for i, p in fi.params:
     let l = fn.locals[p.name]
     let take = if l.c == "p_" & p.name: ""
+               elif p.name in fn.cells:
+                 l.c & " = " & (if p.ty.isObj: "Py_XNewRef(p_" & p.name & ")" else: "p_" & p.name) & ";"
                elif l.borrowed: l.c & " = p_" & p.name & ";"
                elif p.ty.isObj: l.c & " = Py_XNewRef(p_" & p.name & ");"
                elif p.ty.kind == tMemView:
@@ -277,12 +351,13 @@ proc genFunction(g: Gen; fi: FuncInfo) =
       g.ln fn.locals[extra].c & " = Py_NewRef(p_" & extra & ");"
   if fi.captures.len > 0 and not fi.name.startsWith("<genexpr"):
     for cap in fi.captures:
+      if cap.name in fi.cells: continue   # (the box's, the enclosing function's)
       let l = fn.locals[cap.name]
       let src = "((struct __ntc_clo_" & fi.cbody & " *)__ntc_clo)->" & cap.name
       g.ln l.c & " = " & (if cap.ty.isObj: "Py_XNewRef(" & src & ")" else: src) & ";"
   for l in fn.order:
     if l.ty.isObj and l.declared and not l.isParam and not l.nullable and
-        not fi.captures.anyIt(it.name == l.name):
+        not fi.captures.anyIt(it.name == l.name) and l.name notin fn.cells:
       g.ln l.c & " = Py_NewRef(Py_None);"
   if fi.ty.cpdef and fi.cls != nil and not fi.cls.final:
     # a Python subclass may have a method of its own by this name
@@ -517,7 +592,15 @@ proc boundNames(node: Stmt): HashSet[string] =
   let visitE2 = proc (e: Expr) =
     if e.kind == ekNamedExpr: acc.incl e.a.s
   walkStmts(node.body, visitS2, visitE2)
-  acc
+  # (a `nonlocal` name is the enclosing function's)
+  var shared: HashSet[string]
+  let visitN = proc (s: Stmt) =
+    if s.kind == skNonlocal:
+      for n in s.names: shared.incl n
+  let none = proc (e: Expr) = discard
+  walkStmts(node.body, visitN, none)
+  acc - shared
+
 
 proc captured(g: Gen; used, bound: HashSet[string]): seq[Local] =
   ## The enclosing function's variables that nested code reads: it gets
@@ -592,6 +675,8 @@ proc makeFunction(g: Gen; node: Stmt; lambda: Expr = nil): Val =
       fi.cls = g.fn.cls
       fi.pyclass = g.fn.pyclassVar
       fi.captures = g.captured(usedNames(node.body), boundNames(node))
+      for c in fi.captures:
+        if c.name in g.fn.cells: fi.cells[c.name] = g.fn.cells[c.name]
     fi.cls = nil
     if fi.kind != fkDef: err(node, "a C function inside a function or class")
   g.genFunction(fi)
@@ -602,22 +687,28 @@ proc makeFunction(g: Gen; node: Stmt; lambda: Expr = nil): Val =
   if fi.captures.len > 0:
     let st = "struct __ntc_clo_" & fi.cbody
     var lines = @[st & " {"]
-    for c in fi.captures: lines.add "  " & cDecl(c.ty, c.name) & ";"
+    # (a cell's is its box)
+    for c in fi.captures:
+      lines.add "  " & (if c.name in fi.cells: "PyObject *" & c.name else: cDecl(c.ty, c.name)) & ";"
     lines.add "};"
     lines.add "static int __ntc_ct_" & fi.cbody & "(void *__ntc_f, visitproc visit, void *arg) {"
     for c in fi.captures:
-      if c.ty.isObj: lines.add "  Py_VISIT(((" & st & " *)__ntc_f)->" & c.name & ");"
+      if c.ty.isObj or c.name in fi.cells:
+        lines.add "  Py_VISIT(((" & st & " *)__ntc_f)->" & c.name & ");"
     lines.add "  return 0;\n}"
     lines.add "static void __ntc_cc_" & fi.cbody & "(void *__ntc_f) {"
     for c in fi.captures:
-      if c.ty.isObj: lines.add "  Py_CLEAR(((" & st & " *)__ntc_f)->" & c.name & ");"
+      if c.ty.isObj or c.name in fi.cells:
+        lines.add "  Py_CLEAR(((" & st & " *)__ntc_f)->" & c.name & ");"
     lines.add "}"
     g.protos.add lines.join("\n")
     clo = g.objTmp("__ntc_box_new(sizeof(" & st & "), __ntc_ct_" & fi.cbody &
       ", __ntc_cc_" & fi.cbody & ")", node.line)
     for c in fi.captures:
       let dst = "((" & st & " *)__NTC_BOX(" & clo.c & ")->data)->" & c.name
-      if c.ty.kind == tArray:
+      if c.name in fi.cells:
+        g.ln dst & " = Py_NewRef(__ntc_cl_" & c.name & ");"
+      elif c.ty.kind == tArray:
         g.ln "memcpy(" & dst & ", " & c.c & ", sizeof(" & dst & "));"
       else:
         g.ln dst & " = " & (if c.ty.isObj: "Py_XNewRef(" & c.c & ")" else: c.c) & ";"

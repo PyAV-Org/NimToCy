@@ -943,7 +943,11 @@ proc stmt(g: Gen; s: Stmt) =
     g.close()
   of skImport, skImportFrom: g.importStmt(s)
   of skGlobal: discard
-  of skNonlocal: err(s, "`nonlocal` is not supported by the C backend")
+  of skNonlocal:
+    # (a cell of the enclosing function's: see `genFunction`)
+    for n in s.names:
+      if g.fn.info == nil or n notin g.fn.info.cells:
+        err(s, "`nonlocal` of a name the enclosing function does not have")
   of skFuncDef:
     let f = g.makeFunction(s)
     if f.c.len > 0:
