@@ -1,8 +1,7 @@
 ## NimToCy command line: translate Nim source files to Cython.
 
-import std/[os, osproc, parseopt, strutils, sequtils, algorithm, tables]
+import std/[os, osproc, parseopt, strutils, sequtils, algorithm]
 import nimtocy/[parse, translate, check]
-import nimtocy/cgen/[gen, model]
 
 const usage = """
 nimtocy - translate Nim syntax into Cython (pure-Python mode)
@@ -25,11 +24,11 @@ Options:
   --cython           also run `cython` on each generated .py to produce C
   --c                also write `name.c` for each generated .py, without
                      Cython: C for Python 3.15's free-threaded stable ABI
-                     (abi3t), which Cython does not target. Build it as
+                     (abi3t), which Cython does not target, that `nimc`
+                     (built beside nimtocy) compiles the Nim to. Build it as
                      `name.abi3t.so`; it loads in every CPython from 3.15 on,
-                     with or without the GIL. See "The C backend" in README.md
-  -I, --include:DIR  search path for the .pxd files that a module cimports
-                     and this run does not generate (for --c; like cython -I)
+                     with or without the GIL. See docs/nim-to-c.md
+  -I, --include:DIR  accepted, and not needed: nimc reads the Nim modules
   --directive:N=V    a Cython compiler directive, for --c: c_string_type
                      (bytes or str) and c_string_encoding (ascii or utf8)
   --check            type-check with the real Nim checker (`nim check`)
@@ -71,48 +70,11 @@ proc update(path, content: string) =
 type Checking = enum
   ckOff, ckOn, ckOnly
 
-proc packageOf(dir: string): seq[string] =
-  ## The packages a directory is in, outermost first: as Cython finds them,
-  ## by the `__init__` files of the directories above.
-  var d = absolutePath(dir)
-  while ["__init__.py", "__init__.pxd", "__init__.nim", "__init__.pyx"].anyIt(
-      fileExists(d / it)):
-    result.insert lastPathPart(d)
-    d = parentDir(d)
-
-proc directive(prog: Program; text: string): string =
-  ## Sets one of Cython's directives; what is wrong with it, if anything.
-  let parts = text.split('=', 1)
-  if parts.len != 2: return "--directive takes NAME=VALUE, not: " & text
-  let value = parts[1].toLowerAscii
-  case parts[0]
-  of "c_string_type":
-    case value
-    of "bytes": prog.cStringStr = false
-    of "str", "unicode": prog.cStringStr = true
-    else: return "c_string_type is bytes or str, not: " & parts[1]
-  of "c_string_encoding":
-    case value
-    of "ascii", "default", "utf8", "utf-8": prog.cStringUtf8 = true
-    else: return "c_string_encoding is ascii or utf8, not: " & parts[1]
-  of "autotestdict", "autotestdict.cdef", "autotestdict.all":
-    if value notin ["true", "false"]:
-      return parts[0] & " is True or False, not: " & parts[1]
-    case parts[0]
-    of "autotestdict": prog.noTestDict = value == "false"
-    of "autotestdict.cdef": prog.testDictCdef = value == "true"
-    else: prog.testDictAll = value == "true"
-  of "language_level", "binding", "embedsignature", "auto_pickle",
-      "emit_code_comments", "freethreading_compatible":
-    discard   # (nothing they change here)
-  else: return "the C backend does not know the directive: " & parts[0]
-  ""
-
 proc main(): int =
   var files: seq[string]
   var outdir = ""
   var toStdout, runCython, runC = false
-  var includes, directives: seq[string]
+  var directives: seq[string]
   var checking = ckOff
   var paths, defines: seq[string]
   for kind, key, val in getopt(shortNoVal = {'h'}, longNoVal = @["stdout",
@@ -125,7 +87,7 @@ proc main(): int =
       of "stdout": toStdout = true
       of "cython": runCython = true
       of "c": runC = true
-      of "I", "include": includes.add val
+      of "I", "include": discard   # (see the usage)
       of "directive": directives.add val
       of "check":
         case val
@@ -151,12 +113,6 @@ proc main(): int =
   if runC and (runCython or toStdout):
     stderr.writeLine "nimtocy: --c writes name.c itself: not with --cython or --stdout"
     return 2
-  let prog = Program()
-  for d in directives:
-    let problem = prog.directive(d)
-    if problem.len > 0:
-      stderr.writeLine "nimtocy: " & problem
-      return 2
 
   # Every file is tried: one run reports the errors of all of them.
   var status = 0
@@ -206,32 +162,6 @@ proc main(): int =
       if absolutePath(d.file) in res.failed: d.ok = false
   if checking == ckOnly: return status
 
-  # For --c: each module by the name Python imports it by, and where the
-  # .pxd files are that the modules cimport.
-  proc moduleName(file, sub: string): string =
-    let (dir, name, _) = splitFile(file)
-    let pkg = if sub.len > 0: sub.split({DirSep, AltSep}).filterIt(it.len > 0)
-              else: packageOf(dir)
-    (pkg & name).join(".")
-  var runPxd: Table[string, string]
-  var roots = includes
-  if runC:
-    for (file, sub, res, ok) in done:
-      if ok and res.pxd.len > 0: runPxd[moduleName(file, sub)] = res.pxd
-      # (the directory its outermost package is in)
-      var root = if outdir.len > 0: outdir else: parentDir(file)
-      if outdir.len == 0:
-        for _ in packageOf(parentDir(file)): root = parentDir(root)
-      if root.len == 0: root = "."
-      if root notin roots: roots.add root
-    prog.loader = proc (module: string): string =
-      if module in runPxd: return runPxd[module]
-      let rel = module.replace('.', DirSep)
-      for root in roots:
-        for path in [root / rel & ".pxd", root / rel / "__init__.pxd"]:
-          if fileExists(path): return readFile(path)
-      ""
-
   for (file, sub, res, ok) in done:
     if not ok: continue   # nothing is written for a file with errors
     let (dir, name, _) = splitFile(file)
@@ -258,23 +188,37 @@ proc main(): int =
       let code = execCmd("cython -3 -I " & quoteShell(
         if dest.len > 0: dest else: ".") & " " & quoteShell(pyPath))
       if code != 0: status = code
-  if runC:
-    # (once every .pxd of the run is written: modules cimport each other)
-    for (file, sub, res, ok) in done:
-      if not ok or res.py.len == 0: continue
-      let (dir, name, _) = splitFile(file)
-      let dest = if outdir.len > 0: outdir / sub else: dir
-      let module = moduleName(file, sub)
-      try:
-        # (a module's own view of the program: what is its own class
-        # is another module's to import)
-        let own = Program(loader: prog.loader, cStringStr: prog.cStringStr,
-          cStringUtf8: prog.cStringUtf8)
-        update(dest / name & ".c", compileModule(own, module, res.py,
-          module.replace('.', '/') & ".py"))
-      except CgenError as e:
-        stderr.writeLine e.msg
-        status = 1
+  if runC and done.anyIt(it.ok and it.res.py.len > 0):
+    # nimc, beside nimtocy (or on PATH), compiles the run's files, all in
+    # one run: their modules call each other's procs. Each module's C goes
+    # beside its .py.
+    var nimc = getAppDir() / "nimc" & ExeExt
+    if not fileExists(nimc): nimc = findExe("nimc")
+    if nimc.len == 0:
+      stderr.writeLine "nimtocy: --c needs nimc, which `nimble build` builds beside nimtocy"
+      return 1
+    let tmp = getTempDir() / "nimtocy_c_" & $getCurrentProcessId()
+    removeDir(tmp)
+    var args = @["--outdir:" & tmp]
+    for p in paths: args.add "-p:" & p
+    for d in defines: args.add "-d:" & d
+    for d in directives: args.add "--directive:" & d
+    args.add files
+    let p = startProcess(nimc, args = args, options = {poParentStreams})
+    let code = p.waitForExit()
+    p.close()
+    if code != 0: status = 1
+    else:
+      for (file, sub, res, ok) in done:
+        if not ok or res.py.len == 0: continue
+        let (dir, name, _) = splitFile(file)
+        let dest = if outdir.len > 0: outdir / sub else: dir
+        let c = tmp / sub / name & ".c"
+        if fileExists(c): update(dest / name & ".c", readFile(c))
+        else:
+          stderr.writeLine "nimtocy: nimc wrote no C for " & file
+          status = 1
+    removeDir(tmp)
   status
 
 when isMainModule:

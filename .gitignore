@@ -1,5 +1,6 @@
 nimcache/
 /nimtocy
+/nimc
 /tests/tester
 *.c
 *.so
