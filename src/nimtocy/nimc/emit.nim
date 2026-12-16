@@ -237,10 +237,18 @@ proc structName(e: var Emitter; t: PType; n: PNode): string =
     "\n} " & name & ";"
   name
 
+proc isPyClassOf(t: PType): bool =
+  ## `PyClassOf[C]`: a class, as a value.
+  let s = if t == nil: nil else: t.skipTypes({tyAlias, tyVar, tySink, tyLent})
+  s != nil and s.kind == tyGenericInst and s.genericHead.sym != nil and
+    s.genericHead.sym.name.s == "PyClassOf"
+
 proc isPy(t: PType): bool =
-  ## A Python object's type: a `str`, a `PyObject` or a class; or the
-  ## `varargs[PyObject]` of a `def` proc, Python's `*args`, a tuple.
+  ## A Python object's type: a `str`, a `PyObject` or a class (or a class
+  ## as a value); or the `varargs[PyObject]` of a `def` proc, Python's
+  ## `*args`, a tuple.
   if t == nil: return false
+  if isPyClassOf(t): return true
   let s = t.skipTypes({tyGenericInst, tyAlias, tySink, tyVar, tyLent, tyOwned})
   if s.kind == tyVarargs: return isPy(s.elementType)
   s.kind in {tyString, tyRef, tyNil}
@@ -567,10 +575,6 @@ proc fromSystem(s: PSym): bool =
   while m != nil and m.kind != skModule: m = m.owner
   m != nil and m.name.s == "system"
 
-proc isPyClassOf(t: PType): bool =
-  let s = if t == nil: nil else: t.skipTypes({tyAlias})
-  s != nil and s.kind == tyGenericInst and s.genericHead.sym != nil and
-    s.genericHead.sym.name.s == "PyClassOf"
 proc signature(e: var Emitter; s: PSym; name: string; names = true): string
 proc hasPragma(s: PSym; names: openArray[string]): bool
 
@@ -843,10 +847,15 @@ proc dynCall(e: var Emitter; f, self, name: string; args: seq[DynArg];
   e.ln "}"
   r
 
+proc attrName(s: string): string =
+  ## Python's name of an attribute: `=x`, one of its special names, is
+  ## `__x__`.
+  if s.len > 1 and s[0] == '=': "__" & s[1 .. ^1] & "__" else: s
+
 proc callMethod(e: var Emitter; n: PNode): string =
   ## `o.name(args)`: Python's method call (of a `list`, `append` is C's).
   let o = e.obj(n[1])
-  let name = n[2].strVal
+  let name = attrName(n[2].strVal)
   let args = e.dynArgs(n[3])
   if name == "append" and builtinOf(n[1].typ) == "list" and args.len == 1 and
       args[0].kind == 'p':
@@ -969,25 +978,25 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     return e.unboxed(ret, r, n)
   case s.name.s
   of "pyMade": e.made(n)
-  of "pyMadeBy":
-    # `C(args)`: the class called, as Python makes one; an empty builtin
-    # made at once
-    let args = e.dynArgs(n[2][2])
-    let c = e.classOfType(n.typ)
-    if c != nil: return e.dynCall(c.tyVar, "", "", args, n)
-    let pc = e.pyClassOf(n.typ)
-    if pc != nil: return e.dynCall(pc.tyVar, "", "", args, n)
-    if args.len == 0: return e.made(n)
-    let b = builtinOf(n.typ)
-    if b.len == 0: e.fail(n, "a new `" & typeToString(n.typ) & "` is not done yet")
-    e.dynCall(typeObj(b), "", "", args, n)
+  of "pyMadeBy", "pyAs":
+    # `C(args)`, `C.name(args)`, `C.name`, `C[key]`: Python's, of the class
+    # (an empty builtin made at once), taken for a `C`
+    let v = n[2]
+    if cyName(v) == "pyCall" and builtinOf(n.typ).len > 0 and
+        bracketItems(v[2]).len == 0:
+      return e.made(n)
+    e.expr(v)
+  of "className", "classModule":
+    e.objTmp("PyObject_GetAttr((PyObject *)Py_TYPE(" & e.obj(n[1]) & "), " &
+      e.konst('n', (if s.name.s == "className": "__name__" else: "__module__")) &
+      ")", n)
   of "pyCallMethod": e.callMethod(n)
   of "pyCall": e.dynCall(e.obj(n[1]), "", "", e.dynArgs(n[2]), n)
   of "pyGetAttr":
     e.objTmp("PyObject_GetAttr(" & e.obj(n[1]) & ", " &
-      e.konst('n', n[2].strVal) & ")", n)
+      e.konst('n', attrName(n[2].strVal)) & ")", n)
   of "pySetAttr":
-    e.chk("PyObject_SetAttr(" & e.obj(n[1]) & ", " & e.konst('n', n[2].strVal) &
+    e.chk("PyObject_SetAttr(" & e.obj(n[1]) & ", " & e.konst('n', attrName(n[2].strVal)) &
       ", " & e.obj(n[3]) & ") < 0", n)
     ""
   of "pyLit": e.literal(n)
@@ -1099,13 +1108,17 @@ proc expr(e: var Emitter; n: PNode): string =
     let s = n.sym
     case s.kind
     of skParam, skVar, skLet, skForVar, skResult, skTemp:
-      if isPyClassOf(s.typ):
+      if isPyClassOf(s.typ) and s.kind in {skLet, skVar, skConst} and
+          sfGlobal in s.flags:
         # (`CPyClass`: the class)
         let c = e.classValue(s.typ)
         if c != nil: return c.tyVar
-        let pc = e.pyClassOf(s.typ.skipTypes({tyAlias}).firstGenericParam)
-        if pc == nil: e.fail(n, "a class of Python's as a value is not done yet")
-        return pc.tyVar
+        let inner = s.typ.skipTypes({tyAlias}).firstGenericParam
+        let pc = e.pyClassOf(inner)
+        if pc != nil: return pc.tyVar
+        let b = builtinOf(inner)
+        if b.len > 0: return typeObj(b)
+        e.fail(n, "a class of Python's as a value is not done yet")
       if sfGlobal in s.flags:
         if s.owner == nil or s.owner.kind != skModule:
           e.fail(n, "a {.global.} variable of a proc is not done yet")
@@ -2449,11 +2462,18 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
   var kwOnly = false
   var star, starKw = false
   let cls = e.methodClass(s)   # (a method's `self` is the one it is called on)
+  let (stat, classMethod) = e.staticOf(s)
   for i in 1 ..< t.n.len:
     let p = t.n[i].sym
     let v = "__ntc_v" & $i
     if i == 1 and cls != nil:
       L.add "  PyObject *" & v & " = __ntc_self;"
+      args.add v
+      continue
+    if i == 1 and stat != nil:
+      # (a class method's class is the one it is called on; a static
+      # method's is its own)
+      L.add "  PyObject *" & v & " = " & (if classMethod: "__ntc_self" else: stat.tyVar) & ";"
       args.add v
       continue
     if isMarker(p.typ):
@@ -2540,6 +2560,11 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
   body.add "}"
   e.bodies.add body.join("\n")
   if not register: return
+  if stat != nil:
+    stat.mdefs.add "  {" & cstr(pyMethodName(s)) & ", (PyCFunction)(void (*)(void))" & w &
+      ", METH_FASTCALL | METH_KEYWORDS | " &
+      (if classMethod: "METH_CLASS" else: "METH_STATIC") & ", NULL},"
+    return
   if cls != nil:
     cls.mdefs.add "  {" & cstr(s.name.s) & ", (PyCFunction)(void (*)(void))" & w &
       ", METH_FASTCALL | METH_KEYWORDS, NULL},"
@@ -2659,6 +2684,9 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
         s.hasPragma(["def"]) and s.name.s.len > 1 and s.name.s.endsWith("=") and
         s.name.s notin ["[]=", "=init", "=cinit", "=destroy"]):
       e.addProperty(e.methodClass(s), s)
+    elif e.staticOf(s)[0] != nil and (s.hasPragma(["def", "py", "cpdef"]) or
+        specialName(s).len > 0):
+      e.emitWrapper(s)   # (a static or class method of its class's)
     elif s.hasPragma(["def", "py", "cpdef"]): e.emitWrapper(s)
     elif s.name.s in ["=cinit", "=init"] and e.methodClass(s) != nil:
       e.emitWrapper(s, register = false)   # (what the type's slots call)

@@ -1767,6 +1767,9 @@ proc collectProc(t: var Translator; n: PNode; pushed: Table[string, PNode];
         of "__getbuffer__/3": "__getbuffer__"
         of "__releasebuffer__/2": "__releasebuffer__"
         else: ""
+    if info.name == "__init_subclass__" and not owner.pyclass:
+      t.fail(n, "`=init_subclass` is a Python class's (`{.pyclass.}`): " &
+        "Cython has no `__init_subclass__` for an extension type")
     if special == "__del__" and not owner.pyclass:
       t.fail(n, "`=del` without a key would be `__del__`, which Cython " &
         "drops from limited-API builds for Python before 3.15, silently; " &

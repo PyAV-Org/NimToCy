@@ -238,6 +238,12 @@ Stage 0 lists them and picks one for each.
    as a `class` statement is: its procs are functions in its namespace,
    its fields attributes, and a call of its method is Python's, which
    finds a subclass's. It gets the `__init__` the translator writes.
+   Static and class methods (the `statics` case): for nimc the checker
+   reads a first parameter `typedesc[C]` as `PyClassOf[C]`, the class as
+   a value, so that the body is typed (a proc of a `typedesc` is a
+   generic one) and `C.f(x)` calls it; Python's are `METH_STATIC` and
+   `METH_CLASS`. `C.name(args)`, `C.name` and `C[key]` keep what they
+   are (`pyAs`), and a special method that fills no slot is a method.
    Still to do: the buffer protocol, descriptors, `pow`, a Python
    class's properties, class attributes, bases of Python's modules, and
    `super()`.

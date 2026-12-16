@@ -203,6 +203,19 @@ proc methodClass(e: Emitter; s: PSym): ClassInfo =
   if p.name.s != "self": return nil
   e.classOfType(p.typ)
 
+proc staticOf(e: Emitter; s: PSym): (ClassInfo, bool) =
+  ## The class `s` is a static method of (its first parameter is the class,
+  ## `PyClassOf[C]`), and whether a class method, given the class it is
+  ## called on.
+  let t = s.typ
+  if t == nil or t.n == nil or t.n.len < 2 or t.n[1].kind != nkSym: return
+  let pt = t.n[1].sym.typ
+  if not isPyClassOf(pt): return
+  let c = e.classOfType(pt.skipTypes({tyAlias, tyVar}).firstGenericParam)
+  if c == nil: return
+  (c, s.hasPragma(["classmethod"]) or
+    s.name.s in ["=class_getitem", "=init_subclass", "=new"])
+
 proc root(c: ClassInfo): ClassInfo =
   result = c
   while result.base != nil: result = result.base
@@ -290,6 +303,7 @@ proc specialCall(e: var Emitter; n: PNode; s: PSym; name: string): string =
 
 const
   unarySlots = {"__repr__": "Py_tp_repr", "__str__": "Py_tp_str",
+    "__iter__": "Py_tp_iter", "__next__": "Py_tp_iternext",
     "__int__": "Py_nb_int", "__float__": "Py_nb_float",
     "__index__": "Py_nb_index", "__neg__": "Py_nb_negative",
     "__pos__": "Py_nb_positive", "__abs__": "Py_nb_absolute",
@@ -311,14 +325,16 @@ proc specialSlots(e: var Emitter; c: ClassInfo; L, slots: var seq[string]) =
   var done: HashSet[string]
   var wrappers: Table[string, string]
   for name, s in c.specials:
-    wrappers[name] = if name == "__iter__": e.procName(s)   # (the generator's maker)
+    wrappers[name] = if s.kind == skIterator: e.procName(s)   # (the generator's maker)
                      else: e.procName(s).replace("__ntc_f_", "__ntc_w_")
   proc has(name: string): bool = name in wrappers
   proc w(name: string): string =
     done.incl name
     wrappers[name]
-  if has("__iter__"): slots.add "{Py_tp_iter, " & w("__iter__") & "}"
+  if has("__iter__") and c.specials["__iter__"].kind == skIterator:
+    slots.add "{Py_tp_iter, " & w("__iter__") & "}"
   for (name, slot) in unarySlots:
+    if name in done: continue
     if has(name):
       L.add "static PyObject *__ntc_sl_" & m & name & "(PyObject *o) { return " &
         w(name) & "(o, NULL, 0, NULL); }"
@@ -415,8 +431,14 @@ proc specialSlots(e: var Emitter; c: ClassInfo; L, slots: var seq[string]) =
     else: L.add "    default: Py_RETURN_NOTIMPLEMENTED;\n  }\n}"
     slots.add "{Py_tp_richcompare, __ntc_sl_" & m & "__rich}"
   for name, s in c.specials:
-    if name notin done:
+    if name in done: continue
+    if name in ["__getattr__", "__getattribute__", "__setattr__", "__delattr__",
+        "__get__", "__set__", "__delete__", "__pow__", "__rpow__", "__ipow__",
+        "__getbuffer__", "__releasebuffer__", "__del__", "__new__"]:
       e.fail(s.ast, "the special method " & name & " is not done yet")
+    # (one that fills no slot, `__format__`, `__enter__`: a method)
+    c.mdefs.add "  {" & cstr(name) & ", (PyCFunction)(void (*)(void))" & wrappers[name] &
+      ", METH_FASTCALL | METH_KEYWORDS, NULL},"
 
 proc needsGc(c: ClassInfo): bool =
   ## Whether the class, or a base, holds objects: only such a class is the

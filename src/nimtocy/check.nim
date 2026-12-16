@@ -1441,6 +1441,10 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
         else: caught(n[i])
       walk(n[^1], false)
     of nkDotExpr:
+      if n.len == 2 and n[1].kind == nkAccQuoted and declName(n[1]) == "=name" and
+          textAt(n[1], "`=name`"):
+        # `` x.`=name` ``: `x.__name__` (see `pyDunderName` in cy.nim)
+        edits.add (lineOf(n[1]), colOf(n[1]) - 1, 7, "pyDunderName")
       walk(n[0], inType)
     of nkExprEqExpr, nkExprColonExpr:
       walk(n[^1], inType)
@@ -1652,6 +1656,7 @@ proc apply(lines: var seq[string]; edits: seq[Edit]) =
     elif e.text == classSuffix or e.text == "pyDotOf(": 1
     elif e.text.endsWith("; "): 4   # (a statement before the line's own)
     elif e.text == "result = ": 3   # (before what wraps the value)
+    elif e.text.startsWith("pyUnpack["): 3   # (it takes the whole value: `@~{...}`)
     else: 2
   sorted.sort(proc (a, b: Edit): int =
     result = cmp((b.line, b.col), (a.line, a.col))
@@ -1661,7 +1666,8 @@ proc apply(lines: var seq[string]; edits: seq[Edit]) =
     lines[l - 1] = lines[l - 1][0 ..< c] & text &
       lines[l - 1][min(c + cut, lines[l - 1].len) .. ^1]
 
-proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
+proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string;
+                     typedStatics: bool) =
   ## Rewrites each module for the classes it uses as values: its own, those
   ## it imports from the others (with their `CPyClass`), and Python's.
   var byFile: Table[string, int]
@@ -1797,6 +1803,21 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
           n[paramsPos].kind != nkFormalParams:
         continue
       let params = n[paramsPos]
+      if typedStatics and params.len > 1 and params[1].kind == nkIdentDefs and
+          n[bodyPos].kind != nkEmpty:
+        # `cls: typedesc[C]`, of a class of the module's: a static or
+        # class method, whose class is a value (`PyClassOf[C]`), which a
+        # class method may be given a subclass for. So its body is
+        # Nim's to check (a proc of a `typedesc` is a generic one), and
+        # `C.f(x)` calls it. (Only for nimc, which compiles the body: the
+        # translator's check leaves it, unread, as it always has.)
+        let ty = params[1][^2]
+        if ty.kind == nkBracketExpr and ty.len == 2 and
+            ty[0].kind == nkIdent and ty[0].ident.s == "typedesc" and
+            ty[1].kind == nkIdent and m.classes.anyIt(it[0] == ty[1].ident.s):
+          let (l, c) = (lineOf(ty[0]), colOf(ty[0]) - 1)
+          if l in 1 .. m.lines.len and m.lines[l - 1].continuesWith("typedesc[", c):
+            edits.add (l, c, 8, "PyClassOf")
       block sole:
         # A body that is one expression, when Nim finds a mistake in it,
         # ends Nim's reading of the module ("illformed AST"): with a
@@ -2376,7 +2397,10 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
   sharedMembers(mods, root)
   callbackEdits(mods)
   kwargsEdits(mods)
-  classesAsValues(mods, imports, root)
+  # (NIMTOCY_TYPED_STATICS: the translator's check too, which will be so
+  # once PyAV's static methods check)
+  classesAsValues(mods, imports, root, typedStatics = runner != nil or
+    getEnv("NIMTOCY_TYPED_STATICS").len > 0)
   for c, members in cycles(all, imports):
     let path = root / ("nimtocy_cycle" & $c & ".nim")
     var where: seq[Origin]

@@ -64,3 +64,6 @@ method rewind(self: Opened) {.final.} = discard
 type Kept = ref object of RootObj
 proc make(_: typedesc[Kept]): Kept {.def, staticmethod.} = Kept()
 proc `=new`(cls: typedesc[Kept]): Kept {.def, classmethod.} = Kept()
+
+# `__init_subclass__` is a Python class's: Cython has none for an extension type
+proc `=init_subclass`(cls: typedesc[Kept]) = discard

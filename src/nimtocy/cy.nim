@@ -1065,11 +1065,16 @@ template `()`*[T](c: PyClassOf[T]; args: varargs[untyped]): T =
 macro pySpecialName*(field: untyped): bool =
   newLit(field.kind == nnkIdent and field.strVal.len > 1 and
     field.strVal[0] == '=')
+proc pyAs*[T](cls: typedesc[T]; value: PyDyn): T {.discardable.} = discard
+  ## `value`, Python's of the class (`C.name`, `C.name(args)`, `C[key]`),
+  ## taken for a `C`.
 template `.`*[T](c: PyClassOf[T]; field: untyped): untyped =
-  when pySpecialName(field): PyDyn() else: default(T)
+  when pySpecialName(field): pyOp(1, c, field) else: pyAs(T, pyOp(1, c, field))
 template `.()`*[T](c: PyClassOf[T]; field: untyped;
-                   args: varargs[untyped]): T = pyMade(T)
-proc `[]`*[T](c: PyClassOf[T]; key: auto): T = discard
+                   args: varargs[untyped]): T = pyAs(T, pyOp(2, c, field, args))
+proc pyClassItem*[T](c: PyClassOf[T]; key: auto): PyDyn {.capi: "PyObject_GetItem(#1, #2)".} = discard
+  ## `C[key]`, Python's subscription of a class (its `__class_getitem__`).
+template `[]`*[T](c: PyClassOf[T]; key: typed): T = pyAs(T, pyClassItem(c, key))
 # (A class that is any Python object, as one imported from Python is, gives
 # what a call of a Python object does: taken for the class expected of it.)
 template `()`*(c: PyClassOf[PyObject]; args: varargs[untyped]): PyDyn =
@@ -1266,6 +1271,11 @@ proc `div`*(a: PyObject; b: auto): PyDyn {.capi: "PyNumber_FloorDivide(#1, #2)".
 proc `mod`*(a: PyObject; b: auto): PyDyn {.capi: "PyNumber_Remainder(#1, #2)".} = discard
 proc `-`*(a: PyObject): PyDyn {.capi: "PyNumber_Negative(#1)".} = discard
 proc `+=`*(a: var PyObject; b: auto) = discard
+proc `+=`*(a: var (PyTuple | PyList); b: auto) = discard
+  ## (a `var` parameter takes its own type alone: `t += (x,)` of a tuple)
+proc `*`*[I, T](a: array[I, T]; n: SomeInteger): PyList = discard
+  ## `[0] * n`: a list, its items repeated (a list of C values is Nim's
+  ## array until then).
 proc `-=`*(a: var PyObject; b: auto) = discard
 proc `*=`*(a: var PyObject; b: auto) = discard
 proc `/=`*(a: var PyObject; b: auto) = discard
@@ -1586,8 +1596,11 @@ proc b*(s: string): PyBytes = discard
   ## `b"..."` is a bytes literal.
 
 let `=name`*: string = ""
-  ## The module's `__name__`. (`x.`=name`` on a Python object is an ordinary
-  ## dynamic attribute.)
+  ## The module's `__name__`. (`` x.`=name` `` is `x.pyDunderName`, which the
+  ## checker writes: see below.)
+template pyDunderName*[X](x: X): PyDyn = pyGetAttr(x, "__name__")
+  ## `` x.`=name` ``: `x.__name__`, of a class or any Python object, which
+  ## Nim would take for a call of the module's `` `=name` ``.
 
 proc super*(): PyObject = discard
   ## Python's `super()`, as in ``super().`=init`(args)``.
