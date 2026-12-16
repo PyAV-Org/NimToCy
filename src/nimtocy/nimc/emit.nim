@@ -103,6 +103,9 @@ type
     slotOf: Table[int, (ClassInfo, int)]  ## a method's class's slot, by id
     pyClasses: seq[PyClassInfo]       ## each after its base
     pyImports: Table[string, (string, string)]
+    docs: Table[int, string]        ## each proc's doc comment, by its line
+    classDocs: Table[string, string]  ## each class's, and `Class.field`'s
+    moduleDoc: string
       ## `from py/m import x [as y]`: y's module and name
     pyClassByObj: Table[int, PyClassInfo]
     lines: Table[string, seq[(string, int)]]
@@ -2619,15 +2622,15 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
   if stat != nil:
     stat.mdefs.add "  {" & cstr(pyMethodName(s)) & ", (PyCFunction)(void (*)(void))" & w &
       ", METH_FASTCALL | METH_KEYWORDS | " &
-      (if classMethod: "METH_CLASS" else: "METH_STATIC") & ", NULL},"
+      (if classMethod: "METH_CLASS" else: "METH_STATIC") & ", " & docC(e.docOf(s)) & "},"
     return
   if cls != nil:
     cls.mdefs.add "  {" & cstr(s.name.s) & ", (PyCFunction)(void (*)(void))" & w &
-      ", METH_FASTCALL | METH_KEYWORDS, NULL},"
+      ", METH_FASTCALL | METH_KEYWORDS, " & docC(e.docOf(s)) & "},"
     return
   let qual = e.konst('s', s.name.s)
   e.defs.add "  { PyObject *f = __ntc_func_new(" & w & ", " & e.konst('n', s.name.s) &
-    ", " & qual & ", NULL, NULL);"
+    ", " & qual & ", " & e.docK(e.docOf(s)) & ", NULL);"
   e.defs.add "    if (!f || PyDict_SetItem(__ntc_d, " & e.konst('n', s.name.s) &
     ", f) < 0) { Py_XDECREF(f); return -1; }"
   e.defs.add "    Py_DECREF(f); }"
@@ -2689,6 +2692,7 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
         not s.isGenericRoutine and s.ast[genericParamsPos].kind == nkEmpty:
       procs.add s
   e.findPyImports(source)
+  e.findDocs(source)
   e.findClasses(symbols, source)
   for s in procs:
     let c = e.methodClass(s)
@@ -2705,6 +2709,9 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
   for c in e.classes:
     e.classStruct(c)
     e.fn.lines.add e.classInit(c)
+  if e.moduleDoc.len > 0:
+    e.fn.lines.add "  if (PyDict_SetItem(__ntc_d, " & e.konst('n', "__doc__") & ", " &
+      e.konst('s', e.moduleDoc) & ") < 0) return -1;"
   for local, (module, name) in e.pyImports:
     let g = "__ntc_py_" & mangle(local)
     e.globals.add "static PyObject *" & g & ";"

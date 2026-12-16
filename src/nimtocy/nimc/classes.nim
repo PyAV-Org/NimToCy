@@ -110,6 +110,59 @@ proc findPyImports(e: var Emitter; source: PNode) =
       for c in n: e.walk(c)
   e.walk(source)
 
+proc findDocs(e: var Emitter; source: PNode) =
+  ## The doc comments, as the translator reads them: the module's first
+  ## statement, a proc's body's first, the comment of a class's fields and
+  ## of each field.
+  if source.kind == nkStmtList and source.len > 0 and source[0].kind == nkCommentStmt:
+    e.moduleDoc = source[0].comment.strip
+  proc ident(n: PNode): string =
+    var n = n
+    while n.kind in {nkPostfix, nkPragmaExpr, nkAccQuoted} and n.len > 0:
+      n = if n.kind == nkPostfix: n[1] else: n[0]
+    if n.kind == nkIdent: n.ident.s else: ""
+  proc walk(e: var Emitter; n: PNode) =
+    case n.kind
+    of nkProcDef, nkFuncDef, nkMethodDef, nkIteratorDef:
+      let body = n[bodyPos]
+      if body.kind == nkStmtList and body.len > 0 and body[0].kind == nkCommentStmt:
+        e.docs[n[namePos].info.line.int] = body[0].comment.strip
+    of nkTypeDef:
+      let name = ident(n[0])
+      var obj = n[^1]
+      if obj.kind == nkRefTy and obj.len > 0: obj = obj[0]
+      if obj.kind == nkObjectTy and obj.len > 2 and obj[2].kind == nkRecList:
+        if obj[2].comment.len > 0: e.classDocs[name] = obj[2].comment.strip
+        for f in obj[2]:
+          if f.kind == nkIdentDefs and f.comment.len > 0:
+            for i in 0 ..< f.len - 2:
+              e.classDocs[name & "." & ident(f[i])] = f.comment.strip
+    else:
+      for c in n: e.walk(c)
+  e.walk(source)
+
+proc docOf(e: Emitter; s: PSym): string =
+  ## `s`'s doc comment; a property's says what it is, as the translator's
+  ## does (`:type:`).
+  result = e.docs.getOrDefault(e.srcLine(s.info))
+  if result.len > 0 and s.hasPragma(["property"]) and not s.name.s.endsWith("=") and
+      ":type:" notin result:
+    let ret = s.typ.returnType
+    let ty = if ret.skipTypes({tyAlias, tyGenericInst}).kind == tyBool: "bool"
+             elif isPy(ret): builtinOf(ret)
+             else: (case kindOf(ret)
+                    of kInt: "int"
+                    of kFloat: "float"
+                    else: "")
+    if ty.len > 0 and ty != "object": result.add "\n\n:type: " & ty
+
+proc docC(d: string): string = (if d.len == 0: "NULL" else: cstr(d))
+  ## (as C's `const char *`)
+
+proc docK(e: var Emitter; d: string): string =
+  ## (as the runtime's functions take it: a `str`, or NULL)
+  if d.len == 0: "NULL" else: e.konst('s', d)
+
 proc pyStaticOf(e: Emitter; s: PSym): (PyClassInfo, bool) =
   ## As `staticOf`, of a Python class.
   let t = s.typ
@@ -607,7 +660,7 @@ proc specialSlots(e: var Emitter; c: ClassInfo; L, slots: var seq[string]) =
       e.fail(s.ast, "the special method " & name & " of an extension type")
     # (one that fills no slot, `__format__`, `__enter__`: a method)
     c.mdefs.add "  {" & cstr(name) & ", (PyCFunction)(void (*)(void))" & wrappers[name] &
-      ", METH_FASTCALL | METH_KEYWORDS, NULL},"
+      ", METH_FASTCALL | METH_KEYWORDS, " & docC(e.docOf(s)) & "},"
 
 proc isWeakref(f: PSym): bool = f.name.s == "=weakref"
   ## (`=weakref`: the object's weak references, Python's alone to touch)
@@ -767,7 +820,7 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
       L.add "  return 0;"
       L.add "}"
     gdefs.add "  {" & cstr(f.name.s) & ", __ntc_fg_" & m & "_" & fname & ", " &
-      setter & ", NULL, NULL},"
+      setter & ", " & docC(e.classDocs.getOrDefault(c.name & "." & f.name.s)) & ", NULL},"
   for (name, get, set) in c.props:
     let pn = m & "_" & mangle(name)
     var getter, setter = "NULL"
@@ -805,7 +858,8 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
             else: "  " & call & ";")
       L.add "  return 0;"
       L.add "}"
-    gdefs.add "  {" & cstr(name) & ", " & getter & ", " & setter & ", NULL, NULL},"
+    gdefs.add "  {" & cstr(name) & ", " & getter & ", " & setter & ", " &
+      docC(if get != nil: e.docOf(get) else: "") & ", NULL},"
   for f in c.fields:
     if f.isWeakref:
       L.add "static PyMemberDef __ntc_mb_" & m & "[] = {"
@@ -825,6 +879,7 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
     L.add "  {NULL, NULL, 0, NULL}"
     L.add "};"
     slots.add "{Py_tp_methods, __ntc_md_" & m & "}"
+  if c.name in e.classDocs: slots.add "{Py_tp_doc, (void *)" & cstr(e.classDocs[c.name]) & "}"
   L.add "static PyType_Slot __ntc_slots_" & m & "[] = {"
   for s in slots: L.add "  " & s & ","
   L.add "  {0, NULL}"
@@ -892,7 +947,8 @@ proc pyClassInit(e: var Emitter; c: PyClassInfo; procs, symbols: seq[PSym]): seq
   var members: seq[(string, string)]   # (name, what makes its value: a new reference)
   proc fn(e: var Emitter; s: PSym; name: string): string =
     "__ntc_func_new(" & e.procName(s).replace("__ntc_f_", "__ntc_w_") & ", " &
-      e.konst('n', name) & ", " & e.konst('s', c.name & "." & name) & ", NULL, NULL)"
+      e.konst('n', name) & ", " & e.konst('s', c.name & "." & name) & ", " &
+      e.docK(e.docOf(s)) & ", NULL)"
   # class attributes: the fields with values
   for f in c.fields:
     if f.ast == nil or f.ast.kind == nkEmpty: continue
@@ -945,6 +1001,8 @@ proc pyClassInit(e: var Emitter; c: PyClassInfo; procs, symbols: seq[PSym]): seq
   bases.add c.more
   let basesTuple = if bases.len == 0: "PyTuple_New(0)"
               else: "PyTuple_Pack(" & $bases.len & ", " & bases.join(", ") & ")"
+  if c.name in e.classDocs:
+    members.insert(("__doc__", "Py_NewRef(" & e.konst('s', e.classDocs[c.name]) & ")"), 0)
   e.globals.add "static PyObject *" & c.tyVar & ";"
   result.add "  { PyObject *bases = " & basesTuple & ", *meta, *ns, *res, *kw, *cls = NULL;"
   result.add "    if (!bases) return -1;"
