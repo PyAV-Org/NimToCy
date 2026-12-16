@@ -603,7 +603,8 @@ proc specialSlots(e: var Emitter; c: ClassInfo; L, slots: var seq[string]) =
   for name, s in c.specials:
     if name in done: continue
     if name in ["__del__", "__new__"]:
-      e.fail(s.ast, "the special method " & name & " is not done yet")
+      # (the translator's errors: an extension type has neither)
+      e.fail(s.ast, "the special method " & name & " of an extension type")
     # (one that fills no slot, `__format__`, `__enter__`: a method)
     c.mdefs.add "  {" & cstr(name) & ", (PyCFunction)(void (*)(void))" & wrappers[name] &
       ", METH_FASTCALL | METH_KEYWORDS, NULL},"

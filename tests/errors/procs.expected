@@ -14,5 +14,7 @@ procs.nim(36, 1) Error: class Twice already has `[]` (__getitem__), at line 35; 
 procs.nim(41, 1) Error: `toText` overrides `to_text` of Shape2; spell it as the base does, the name Python sees
 procs.nim(58, 1) Error: a cpdef method can be {.final.} only in a {.final.} class, as Cython requires; mark Opened {.final.}, or make the method cdef
 procs.nim(65, 1) Error: a proc whose first parameter is `typedesc[C]` is a static method already: drop {.staticmethod.}
+procs.nim(66, 1) Error: `=new` is a Python class's (`{.pyclass.}`): Cython has no `__new__` for an extension type; use `=cinit`
 procs.nim(66, 1) Error: `=new` takes its class without {.classmethod.}, as Python's `__new__` does
 procs.nim(69, 1) Error: `=init_subclass` is a Python class's (`{.pyclass.}`): Cython has no `__init_subclass__` for an extension type
+procs.nim(73, 1) Error: `=new` is a Python class's (`{.pyclass.}`): Cython has no `__new__` for an extension type; use `=cinit`
