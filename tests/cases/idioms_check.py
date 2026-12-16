@@ -26,3 +26,28 @@ assert idioms.limit() == 2**31 - 1
 assert idioms.warm(0) and idioms.warm(1) and not idioms.warm(2)
 assert idioms.masked(7, 2) == 5
 print("idioms: more checks passed")
+f = idioms.Flagged()
+idioms.mark(f, 0); idioms.mark(f, 2); idioms.unmark(f, 0)
+assert not idioms.marked(f, 0) and not idioms.marked(f, 1) and idioms.marked(f, 2)
+assert idioms.split("a:b:c") == ("b:c", "a")
+assert idioms.swapped([1, 2]) == (2, 1)
+for wrong in ([1], [1, 2, 3], 5):
+    try:
+        idioms.swapped(wrong)
+    except (ValueError, TypeError):
+        pass
+    else:
+        raise AssertionError("unpacked")
+assert idioms.tailOf([1, 2, 3]) == [2, 3] and idioms.headOf("abcd") == "ab"
+assert idioms.lastOf((1, 2, 3)) == 3
+l = [1, 2]; idioms.setFirst(l, 9); assert l == [9, 2]
+assert idioms.isSlice(slice(1)) and not idioms.isSlice(3)
+assert idioms.isOf(3, int) and not idioms.isOf("x", int)
+assert idioms.nameOf() == b"abc"
+assert idioms.listed() == [[0, 5]]
+assert idioms.joined("ab", "cd") == "abcd"
+assert idioms.warnClass() == [DeprecationWarning]
+assert idioms.smaller(3, 7) == 3
+e = idioms.bad()
+assert isinstance(e, ValueError) and isinstance(e, idioms.BaseErr)
+print("idioms: set, unpacking and index checks passed")

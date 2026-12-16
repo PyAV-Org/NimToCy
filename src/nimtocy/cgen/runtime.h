@@ -329,6 +329,45 @@ static PyObject *__ntc_global(PyObject *name) {
   return NULL;
 }
 
+/* `(a, b) = o` (nimc's): o's n items, as a tuple, or NULL when it has
+   more or fewer */
+static int __ntc_unpack(PyObject *seq, Py_ssize_t n, PyObject **out);
+static PyObject *__ntc_unpack_tuple(PyObject *o, Py_ssize_t n) {
+  PyObject *items[16], *r;
+  Py_ssize_t i;
+  if (n > 16) { PyErr_SetString(PyExc_SystemError, "too many targets"); return NULL; }
+  if (PyTuple_CheckExact(o) && PyTuple_Size(o) == n) return Py_NewRef(o);
+  if (__ntc_unpack(o, n, items) < 0) return NULL;
+  r = PyTuple_New(n);
+  for (i = 0; i < n; i++) {
+    if (r) PyTuple_SetItem(r, i, items[i]);
+    else Py_DECREF(items[i]);
+  }
+  return r;
+}
+
+/* Nim's `echo` (nimc's): print the items' str, side by side */
+static int __ntc_echo(PyObject *items) {
+  PyObject *empty, *strs, *line, *print, *r;
+  Py_ssize_t i, n = PyTuple_Size(items);
+  if (!(strs = PyList_New(0))) return -1;
+  for (i = 0; i < n; i++) {
+    PyObject *s = PyObject_Str(PyTuple_GetItem(items, i));
+    if (!s || PyList_Append(strs, s) < 0) { Py_XDECREF(s); Py_DECREF(strs); return -1; }
+    Py_DECREF(s);
+  }
+  empty = PyUnicode_FromString("");
+  line = empty ? PyUnicode_Join(empty, strs) : NULL;
+  Py_XDECREF(empty); Py_DECREF(strs);
+  if (!line) return -1;
+  print = PyObject_GetAttrString(__ntc_builtins, "print");
+  r = print ? PyObject_CallFunctionObjArgs(print, line, NULL) : NULL;
+  Py_XDECREF(print); Py_DECREF(line);
+  if (!r) return -1;
+  Py_DECREF(r);
+  return 0;
+}
+
 static PyObject *__ntc_builtin(PyObject *name) {
   PyObject *v;
   if (PyObject_GetOptionalAttr(__ntc_builtins, name, &v) != 0) return v;

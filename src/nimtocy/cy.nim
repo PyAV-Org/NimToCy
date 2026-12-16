@@ -1024,6 +1024,11 @@ macro pyStarred*(items: varargs[untyped]): untyped =
     result.add nnkDiscardStmt.newTree(e)
   result.add newCall(bindSym"PyTuple")
 
+template pyUnpackedOf*(x: tuple; n: static int): untyped = x
+proc pyUnpackedOf*(x: PyObject; n: static int): PyTuple = discard
+  ## `(a, b) = x` of an object: its `n` items, as a tuple (Python raises
+  ## when it has more or fewer)
+
 macro pyAssignEach*(targets, value: untyped): untyped =
   ## `(a, b) = value`, which the checker writes as `pyAssignEach (a, b), value`:
   ## a name that cannot be assigned (one not declared yet, a parameter) is
@@ -1031,8 +1036,11 @@ macro pyAssignEach*(targets, value: untyped): untyped =
   ## tuple, each takes its item; of any other object, what it gives.
   result = newStmtList()
   let whole = genSym(nskLet, "unpacked")
+  # (of an object: a tuple of exactly as many items, which each target reads)
+  let unpacked = newCall(bindSym"pyUnpackedOf", value, newLit(targets.len))
+  unpacked.copyLineInfo(value)
   let held = nnkLetSection.newTree(
-    nnkIdentDefs.newTree(whole, newEmptyNode(), value))
+    nnkIdentDefs.newTree(whole, newEmptyNode(), unpacked))
   held.copyLineInfo(value)
   held[0].copyLineInfo(value)
   result.add held
@@ -1046,8 +1054,7 @@ macro pyAssignEach*(targets, value: untyped): untyped =
             var `t`: PyDyn
       result.add fresh
     result.add quote do:
-      when `whole` is tuple: `t` = `whole`[`i`]
-      else: `t` = pyResult()
+      `t` = `whole`[`i`]
 
 macro pyAssignOne*(target, value: untyped): untyped =
   ## `name = value`, which the checker writes as `pyAssignOne name, value`
@@ -1501,6 +1508,9 @@ proc pyIsInstance*[X; S](x: X; cls: typedesc[S]): bool = discard
   ## writes `x =?= C`. (Nim's `of` is of related types only, and it takes
   ## one that cannot be for `false`.)
 template `=?=`*(x: typed; cls: typedesc): bool = pyIsInstance(x, cls)
+proc pyIsInstanceOf*(x: auto; cls: PyObject): bool {.capi: "PyObject_IsInstance(#1, #2)".} = discard
+  ## `isinstance(x, cls)` of a class held in an object
+
 macro isinstance*(x: typed; cls: untyped): untyped =
   ## `cls` is a class or a tuple of classes. (Of a class that is no type,
   ## only its answer: see `pyAnswer`.)
@@ -1510,9 +1520,13 @@ macro isinstance*(x: typed; cls: untyped): untyped =
   else: classes.add cls
   result = newEmptyNode()
   for c in classes:
+    # (`slice`, a builtin that cy.nim calls, as a class: its type)
+    let c = if c.kind == nnkIdent and c.eqIdent("slice"): bindSym"PySlice" else: c
     let call = newCall(bindSym"pyIsInstance", x, c)
+    let byValue = newCall(bindSym"pyIsInstanceOf", x, c)   # (a class in an object)
     let test = nnkWhenStmt.newTree(
       nnkElifBranch.newTree(newCall(ident"compiles", call), call),
+      nnkElifBranch.newTree(newCall(ident"compiles", byValue), byValue),
       nnkElse.newTree(newCall(bindSym"pyAnswer")))
     result = if result.kind == nnkEmpty: test
              else: infix(newPar(result), "or", newPar(test))

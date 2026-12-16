@@ -8,6 +8,7 @@ import cython
 from cython.cimports.libc.string import strlen
 from cython.cimports.cpython.unicode import PyUnicode_AsUTF8AndSize
 from cython.cimports.libc.stdbool import bool as c_bool
+from cython.cimports.libc.stdint import uint8_t
 from cython.cimports.libc.limits import INT_MAX
 
 
@@ -94,3 +95,98 @@ def warm(c: cython.int) -> c_bool:
 
 def masked(flags: cython.int, flag: cython.int) -> cython.int:
     return flags & ~flag
+
+
+@cython.cclass
+class Flagged:
+    pass
+
+
+def mark(f: Flagged, k: cython.int):
+    f.flags |= cython.cast(Flag, k)
+
+
+def unmark(f: Flagged, k: cython.int):
+    f.flags &= ~cython.cast(Flag, k)
+
+
+def marked(f: Flagged, k: cython.int) -> c_bool:
+    return (f.flags & cython.cast(Flag, k)) != 0
+
+
+def split(key: str):
+    base, _, rest = key.partition(":")
+    return (rest, base)
+
+
+def swapped(pair: object):
+    a: object
+    b: object
+    (a, b) = pair
+    return (b, a)
+
+
+def tailOf(o: object):
+    return o[1:]
+
+
+def headOf(o: object):
+    return o[:2]
+
+
+def lastOf(o: object):
+    return o[-1]
+
+
+def setFirst(o: object, v: object):
+    o[0] = v
+
+
+def isSlice(o: object) -> c_bool:
+    return isinstance(o, slice)
+
+
+def isOf(o: object, cls: object) -> c_bool:
+    return isinstance(o, cls)
+
+
+def nameOf():
+    s: cython.pointer[cython.char] = "abc"
+    return cython.cast(bytes, s)
+
+
+def listed():
+    raw: Raw
+    raw.values[1] = 0
+    raw.values[2] = 5
+    result: list = list()
+    result.append([raw.values[1], raw.values[2]])
+    return result
+
+
+def joined(a: str, b: str):
+    result: str = a
+    result += b
+    return result
+
+
+def warnClass():
+    result: list = list()
+    result.append(DeprecationWarning)
+    return result
+
+
+def smaller(a: cython.size_t, b: cython.size_t) -> cython.size_t:
+    return min(a, b)
+
+
+class BaseErr(Exception):
+    pass
+
+
+class BadValue(BaseErr, ValueError):
+    pass
+
+
+def bad():
+    return BadValue()

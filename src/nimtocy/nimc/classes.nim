@@ -55,6 +55,8 @@ proc classObj(e: var Emitter; t: PType; n: PNode): string =
   if b.len > 0: return typeObj(b)
   let tn = typeToString(t.skipTypes({tyAlias}))
   if tn in classValues: return "(PyObject *)&" & classValues[tn]
+  if t.sym != nil and t.sym.name.s in e.pyImports:
+    return "__ntc_py_" & mangle(t.sym.name.s)   # (a Python module's)
   e.excClass(t, n)
 
 proc typeTest(e: Emitter; t: PType): (string, bool) =
@@ -306,10 +308,13 @@ proc findClasses(e: var Emitter; symbols: seq[PSym]; source: PNode) =
   for c in pyFound: byName[c.name] = c
   proc resolve(e: var Emitter; n: PNode; c: PyClassInfo): string =
     let name = if n.kind == nkIdent: n.ident.s else: ""
-    if name in byName:
+    # (a class named as a builtin, `PermissionError`, has the builtin as
+    # its base by that name)
+    if name in byName and byName[name] != c:
       c.deps.add byName[name]
       byName[name].tyVar
     elif name in e.pyImports: "__ntc_py_" & mangle(name)
+    elif name in pyExceptions: "((PyObject *)PyExc_" & name & ")"
     else:
       e.fail(n, "a Python class's base or decorator `" & renderTree(n) &
         "` is not done yet")
@@ -326,7 +331,13 @@ proc findClasses(e: var Emitter; symbols: seq[PSym]; source: PNode) =
       if p.kind != nkExprColonExpr or p[0].kind != nkIdent: continue
       case p[0].ident.s
       of "bases":
-        for b in p[1]: c.more.add e.resolve(b, c)
+        for b in p[1]:
+          let r = e.resolve(b, c)
+          # (the first, which the checker makes the class's base, once)
+          if c.base != nil and r == c.base.tyVar or r == c.firstBase or
+              r.len > 0 and r == "((PyObject *)" & c.baseExc & ")":
+            continue
+          c.more.add r
       of "decorator": c.decorators.add e.resolve(p[1], c)
       else: discard
   proc pyDepth(c: PyClassInfo): int =

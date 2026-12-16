@@ -68,3 +68,61 @@ proc warm*(c: cint): bool {.def.} =
   k in {red, green}
 
 proc masked*(flags, flag: cint): cint {.def.} = flags and not flag
+
+type Flag = enum fA, fB, fC
+
+type Flagged* = ref object of RootObj
+  flags: set[Flag]
+
+proc mark*(f: Flagged; k: cint) {.def.} = f.flags.incl Flag(k)
+
+proc unmark*(f: Flagged; k: cint) {.def.} = f.flags.excl Flag(k)
+
+proc marked*(f: Flagged; k: cint): bool {.def.} = Flag(k) in f.flags
+
+proc split*(key: PyStr): PyObject {.def.} =
+  let (base, `_`, rest) = key.partition(":")
+  (rest, base)
+
+proc swapped*(pair: PyObject): PyObject {.def.} =
+  var a, b: PyObject
+  (a, b) = pair
+  (b, a)
+
+proc tailOf*(o: PyObject): PyObject {.def.} = o[1..^1]
+
+proc headOf*(o: PyObject): PyObject {.def.} = o[0..<2]
+
+proc lastOf*(o: PyObject): PyObject {.def.} = o[^1]
+
+proc setFirst*(o: PyObject; v: PyObject) {.def.} = o[0] = v
+
+proc isSlice*(o: PyObject): bool {.def.} = isinstance(o, slice)
+
+proc isOf*(o, cls: PyObject): bool {.def.} = isinstance(o, cls)
+
+proc nameOf*(): PyBytes {.def.} =
+  let s: cstring = "abc"
+  cast[PyBytes](s)
+
+proc listed*(): PyList {.def.} =
+  var raw: Raw
+  raw.values[1] = 0
+  raw.values[2] = 5
+  result = PyList()
+  result.add [raw.values[1], raw.values[2]]
+
+proc joined*(a, b: PyStr): PyStr {.def.} =
+  result = a
+  result &= b
+
+proc warnClass*(): PyList {.def.} =
+  result = PyList()
+  result.append(DeprecationWarning)
+
+proc smaller*(a, b: csize_t): csize_t {.def.} = min(a, b)
+
+type BaseErr {.pyclass.} = ref object of Exception
+type BadValue {.pyclass, bases: [BaseErr, ValueError].} = ref object
+
+proc bad*(): PyObject {.def.} = BadValue()
