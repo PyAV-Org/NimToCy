@@ -1019,7 +1019,7 @@ proc enumValue(e: var Emitter; t: PType; position: int; n: PNode): string =
 proc truthOf(e: var Emitter; n: PNode): string =
   ## Whether `n` is true, as Python has it of an object: 1 or 0 (an error
   ## leaves).
-  if not isPy(n.typ): return "(" & e.expr(n) & " ? 1 : 0)"
+  if not isPy(n.typ): return "((" & e.expr(n) & ") != 0)"   # (not `? 1 : 0`, of a constant clang finds a branch unreached)
   let o = e.obj(n)
   result = e.cVar("int")
   e.ln result & " = PyObject_IsTrue(" & o & ");"
@@ -4376,6 +4376,138 @@ proc assignsFirst(body: PNode; sym: PSym): bool =
   b.kind in {nkAsgn, nkFastAsgn} and b[0].kind == nkSym and b[0].sym.id == sym.id and
     not returns(b[1])
 
+proc pruneOnce(lines: seq[string]): seq[string] =
+  ## `pruneDead`'s one pass.
+  var named: HashSet[string]
+  for l in lines:
+    var k = l.find("goto ")
+    while k >= 0:
+      let e = l.find(';', k)
+      if e > k: named.incl l[k + 5 ..< e].strip
+      k = l.find("goto ", k + 5)
+  proc labelOf(t: string): string =
+    if t.endsWith(":;") and t.len > 2 and t[0 ..< ^2].allIt(it.isAlphaNumeric or it == '_'):
+      t[0 ..< ^2]
+    else: ""
+  proc control(t: string): bool =
+    for w in ["if ", "if(", "else", "for ", "for(", "while ", "while(", "switch",
+              "case ", "default:", "do ", "} else"]:
+      if t.startsWith(w): return true
+    false
+  proc leaves(t, before: string): bool =
+    ## The line, one statement or a run of them, always leaves.
+    if before.len > 0 and control(before) and not before.endsWith("{") and
+        not before.endsWith(";") and not before.endsWith("}"):
+      return false   # (an `if`'s body on its own line)
+    if t.len == 0 or control(t) or "if (" in t or " ? " in t or "else" in t: return false
+    if t.count('{') != t.count('}'): return false
+    let u = (if t.endsWith("}"): t[0 ..< ^1].strip else: t)
+    var last = u
+    let k = u.rfind(';', last = u.len - 2)
+    if k >= 0: last = u[k + 1 .. ^1].strip
+    if last.startsWith("{"): last = last[1 .. ^1].strip
+    (last.startsWith("goto ") and last.endsWith(";")) or
+      last.startsWith("return ") or last in ["return;", "break;", "continue;"]
+  proc declares(t: string): bool =
+    ## A declaration, which later code may use.
+    if not t.endsWith(";") or t.startsWith("return") or t.startsWith("goto"): return false
+    let lhs = t.split('=')[0]
+    "(" notin lhs and lhs.strip.split({' ', '*'}).filterIt(it.len > 0).len >= 2
+  type Opened = object
+    kind: char        # 'p': a plain block, 'f': `for (;;)`, 'l': another
+                      # loop, 'i': an `if`'s (or `else if`'s), 'e': an
+                      # `else`'s, 'o': other
+    breaks: bool      # a `break` of it
+    chainLeft: bool   # 'i', 'e': the branches before it all leave
+  var blocks: seq[Opened]
+  var lastChain = false   # (the `if` chain closed last: all its branches leave)
+  var dead = false
+  var before = ""
+  var i = -1
+  while i < lines.high:
+    inc i
+    let l = lines[i]
+    let t = l.strip
+    let wasDead = dead
+    if dead:
+      let lab = labelOf(t)
+      if lab.len > 0:
+        if lab in named: dead = false
+        else: continue   # (a label of no `goto`)
+      elif t.count('{') > t.count('}') and not t.startsWith("}") or t == "{":
+        # (a block, all of it, if no `goto` goes into it)
+        var depth = 0
+        var j = i
+        var into = false
+        while j <= lines.high:
+          let u = lines[j].strip
+          if labelOf(u) in named or ":;" in u and labelOf(u).len == 0: into = true
+          depth += u.count('{') - u.count('}')
+          if depth <= 0: break
+          inc j
+        if not into and depth <= 0 and j <= lines.high:
+          i = j
+          continue
+        dead = false
+      elif declares(t) or t.count('{') != t.count('}') or ":;" in t:
+        dead = false
+      else: continue
+    result.add l
+    # (the blocks: one that always leaves, or a loop of no `break`, has
+    # nothing after it that its end reaches)
+    let opens = t.count('{') - t.count('}')
+    if t == "}":
+      if blocks.len > 0:
+        let b = blocks.pop()
+        let left = wasDead or leaves(before, "")
+        lastChain = b.kind in {'i', 'e'} and b.chainLeft and left
+        if b.kind == 'p' and left or b.kind == 'f' and not b.breaks or
+            b.kind == 'e' and b.chainLeft and left:
+          dead = true
+          before = t
+          continue
+        before = t
+        continue
+    elif opens > 0:
+      for k in 1 .. opens:
+        var o = Opened(kind:
+          if k < opens or not t.endsWith("{"): 'o'
+          elif t == "{": 'p'
+          elif t.startsWith("for (;;)") or t.startsWith("while (1)"): 'f'
+          elif t.startsWith("for ") or t.startsWith("while ") or t.startsWith("do "): 'l'
+          elif t.startsWith("if ") or t.startsWith("if("): 'i'
+          elif t.startsWith("else if"): 'i'
+          elif t == "else {": 'e'
+          else: 'o')
+        o.chainLeft =
+          if o.kind == 'i' and t.startsWith("if"): true
+          elif o.kind in {'i', 'e'}: before == "}" and lastChain
+          else: false
+        blocks.add o
+    elif opens < 0:
+      for k in 1 .. -opens:
+        if blocks.len > 0: blocks.setLen blocks.len - 1
+    if "break;" in t:
+      # (of the innermost loop, which `switch` is not here)
+      for i in countdown(blocks.high, 0):
+        if blocks[i].kind in {'f', 'l'}:
+          blocks[i].breaks = true
+          break
+    if leaves(t, before): dead = true
+    before = t
+
+proc pruneDead(lines: seq[string]): seq[string] =
+  ## A function's lines without the code that nothing reaches: after a
+  ## statement that leaves (a `return`, a `goto`, a raise), or a block
+  ## that does, up to a label that a `goto` names, a brace of a block or a
+  ## declaration, as clang's -Wunreachable-code finds it. Again, until no
+  ## more goes: a label that only what went names is not reached either.
+  result = lines
+  while true:
+    let r = pruneOnce(result)
+    if r.len == result.len: return
+    result = r
+
 proc epilogue(e: var Emitter; fallible: bool; what: string; errValue, ret: string) =
   ## The end of a function that holds objects or may raise: where an error
   ## leaves to, and what every way out releases.
@@ -4492,7 +4624,7 @@ proc emitProc(e: var Emitter; s: PSym) =
   var head: seq[string]
   for d in e.fn.decls: head.add "  " & d
   e.bodies.add e.envDefines(s, false) & "static " & sig & " {\n" &
-    (head & e.fn.lines).join("\n") & "\n}" & (let u = e.envDefines(s, true);
+    (head & pruneDead(e.fn.lines)).join("\n") & "\n}" & (let u = e.envDefines(s, true);
       if u.len > 0: "\n" & u.strip else: "")
   if sfExported in s.flags or s.kind == skMethod:   # (a method: for `C.m(self)`)
     e.exports.add "  if (__ntc_export(" & cstr(exportKey(s)) & ", (void *)" & name &
@@ -4548,6 +4680,7 @@ proc emitGenerator(e: var Emitter; s: PSym; qual: string; pyclass = false;
   for o in e.fn.objVars: L.add "  Py_CLEAR(__ntc_F->" & o & ");"
   L.add "}"
   for v in names: L.add "#define " & v & " (__ntc_F->" & v & ")"
+  let rsAt = L.len
   L.add "static PyObject *__ntc_rs_" & stem & "(void *__ntc_f, PyObject *__ntc_sent) {"
   L.add "  " & fr & " *__ntc_F = (" & fr & " *)__ntc_f;"
   L.add "  int __ntc_ln = " & $e.srcLine(s.info) & ";"
@@ -4568,6 +4701,7 @@ proc emitGenerator(e: var Emitter; s: PSym; qual: string; pyclass = false;
   L.add "  __ntc_gen_error();"
   L.add "  __ntc_traceback(" & cstr(qual) & ", __ntc_ln);"
   L.add "  return NULL;"
+  L = L[0 .. rsAt] & pruneDead(L[rsAt + 1 .. ^1])
   L.add "}"
   for v in names: L.add "#undef " & v
   L.add "static " & sig & " {"
@@ -5175,6 +5309,7 @@ proc finish*(e: var Emitter): string =
   o.add e.bodies
   for name, v in e.importedModules:
     o.add "static PyObject *" & v & ";   /* " & name & " */"
+  let initAt = o.len
   o.add "static int __ntc_f_" & mangle(modName) & "___init(void) {"
   o.add init[0 ..< declared]
   o.add early
@@ -5202,6 +5337,7 @@ proc finish*(e: var Emitter): string =
   o.add e.importInits
   o.add litInit
   o.add init[declared .. ^1]
+  o = o[0 .. initAt] & pruneDead(o[initAt + 1 .. ^1])
   o.add "}"
   o.add "static __ntc_const __ntc_consts[] = {"
   for d in e.constDefs: o.add "  " & d
