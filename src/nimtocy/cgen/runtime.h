@@ -346,6 +346,13 @@ static PyObject *__ntc_unpack_tuple(PyObject *o, Py_ssize_t n) {
   return r;
 }
 
+/* f(*args, **kw) (nimc's), which takes args' and kw's references */
+static PyObject *__ntc_call_kw(PyObject *f, PyObject *args, PyObject *kw) {
+  PyObject *r = (f && args && kw) ? PyObject_Call(f, args, kw) : NULL;
+  Py_XDECREF(args); Py_XDECREF(kw);
+  return r;
+}
+
 /* Nim's `echo` (nimc's): print the items' str, side by side */
 static int __ntc_echo(PyObject *items) {
   PyObject *empty, *strs, *line, *print, *r;

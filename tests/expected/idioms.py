@@ -5,8 +5,10 @@ class, C strings of Python's, and the C functions Cython declares.
 """
 
 import cython
+from dataclasses import dataclass
 from cython.cimports.libc.string import strlen
 from cython.cimports.cpython.unicode import PyUnicode_AsUTF8AndSize
+from cython.cimports.cpython.bytes import PyBytes_AsString
 from cython.cimports.libc.stdbool import bool as c_bool
 from cython.cimports.libc.stdint import uint8_t
 from cython.cimports.libc.limits import INT_MAX
@@ -190,3 +192,84 @@ class BadValue(BaseErr, ValueError):
 
 def bad():
     return BadValue()
+
+
+@dataclass(frozen=True)
+class Point:
+    x: int
+    y: int
+
+
+def point():
+    return Point(1, 2)
+
+
+@cython.cclass
+class Holder:
+    def __init__(self, fn: object):
+        self.fn = fn
+
+
+def callHeld(h: Holder, v: object):
+    return h.fn(v)
+
+
+def gather(a: object, **kwargs):
+    return (a, kwargs)
+
+
+def gathered():
+    return gather(1, b=2, c=3)
+
+
+def total(o: object) -> cython.int:
+    v: cython.const[uint8_t][:] = o
+    result: cython.int = 0
+    i: cython.Py_ssize_t
+    for i in range(len(v)):
+        result += cython.cast(cython.int, v[i])
+    return result
+
+
+def fill(o: object, last: cython.int):
+    v: uint8_t[:] = o
+    src: cython.const[uint8_t][:] = b"xyzw"
+    v[:2] = src[1:3]
+    v[len(v) - 1] = cython.cast(uint8_t, last)
+
+
+def flatten(o: object):
+    result: list = list()
+    for k, (a, b) in o:
+        result.append(k)
+        result.append(a + b)
+    return result
+
+
+def counting(n: cython.int):
+    return range(n)
+
+
+def corner(o: object):
+    return o[0, 2, 1:]
+
+
+def checked(n: cython.int) -> cython.int:
+    assert n > 0, "n must be positive"
+    return n
+
+
+def stepped(b: bytes) -> cython.int:
+    p: cython.pointer[uint8_t] = cython.cast(cython.pointer[uint8_t], PyBytes_AsString(b))
+    p += 1
+    return cython.cast(cython.int, p[0])
+
+
+@cython.cfunc
+def twice(x: cython.int) -> cython.int:
+    return x * 2
+
+
+def applied(x: cython.int) -> cython.int:
+    f: Unary = twice
+    return f(x)

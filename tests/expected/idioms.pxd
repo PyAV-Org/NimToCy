@@ -22,3 +22,8 @@ cdef enum Flag:
 
 cdef class Flagged:
     cdef uint8_t flags
+
+cdef class Holder:
+    cdef object fn
+
+ctypedef int (*Unary)(int x)

@@ -3,6 +3,7 @@
 ## class, C strings of Python's, and the C functions Cython declares.
 from libc/string import strlen
 from cpython/unicode import PyUnicode_AsUTF8AndSize
+from cpython/bytes import PyBytes_AsString
 
 type Raw = object
   values: array[4, cint]
@@ -126,3 +127,61 @@ type BaseErr {.pyclass.} = ref object of Exception
 type BadValue {.pyclass, bases: [BaseErr, ValueError].} = ref object
 
 proc bad*(): PyObject {.def.} = BadValue()
+
+from py/dataclasses import dataclass
+
+type Point {.pyclass, decorator: dataclass(frozen = true).} = ref object
+  x: PyInt
+  y: PyInt
+
+proc point*(): PyObject {.def.} = Point(1, 2)
+
+type Holder* = ref object of RootObj
+  fn: PyObject
+
+proc `=init`(self: Holder; fn: PyObject) =
+  self.fn = fn
+
+proc callHeld*(h: Holder; v: PyObject): PyObject {.def.} = h.fn(v)
+
+proc gather*(a: PyObject; kwargs: PyKwargs): PyObject {.def.} = (a, kwargs)
+
+proc gathered*(): PyObject {.def.} = gather(1, b = 2, c = 3)
+
+proc total*(o: PyObject): cint {.def.} =
+  let v: MemoryView[Const[uint8]] = o
+  for i in 0 ..< len(v):
+    result += cint(v[i])
+
+proc fill*(o: PyObject; last: cint) {.def.} =
+  let v: MemoryView[uint8] = o
+  let src: MemoryView[Const[uint8]] = b"xyzw"
+  v[0 ..< 2] = src[1 ..< 3]
+  v[len(v) - 1] = uint8(last)
+
+proc flatten*(o: PyObject): PyList {.def.} =
+  result = PyList()
+  for k, (a, b) in o:
+    result.append(k)
+    result.append(a + b)
+
+proc counting*(n: cint): PyObject {.def.} = range(n)
+
+proc corner*(o: PyObject): PyObject {.def.} = o[0, 2, 1..^1]
+
+proc checked*(n: cint): cint {.def.} =
+  assert n > 0, "n must be positive"
+  n
+
+proc stepped*(b: PyBytes): cint {.def.} =
+  var p: ptr uint8 = cast[ptr uint8](PyBytes_AsString(b))
+  p += 1
+  cint(p[])
+
+type Unary = proc (x: cint): cint {.cdecl.}
+
+proc twice(x: cint): cint {.cdecl.} = x * 2
+
+proc applied*(x: cint): cint {.def.} =
+  let f: Unary = twice
+  f(x)

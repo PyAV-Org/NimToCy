@@ -18,6 +18,7 @@ type
   PyFloat* = ref object of PyObject
   PyBool* = ref object of PyObject
   PySlice* = ref object of PyObject   ## `slice`, as `isinstance` tests it
+  PyByteArray* = ref object of PyObject   ## `bytearray`, as `isinstance` tests it
   PyDyn* = ref object of PyObject
     ## what a Python object's attribute, item or call gives: any object,
     ## taken for whatever class is expected of it

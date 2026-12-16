@@ -300,14 +300,24 @@ proc findClasses(e: var Emitter; symbols: seq[PSym]; source: PNode) =
     let bs = b.skipTypes({tyGenericInst, tyAlias, tyRef, tyPtr})
     if bs.sym != nil and bs.sym.name.s in ["PyObject", "PyObject:ObjectType"]: continue
     c.base = e.pyClassOf(b)
-    if c.base == nil: c.baseExc = e.excClass(b, nil)
+    if c.base == nil:
+      let cc = e.classOfType(b)
+      # (a cdef class's: its type, made before the module's Python classes)
+      if cc != nil: c.firstBase = cc.tyVar
+      else: c.baseExc = e.excClass(b, nil)
   # What only the source tells: a base of a Python module's, the other
   # bases, and the decorators.
   let defs = pyClassDefs(source)
   var byName: Table[string, PyClassInfo]
   for c in pyFound: byName[c.name] = c
   proc resolve(e: var Emitter; n: PNode; c: PyClassInfo): string =
-    let name = if n.kind == nkIdent: n.ident.s else: ""
+    var name = if n.kind == nkIdent: n.ident.s else: ""
+    if n.kind == nkAccQuoted:
+      for part in n:
+        if part.kind == nkIdent: name.add part.ident.s
+    for cc in e.run.classes:
+      if cc.name == name and cc.home == e.modName:
+        return cc.tyVar   # (a cdef class of the module's)
     # (a class named as a builtin, `PermissionError`, has the builtin as
     # its base by that name)
     if name in byName and byName[name] != c:
@@ -338,7 +348,37 @@ proc findClasses(e: var Emitter; symbols: seq[PSym]; source: PNode) =
               r.len > 0 and r == "((PyObject *)" & c.baseExc & ")":
             continue
           c.more.add r
-      of "decorator": c.decorators.add e.resolve(p[1], c)
+      of "decorator":
+        # (each an owned reference: `d`, or `d(args)` of literals, made)
+        if p[1].kind in {nkCall, nkCallStrLit} and p[1].len >= 1:
+          let f = e.resolve(p[1][0], c)
+          var fmt, args: seq[string]
+          var kfmt, kargs: seq[string]
+          for a in p[1].sons[1 .. ^1]:
+            let v = if a.kind == nkExprEqExpr: a[1] else: a
+            let item =
+              case v.kind
+              of nkIdent:
+                if v.ident.s == "true": "Py_True"
+                elif v.ident.s == "false": "Py_False"
+                else: e.resolve(v, c)
+              of nkIntLit .. nkInt64Lit: "PyLong_FromLongLong(" & $v.intVal & "LL)"
+              of nkStrLit .. nkTripleStrLit: "PyUnicode_FromString(" & cstr(v.strVal) & ")"
+              else:
+                e.fail(v, "a decorator's argument `" & renderTree(v) & "` is not done yet")
+                ""
+            let code = if v.kind in {nkIntLit .. nkInt64Lit, nkStrLit .. nkTripleStrLit}: "N" else: "O"
+            if a.kind == nkExprEqExpr:
+              kfmt.add "s:" & code
+              kargs.add cstr(a[0].ident.s) & ", " & item
+            else:
+              fmt.add code
+              args.add item
+          c.decorators.add "__ntc_call_kw(" & f & ", Py_BuildValue(" &
+            cstr("(" & fmt.join("") & ")") & (if args.len > 0: ", " & args.join(", ") else: "") &
+            "), Py_BuildValue(" & cstr("{" & kfmt.join(",") & "}") &
+            (if kargs.len > 0: ", " & kargs.join(", ") else: "") & "))"
+        else: c.decorators.add "Py_XNewRef(" & e.resolve(p[1], c) & ")"
       else: discard
   proc pyDepth(c: PyClassInfo): int =
     # (each after its bases)
@@ -1061,6 +1101,19 @@ proc pyClassInit(e: var Emitter; c: PyClassInfo; procs, symbols: seq[PSym]): seq
   for s in symbols:
     if s.kind == skIterator and s.name.s == "items" and e.pyMethodClass(s) == c:
       members.add ("__iter__", e.fn(s, "__iter__"))
+  if c.fields.len > 0:
+    # (the class body's `x: int`, as strings, in order: what `dataclass` reads)
+    var fmt, args: seq[string]
+    for f in c.fields:
+      let b = builtinOf(f.typ)
+      let tn = if b.len > 0: b
+               elif isPy(f.typ) and f.typ.skipTypes({tyGenericInst, tyAlias, tyRef}).sym != nil and
+                   e.pyClassOf(f.typ) != nil: e.pyClassOf(f.typ).name
+               else: "object"
+      fmt.add "s:s"
+      args.add cstr(f.name.s) & ", " & cstr(tn)
+    members.add ("__annotations__", "Py_BuildValue(" & cstr("{" & fmt.join(",") & "}") &
+      ", " & args.join(", ") & ")")
   var plain = 0   # (the fields an `__init__` of the translator's takes)
   for f in c.fields:
     if f.ast == nil or f.ast.kind == nkEmpty: inc plain
@@ -1093,7 +1146,8 @@ proc pyClassInit(e: var Emitter; c: PyClassInfo; procs, symbols: seq[PSym]): seq
   result.add "    }"
   result.add "    Py_DECREF(bases); Py_XDECREF(meta); Py_XDECREF(ns); Py_XDECREF(res); Py_XDECREF(kw);"
   for d in c.decorators:
-    result.add "    if (cls) { PyObject *r = __ntc_call1(" & d & ", cls); Py_DECREF(cls); cls = r; }"
+    result.add "    if (cls) { PyObject *d = " & d & ", *r = d ? __ntc_call1(d, cls) : NULL; " &
+      "Py_XDECREF(d); Py_DECREF(cls); cls = r; }"
   result.add "    if (!cls) return -1;"
   result.add "    " & c.tyVar & " = cls; }"
   result.add "  if (PyDict_SetItem(__ntc_d, " & e.konst('n', c.name) & ", " & c.tyVar &

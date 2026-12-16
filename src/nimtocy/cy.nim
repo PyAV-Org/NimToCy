@@ -594,7 +594,7 @@ template pyEmptyAs*(T: typedesc; made: untyped): untyped =
   ## `let s: PySetOf[T] = PySet()`, as the checker writes it: an empty one
   ## of what is declared.
   default(T)
-proc property*(fget: auto; rest: varargs[PyObject, toPy]): PyObject = discard
+proc property*(fget: auto; rest: varargs[PyObject, toPy]): PyObject {.capiBuiltin: "property".} = discard
   ## `property(getter)`, called as Python's function
   # (Not of a class's instance: with a converter to an object, any name
   # would be an attribute of it.)
@@ -712,17 +712,19 @@ proc `<`*(a: ref RootObj; b: auto): PyDyn
 proc `<=`*(a: ref RootObj; b: auto): PyDyn
   {.error: "the class has no such operator".}
 
-macro pyFieldCall*(args: varargs[untyped]): untyped =
+proc pyFieldCalled*[O](o: O; name: static[string]; args: varargs[PyArg]): PyDyn
+    {.discardable.} = discard
+  ## `o.name(args)`: a call of what the field `name` holds, kept for a back end
+
+macro pyFieldCall*(o: untyped; name: static[string]; args: varargs[untyped]): untyped =
   ## What a field that holds a Python object gives when it is called, as
-  ## the checker declares it per class: the arguments are read.
-  result = newStmtList()
+  ## the checker declares it per class: `o.name(args)`.
+  result = newCall(bindSym"pyFieldCalled", o, newLit(name))
   proc read(n, into: NimNode) =
     if n.kind in {nnkArgList, nnkBracket}:
       for c in n: read(c, into)
-    elif n.kind == nnkExprEqExpr: into.add nnkDiscardStmt.newTree(n[1])
-    else: into.add nnkDiscardStmt.newTree(n)
+    else: into.add pyArgOf(n)
   for arg in args: read(arg, result)
-  result.add newCall(bindSym"pyResult")
 
 macro pyAttr*(o: typed; field: untyped; gives: static[int];
               args: varargs[untyped]): untyped =
@@ -769,7 +771,7 @@ macro pyAttr*(o: typed; field: untyped; gives: static[int];
             return holdsObject(impl[1][0], name, depth + 1)
         let holds = newLit(gives == 2 and field.kind == nnkIdent and
           holdsObject(inst.getTypeInst, field.strVal))
-        let held = newCall(bindSym"pyFieldCall")
+        let held = newCall(bindSym"pyFieldCall", o, newLit(field.strVal))
         for arg in args: held.add arg
         quote do:
           # (a field that holds a Python object is called: `self.read(n)`)
@@ -927,7 +929,8 @@ macro pyIfInt*(e: untyped): untyped =
       fitted.copyLineInfo(v)
       cond[k][^1] = fitted
 
-proc pyKwargsOf*(values: varargs[PyObject, toPy]): PyKwargs = discard
+proc pyKwargsOf*(values: varargs[PyArg]): PyKwargs = discard
+  ## A call's keyword arguments gathered as its `kwargs` (each a `pyKwArg`)
 macro pyKwCall*(known: untyped; call: untyped): untyped =
   ## A call with keyword arguments of a proc that takes `kwargs: PyKwargs`,
   ## as the checker writes it: the names that `known` (its parameters) does
@@ -943,7 +946,8 @@ macro pyKwCall*(known: untyped; call: untyped): untyped =
     if gatheredCall[i].kind == nnkExprEqExpr and
         gatheredCall[i][0].kind == nnkIdent and
         gatheredCall[i][0].strVal notin names:
-      gathered.add gatheredCall[i][1]
+      gathered.add newCall(bindSym"pyKwArg", newLit(gatheredCall[i][0].strVal),
+        gatheredCall[i][1])
       gatheredCall.del i
     else: inc i
   if gathered.len == 1: return call
@@ -1124,14 +1128,14 @@ proc pySubMember*(cls: string; self, field, args, value: NimNode;
   let known = name in names or (mode == 2 and name & "=" in names) or
     (mode != 2 and "*" in names)
   if exact and known:
-    result = newStmtList()
-    if args != nil:
-      for a in args:
-        result.add nnkDiscardStmt.newTree(
-          if a.kind == nnkExprEqExpr: a[1] else: a)
-    if mode == 2: result.add nnkDiscardStmt.newTree(value)
-    elif mode == 1: result.add newCall(bindSym"pyResult")
-    else: result.add newCall(bindSym"PyDyn")
+    # (Python's, by the name: kept for a back end)
+    if mode == 2:
+      result = newCall(bindSym"pySetAttr", self, newLit(name), value)
+    elif mode == 1:
+      result = newCall(bindSym"pyCallMethod", self, newLit(name))
+      if args != nil:
+        for a in args: result.add pyArgOf(a)
+    else: result = newCall(bindSym"pyGetAttr", self, newLit(name))
   else:
     let callee = ident(if mode == 2: name & "=" else: name)
     callee.copyLineInfo(field)
@@ -1353,9 +1357,10 @@ iterator items*(a: PyObject): PyDyn = discard
 iterator range*[T: SomeInteger](stop: T): T = discard
   ## Python's `range`: a loop over it counts like a Nim range
 iterator range*[T: SomeInteger](start, stop: T; step: T = 1): T = discard
-proc range*(stop: SomeInteger): PyObject = discard   ## (as a value)
+proc range*(stop: SomeInteger): PyObject {.capiBuiltin: "range".} = discard
+  ## (as a value)
 proc range*(start: SomeInteger; stop: SomeInteger | PySize;
-            step: SomeInteger = 1): PyObject = discard
+            step: SomeInteger = 1): PyObject {.capiBuiltin: "range".} = discard
 iterator items*[T](a: PyListOf[T] | PySetOf[T]): T = discard
 proc `[]`*[T](a: PyListOf[T]; i: int): T = discard
 proc `[]`*[T](a: PyListOf[T]; i: BackwardsIndex): T = discard
@@ -1521,7 +1526,13 @@ macro isinstance*(x: typed; cls: untyped): untyped =
   result = newEmptyNode()
   for c in classes:
     # (`slice`, a builtin that cy.nim calls, as a class: its type)
-    let c = if c.kind == nnkIdent and c.eqIdent("slice"): bindSym"PySlice" else: c
+    # (builtins that cy.nim calls, or Cython names, as classes: their types)
+    let c =
+      if c.kind != nnkIdent: c
+      elif c.eqIdent("slice"): bindSym"PySlice"
+      elif c.eqIdent("bytearray"): bindSym"PyByteArray"
+      elif c.eqIdent("basestring"): bindSym"PyStr"
+      else: c
     let call = newCall(bindSym"pyIsInstance", x, c)
     let byValue = newCall(bindSym"pyIsInstanceOf", x, c)   # (a class in an object)
     let test = nnkWhenStmt.newTree(

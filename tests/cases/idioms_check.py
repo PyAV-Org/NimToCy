@@ -51,3 +51,33 @@ assert idioms.smaller(3, 7) == 3
 e = idioms.bad()
 assert isinstance(e, ValueError) and isinstance(e, idioms.BaseErr)
 print("idioms: set, unpacking and index checks passed")
+p = idioms.point()
+assert (p.x, p.y) == (1, 2)
+try:
+    p.x = 5
+except Exception:
+    pass
+else:
+    raise AssertionError("not frozen")
+assert idioms.callHeld(idioms.Holder(lambda v: v * 3), 4) == 12
+assert idioms.gathered() == (1, {"b": 2, "c": 3})
+assert idioms.total(b"\x01\x02\x03") == 6
+buf = bytearray(b"abcd")
+idioms.fill(buf, 33)
+assert buf == bytearray(b"yzc!"), buf
+assert idioms.flatten([("p", (1, 2)), ("q", (3, 4))]) == ["p", 3, "q", 7]
+assert list(idioms.counting(3)) == [0, 1, 2]
+class Keyed:
+    def __getitem__(self, k):
+        return k
+assert idioms.corner(Keyed()) == (0, 2, slice(1, None))
+assert idioms.checked(3) == 3
+try:
+    idioms.checked(0)
+except AssertionError as e:
+    assert str(e) == "n must be positive", str(e)
+else:
+    raise AssertionError("no AssertionError")
+assert idioms.stepped(b"AB") == 66
+assert idioms.applied(21) == 42
+print("idioms: decorators, views and loops passed")

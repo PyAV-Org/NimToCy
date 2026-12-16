@@ -2202,7 +2202,8 @@ proc layOut(members: seq[Module]; imports: Imports;
         # a template may not share.)
         if field in taken: continue
         values.add ("template " & written(field) & "*(self: " & written(name) &
-          "; args: varargs[untyped]): PyDyn = pyFieldCall(args)",
+          "; args: varargs[untyped]): PyDyn = pyFieldCall(self, " &
+          escape(field) & ", args)",
           (file, line, 0))
       # A class with `__getattr__` has whatever that gives: any name.
       var forwards = false
