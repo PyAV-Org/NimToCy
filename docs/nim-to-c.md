@@ -284,10 +284,15 @@ Stage 0 lists them and picks one for each.
    modules of a cycle find each other's. Which procs may raise is worked
    out over the whole run. The `mods_*`, `ring_*`, `shapes`/`tiles` and
    `cnums` groups test it, and `idioms` the Python and C that PyAV
-   writes. Still to do, as PyAV's files show: sets and C callbacks as
-   types, a C string or array given to Python, Python classes of other
-   modules and exceptions as bases, decorators with arguments, `pyUnpack`
-   and more of cy.nim's dynamic forms.
+   writes. Done: PyAV builds from nimc's C (51 modules, with
+   `c_string_type=str` and `c_string_encoding=utf8`) and passes its
+   tests, as many as its Cython build does (673 and 27 skipped). Where
+   Nim's overloads resolve a form unlike the translator, nimc follows
+   the translator: a comparison or index through cy.nim's converters is
+   Python's, a store through a `char *` is C's, and `builtins.x` finds
+   the proc's own import of `x` first. Each module has Cython's
+   `__test__` (its `autotestdict`), so doctest finds the same examples.
+   `PyTupleOf[C]` is now a type of its own, so a loop over one has `C`s.
 6. **Switch.** PyAV's 3.15 abi3t wheel uses `nimc`. The current C backend
    (`--c`) is retired once `nimc` covers what it does.
 
