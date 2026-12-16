@@ -137,4 +137,16 @@ assert SubS(2, 3).mOf() == 105 and SubS(2, k=3).nk() == 23
 import sys
 assert "colorsys" not in sys.modules
 assert m.colorsys() == 1.0 and "colorsys" in sys.modules and m.colorsys() == 1.0
+assert m.joinedLists([1], [2, 3]) == ([1, 2, 3], 3, 4)
+assert m.joinedTuplesDef((1,), (2,)) == (1, 2)
+assert m.joinedBytes(b"ab", b"c") == (b"abc", 3)
+assert m.joinedAny("a", "b") == "ab"
+try:
+    m.joinedAny(1, "b")
+except TypeError:
+    pass
+else:
+    raise AssertionError("no TypeError")
+assert m.grown([1], b"a") == ([1, 1, 1], b"aa")
+assert m.absOf(-4, -2.5) == (4, 2.5, 3)
 print("fastpaths ok")

@@ -1253,10 +1253,26 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
       "((" & e.cType(t, n) & "){0})"
     else: e.castTo(t, "0", n)
   of mConStrStr:
-    # `a & b & c`: Python's `+` of `str`s
+    # `a & b & c`: Python's `+`, as the translator writes it: of `str`s, C's
+    # join of them; of any other object, which Nim takes for a `str` (by
+    # cy.nim's converter), Python's `+`
+    proc isStr(x: PNode): bool =
+      var x = x
+      while true:
+        if x.kind in {nkHiddenSubConv, nkHiddenStdConv, nkConv, nkHiddenCallConv} and x.len == 2:
+          x = x[1]
+        elif x.kind in nkCallKinds and x.len == 2 and x[0].kind == nkSym and
+            x[0].sym.kind == skConverter:
+          x = x[1]
+        else: break
+      x.typ == nil or not isPy(x.typ) or builtinOf(x.typ) == "str"
+    var allStr = true
+    for i in 1 ..< n.len:
+      if not isStr(n[i]): allStr = false
+    let f = if allStr: "PyUnicode_Concat(" else: "PyNumber_Add("
     var acc = e.obj(n[1])
     for i in 2 ..< n.len:
-      acc = e.objTmp("PyUnicode_Concat(" & acc & ", " & e.obj(n[i]) & ")", n)
+      acc = e.objTmp(f & acc & ", " & e.obj(n[i]) & ")", n)
     acc
   of mLengthOpenArray, mLengthSeq, mLengthArray:
     if not isPy(n[1].typ): e.fail(n, "the length of a `" & typeToString(n[1].typ) &
@@ -2443,7 +2459,7 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
       if isPy(n.typ): return r
       return e.unboxed(n.typ, r, n)   # (`bytes[i]`: an int)
     e.fail(n, "cy.nim's `[]` of a `" & typeToString(n[1].typ) & "` has no C yet")
-  of "+=", "-=", "*=", "/=":
+  of "+=", "-=", "*=", "/=", "&=":
     if not isPy(n[1].typ):
       # (C's: of a pointer, `p += n`, or a number)
       var dst = n[1]
@@ -2452,7 +2468,7 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
       return ""
     # (Python's in-place operator: its result is the variable's again)
     let f = case s.name.s
-            of "+=": "PyNumber_InPlaceAdd"
+            of "+=", "&=": "PyNumber_InPlaceAdd"
             of "-=": "PyNumber_InPlaceSubtract"
             of "/=": "PyNumber_InPlaceTrueDivide"
             else: "PyNumber_InPlaceMultiply"
@@ -2721,6 +2737,12 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
       let (a, b) = (e.cVar(e.cType(n.typ, n)), e.cVar(e.cType(n.typ, n)))
       e.ln a & " = " & e.expr(n[1]) & "; " & b & " = " & e.expr(n[2]) & ";"
       return "(" & a & (if s.name.s == "min": " < " else: " > ") & b & " ? " & a & " : " & b & ")"
+    if s.name.s == "abs" and n.len == 2 and not isPy(n.typ):
+      # (of a C number: C's, as Cython's; an int's wraps, as its `-` does)
+      if cNumber(n.typ) == 2: return "fabs(" & e.expr(n[1]) & ")"
+      let x = e.cVar(e.cType(n.typ, n))
+      e.ln x & " = " & e.expr(n[1]) & ";"
+      return e.castTo(n.typ, "(" & x & " < 0 ? -" & x & " : " & x & ")", n)
     e.fail(n, "Nim's `" & s.name.s & "` (of " & m.name.s & ") has no C yet")
   var args = e.callArgs(n)
   if s.id in e.nestedOf:

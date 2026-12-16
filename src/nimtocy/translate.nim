@@ -2524,7 +2524,13 @@ proc typeOfExpr(t: var Translator; n: PNode): CyType =
              elif a in [boolType, bintType] and b in [boolType, bintType]: a
              else: nil
     if op == "/": return floatType
-    if op == "&": return strType
+    if op == "&":
+      # (of two lists, tuples or `bytes`: one of their kind, as cy.nim has it)
+      if a != nil and b != nil and a.kind == tkPy and b.kind == tkPy and
+          a.pyName == b.pyName and a.pyName in ["list", "tuple", "bytes"] and
+          not a.orNone and not b.orNone:
+        return newPy(a.pyName)
+      return strType
     if a != nil and b != nil and stripConst(a).isFloat: return a
     if b != nil and stripConst(b).isFloat: return b
     if a != nil: a else: b

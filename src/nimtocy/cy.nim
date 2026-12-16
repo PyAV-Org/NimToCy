@@ -1386,6 +1386,16 @@ proc `[]`*(a: PyBytes; i: int): PyByte = discard
 proc `[]`*(a: PyBytes; i: BackwardsIndex): PyByte = discard
 proc `[]`*(a: PyTuple | PyBytes; s: HSlice): PyDyn = discard
 
+# A list, a tuple and a `bytes` join as Nim's sequences do, with `&`
+# (Python's `+`, as the translator writes it): one of their kind, not a
+# `str` (which Nim would take them for, by the converter).
+proc `&`*(a, b: PyList): PyList {.capi: "PyNumber_Add(#1, #2)".} = discard
+proc `&`*(a, b: PyTuple): PyTuple {.capi: "PyNumber_Add(#1, #2)".} = discard
+proc `&`*(a, b: PyBytes): PyBytes {.capi: "PyNumber_Add(#1, #2)".} = discard
+proc `&=`*(a: var PyList; b: PyList) = discard   ## (Python's `+=`)
+proc `&=`*(a: var PyTuple; b: PyTuple) = discard
+proc `&=`*(a: var PyBytes; b: PyBytes) = discard
+
 # A `float`'s arithmetic gives a `float`, and an `int`'s an `int` (or, by
 # `/`, a `float`).
 template pyNumber(T, Other: typedesc) =

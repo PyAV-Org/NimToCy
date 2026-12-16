@@ -115,3 +115,22 @@ proc mOf(self: Sized2): int {.def.} = self.m
 proc colorsys(): float {.def.} =
   import py/colorsys
   float(colorsys.rgb_to_hsv(0.0, 0.0, 1.0)[2])
+
+# `a & b` of lists, tuples and `bytes`: Python's `+`, of their kind
+proc joinedLists(a, b: PyList): PyTuple {.def.} =
+  let c = a & b
+  (c, len(c), len(a & b & a))
+proc joinedTuples(a, b: PyTuple): PyTuple = a & b
+proc joinedTuplesDef(a, b: PyTuple): PyTuple {.def.} = joinedTuples(a, b)
+proc joinedBytes(a, b: PyBytes): PyTuple {.def.} = (a & b, len(a & b))
+proc joinedAny(a: PyObject; b: PyStr): PyStr {.def.} = a & b
+
+proc grown(a: PyList; b: PyBytes): PyTuple {.def.} =
+  var x = a & a
+  x &= a
+  var y = b
+  y &= b
+  (x, y)
+
+# Nim's `abs` of a C number: C's
+proc absOf(i: int; f: float): PyTuple {.def.} = (abs(i), abs(f), abs(-3'i32))

@@ -217,3 +217,37 @@ def _Sized2_mOf(self: Sized2) -> cython.Py_ssize_t:
 def colorsys() -> cython.double:
     import colorsys
     return cython.cast(cython.double, colorsys.rgb_to_hsv(0.0, 0.0, 1.0)[2])
+
+
+def joinedLists(a: list, b: list):
+    c: list = a + b
+    return (c, len(c), len(a + b + a))
+
+
+@cython.cfunc
+def joinedTuples(a: tuple, b: tuple) -> tuple:
+    return a + b
+
+
+def joinedTuplesDef(a: tuple, b: tuple):
+    return joinedTuples(a, b)
+
+
+def joinedBytes(a: bytes, b: bytes):
+    return (a + b, len(a + b))
+
+
+def joinedAny(a: object, b: str):
+    return a + b
+
+
+def grown(a: list, b: bytes):
+    x = a + a
+    x += a
+    y = b
+    y += b
+    return (x, y)
+
+
+def absOf(i: cython.Py_ssize_t, f: cython.double):
+    return (abs(i), abs(f), abs(-3))
