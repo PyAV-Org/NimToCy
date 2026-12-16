@@ -1,7 +1,7 @@
 # Nim to C: design
 
-Status: proposal, 2026-12-15. Stage 0 (the spike) is done: see
-[Stage 0 findings](#stage-0-findings). Nothing else is built yet.
+Status: done, 2026-12-16. Every stage below is built; see also the
+[Stage 0 findings](#stage-0-findings).
 
 ## Goal
 
@@ -294,7 +294,12 @@ Stage 0 lists them and picks one for each.
    `__test__` (its `autotestdict`), so doctest finds the same examples.
    `PyTupleOf[C]` is now a type of its own, so a loop over one has `C`s.
 6. **Switch.** PyAV's 3.15 abi3t wheel uses `nimc`. The current C backend
-   (`--c`) is retired once `nimc` covers what it does.
+   (`--c`) is retired once `nimc` covers what it does. Done: nimc compiles
+   every case, the examples and the bench, which times its C within 1.2
+   times Cython's (and faster at most cases). `nimtocy --c` runs nimc,
+   which `nimble build` builds beside it, so PyAV's `scripts/nimtocy.sh`
+   is as it was, and PyAV so built passes its tests (673 and 27 skipped).
+   `cgen/` is gone; nimc keeps its runtime and its `.pxd` parser.
 
 ## Stage 0 findings
 
