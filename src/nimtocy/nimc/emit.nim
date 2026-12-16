@@ -3830,11 +3830,143 @@ proc entered(n: PNode): (PNode, PSym) =
     return (n[0][2][1], n[0][0].sym)
   (nil, nil)
 
+proc gilSaved(n: PNode): PSym =
+  ## `let state = pySaveThread()` or `pyGilEnsure()`, as `releaseGil` and
+  ## `acquireGil` start (see cy.nim): the state, or nil.
+  if n.kind == nkLetSection and n.len == 1 and n[0].kind == nkIdentDefs and
+      n[0][0].kind == nkSym and cyName(n[0][2]) in ["pySaveThread", "pyGilEnsure"]:
+    return n[0][0].sym
+  nil
+
+proc unboxedReturn(n: PNode): PNode =
+  ## Of `return x` in a function of an object, `x` a C value that becomes
+  ## one: `x` (or nil). Without the GIL it is boxed after the GIL's taken.
+  if n.kind != nkReturnStmt or n[0].kind notin {nkAsgn, nkFastAsgn}: return nil
+  let v = n[0][1]
+  if v.typ == nil or not isPy(v.typ): return nil
+  var x = v
+  if x.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and x.len == 2: x = x[1]
+  elif x.kind in nkCallKinds and x.len == 2 and x[0].kind == nkSym and
+      x[0].sym.kind == skConverter: x = x[1]
+  if x == v or x.typ == nil or isPy(x.typ): return nil
+  x
+
+proc isLiteral(n: PNode): bool =
+  var n = n
+  while n.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and n.len == 2: n = n[1]
+  n.kind in nkLiterals or n.kind == nkCallStrLit   # (`b"..."` too)
+
+proc withPython(n: PNode; released = false): PNode =
+  ## Code of `n` that works with Python outside an `acquireGil:` of it, as
+  ## code without the GIL may not (as Cython says of it): the first, or nil.
+  ## `released`, of `releaseGil:`'s body: there a `raise`, and a `return`
+  ## of a C value as an object, take the GIL first (see `gilRaise`).
+  if n == nil: return nil
+  if released:
+    if n.kind == nkRaiseStmt: return nil
+    let x = unboxedReturn(n)
+    if x != nil: return withPython(x, released)
+  if isLiteral(n) or cyName(n) == "pyCast": return nil   # (C's, or no reference)
+  case n.kind
+  of nkProcDef, nkFuncDef, nkLambda, nkIteratorDef, nkTemplateDef,
+     nkMacroDef, nkConverterDef, nkType, nkTypeSection, nkPragma: return nil
+  of nkStmtList, nkStmtListExpr:
+    var i = 0
+    while i < n.len:
+      let state = gilSaved(n[i])
+      if state != nil and cyName(n[i][0][2]) == "pyGilEnsure":
+        # (the GIL taken: what is up to its release, Python's)
+        inc i
+        while i < n.len and not (cyName(n[i]) == "pyGilRelease" and
+            n[i][1].kind == nkSym and n[i][1].sym.id == state.id):
+          inc i
+        inc i
+        continue
+      let r = withPython(n[i], released)
+      if r != nil: return r
+      inc i
+    return nil
+  else: discard
+  # (an object made, or converted to, or one stored; not a name, or the
+  # object of a C field read, `self.raw`, as Cython allows)
+  if n.kind in nkCallKinds + {nkHiddenStdConv, nkHiddenSubConv, nkConv,
+      nkObjConstr, nkBracket, nkCurly, nkTupleConstr, nkStrLit .. nkTripleStrLit} and
+      n.typ != nil and isPy(n.typ):
+    return n
+  if n.kind in {nkAsgn, nkFastAsgn, nkSinkAsgn} and n[0].typ != nil and isPy(n[0].typ):
+    return n
+  if n.kind in {nkIdentDefs, nkVarTuple} and n.len >= 3 and n[^1].kind != nkEmpty and
+      n[0].kind == nkSym and isPy(n[0].sym.typ):
+    return n
+  if n.kind in {nkRaiseStmt, nkTryStmt}: return n
+  for i in 0 ..< n.safeLen:
+    let r = withPython(n[i], released)
+    if r != nil: return r
+
+proc gilRegion(e: var Emitter; save: PNode; body: seq[PNode]; restore: PNode) =
+  ## The body of `releaseGil:` or `acquireGil:`, between its `save` and
+  ## `restore`: the GIL given back, or taken again, as it ends, as an error
+  ## leaves it (the error, the thread's own, goes on), and as `return`,
+  ## `break` or `continue` do (see `leave`). Its statements are the
+  ## enclosing block's, as Cython's `with nogil:` makes none of its own.
+  let released = cyName(restore) == "pyRestoreThread"
+  if released:
+    for b in body:
+      let p = withPython(b, released = true)
+      if p != nil: e.fail(p, "Python's object, or error, without the GIL (in " &
+        "`releaseGil:`, and not in `acquireGil:`)")
+  e.stmt(save)
+  inc e.fn.tmps
+  let k = $e.fn.tmps
+  let (errL, endL, heldL) = ("__ntc_Lgil" & k, "__ntc_Lgildone" & k,
+    "__ntc_Lgilheld" & k)
+  let outer = e.fn.errLabel
+  e.fn.errLabel = errL
+  e.fn.touched.add @[]
+  e.fn.unwind.add Unwind(kind: uFinally, body: restore, outer: outer,
+    loops: e.fn.loops, exit: if released: heldL else: "")
+  for b in body: e.stmt(b)
+  discard e.fn.unwind.pop()
+  let touched = e.fn.touched.pop()
+  e.fn.errLabel = outer
+  e.stmt(restore)
+  if not e.fn.full: return   # (nothing in it can fail)
+  e.ln "goto " & endL & ";"
+  e.ln errL & ":;"
+  # (what was held let go with the GIL held: after it is taken again, or
+  # before it is given back)
+  if released:
+    e.stmt(restore)
+    e.ln heldL & ":;"   # (a `raise`'s, the GIL taken before it)
+  for t in touched.deduplicate: e.ln "Py_CLEAR(" & t & ");"
+  if not released: e.stmt(restore)
+  e.ln "goto " & outer & ";"
+  e.ln endL & ":;"
+
+proc releasedGil(e: Emitter): int =
+  ## The innermost of `unwind`, if it is `releaseGil:`'s (the GIL given
+  ## back, and not taken again inside), or -1.
+  if e.fn.unwind.len > 0 and e.fn.unwind[^1].kind == uFinally and
+      cyName(e.fn.unwind[^1].body) == "pyRestoreThread":
+    return e.fn.unwind.high
+  -1
+
 proc stmtList(e: var Emitter; n: PNode) =
   ## Statements in turn; those between a `with`'s `pyEnter` and its
-  ## `pyWithEnd` (or the end) are its body.
+  ## `pyWithEnd` (or the end) are its body, and those between the GIL's
+  ## state saved and restored are `releaseGil`'s or `acquireGil`'s.
   var i = 0
   while i < n.len:
+    let state = gilSaved(n[i])
+    if state != nil:
+      var j = i + 1
+      while j < n.len and not (cyName(n[j]) in ["pyRestoreThread", "pyGilRelease"] and
+          n[j][1].kind == nkSym and n[j][1].sym.id == state.id):
+        inc j
+      if j == n.len: e.fail(n[i], "the GIL's state saved, and not restored")
+      e.gilRegion(n[i], n.sons[i + 1 ..< j], n[j])
+      i = j + 1
+      continue
     let (mgr, name) = entered(n[i])
     if n[i].kind == nkLetSection and n[i].len == 1 and n[i][0].kind == nkIdentDefs and
         n[i][0][0].kind == nkSym and cyName(n[i][0][2]) == "pyCriticalSection":
@@ -3970,11 +4102,25 @@ proc stmt0(e: var Emitter; n: PNode) =
     e.ln "__ntc_R" & $k & ":;"
     e.chk("!__ntc_sent", n)   # (an exception thrown in)
   of nkReturnStmt:
+    let x = unboxedReturn(n)
+    if x != nil and e.releasedGil >= 0:
+      # (in `releaseGil:`, the value made an object after the GIL's taken)
+      let t = e.cVar(e.cType(x.typ, x))
+      e.ln t & " = " & e.expr(x) & ";"
+      e.leave(0, n)
+      let r = e.localName(e.fn.resultSym)
+      let o = e.objVar
+      e.ln o & " = " & e.box(x.typ, t, x) & ";"
+      e.ln "if (__ntc_unlikely(!" & o & ")) { __ntc_ln = " & $e.srcLine(n.info) &
+        "; goto __ntc_Lerr; }"
+      e.ln "__NTC_SET(" & r & ", " & o & "); " & o & " = NULL;"
+      e.ln "goto __ntc_Lend;"
+      return
     if n[0].kind != nkEmpty:
       if n[0].kind in {nkAsgn, nkFastAsgn, nkSinkAsgn}: e.stmt(n[0])
       else: e.assignInto(e.localName(e.fn.resultSym), e.fn.ret, n[0])
+    e.leave(0, n)   # (in a function that cannot fail, only the GIL's)
     if e.fn.full:
-      e.leave(0, n)
       e.ln "goto __ntc_Lend;"
     else:
       e.ln(if e.fn.ret.isVoid: "return;" else: "return " & e.localName(e.fn.resultSym) & ";")
@@ -4043,7 +4189,18 @@ proc stmt0(e: var Emitter; n: PNode) =
       # (a generator's bare `return`, as the checker writes it: its end)
       e.leave(0, n)
       e.ln "goto __ntc_Lend;"
-    else: e.raiseStmt(n)
+    else:
+      let g = e.releasedGil
+      if g < 0: e.raiseStmt(n)
+      else:
+        # (in `releaseGil:`, as Cython's `raise` in `with nogil:`: the GIL
+        # taken, and the error goes on past the block's own giving back)
+        let u = e.fn.unwind[g]
+        let saved = e.fn.errLabel
+        e.fn.errLabel = u.exit
+        e.stmt(u.body)
+        e.raiseStmt(n)
+        e.fn.errLabel = saved
   of nkDiscardStmt:
     if n[0].kind != nkEmpty:
       let c = e.expr(n[0])
@@ -4271,6 +4428,10 @@ proc emitProc(e: var Emitter; s: PSym) =
   e.protos.add "static " & sig & ";"
   let fallible = s.id in e.fallible
   e.fn.full = fallible or touchesPython(s.ast[bodyPos]) or s.id in e.envVars
+  if s.hasPragma(["nogil"]):
+    let p = withPython(s.ast[bodyPos])
+    if p != nil: e.fail(p, "Python's object, or error, without the GIL (in " &
+      "a `nogil` proc, and not in `acquireGil:`)")
   e.fn.ret = s.typ.returnType
   if not e.fn.ret.isVoid:
     e.fn.resultSym = s.ast[resultPos].sym

@@ -123,13 +123,28 @@ template verbatim*(code: string) {.pragma.}  ## C code for `cdef extern from *`
 
 # (Not named `nogil:`/`gil:` so they cannot clash with the `nogil` pragma.)
 
+proc pySaveThread*(): pointer {.capi: "(void *)PyEval_SaveThread()", raises: [].} = discard
+proc pyRestoreThread*(state: pointer) {.capi: "PyEval_RestoreThread((PyThreadState *)$1)", raises: [].} = discard
+proc pyGilEnsure*(): cint {.capi: "(int)PyGILState_Ensure()", raises: [].} = discard
+proc pyGilRelease*(state: cint) {.capi: "PyGILState_Release((PyGILState_STATE)$1)", raises: [].} = discard
+
 template releaseGil*(body: untyped) =
-  ## `with cython.nogil:` -- release the GIL for `body`.
-  body
+  ## `with cython.nogil:` -- release the GIL for `body`. (No scope of its
+  ## own, as Cython's has none. nimc reads the thread's state saved before
+  ## `body` and restored after, and restores it however `body` ends.)
+  let gilSaved = pySaveThread()
+  {.push warning[UnreachableCode]: off.}   # (the restore, after a body
+  body                                     # that leaves)
+  pyRestoreThread(gilSaved)
+  {.pop.}
 
 template acquireGil*(body: untyped) =
   ## `with cython.gil:` -- reacquire the GIL inside a released region.
-  body
+  let gilState = pyGilEnsure()
+  {.push warning[UnreachableCode]: off.}   # (the restore, after a body
+  body                                     # that leaves)
+  pyGilRelease(gilState)
+  {.pop.}
 
 # --- Python object model -------------------------------------------------
 
@@ -634,6 +649,11 @@ converter strToChars*(x: string): ptr cchar = discard
 converter strTruth*(x: string): bool = discard   ## `if name:`
 converter ptrTruth*[T](x: ptr T): bool = discard
 converter floatTruth*(x: SomeFloat): bool = discard
+# An enum compared with an integer, as C compares them (not as objects:
+# a callback C makes without the GIL compares this way)
+template `==`*[E: enum](a: E; b: SomeInteger): bool = ord(a) == b
+template `==`*[E: enum](a: SomeInteger; b: E): bool = a == ord(b)
+
 # Widening, as C and Cython do it, where Nim's own rules stop: a number to
 # a type that holds every value of it. (Nim widens a signed integer to a
 # wider signed one, an unsigned to a wider unsigned, and a float32 to a

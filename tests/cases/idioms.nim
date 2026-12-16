@@ -401,3 +401,73 @@ proc rank*(n: cint): cint {.def.} =
   of Mood.mid: r = false
   of Mood.high: r = true
   if r: n + 1 else: n * 3
+
+# `releaseGil:` gives the GIL back for its body, however the body ends, and
+# `acquireGil:` takes it again inside
+proc PyByteArray_AsString(o: PyObject): ptr cchar {.importc, header: "Python.h".}
+proc PyThread_get_thread_ident(): culong {.importc, header: "Python.h", nogil, raises: [].}
+
+proc waitedFree*(flag: PyObject; spins: int): bool {.def.} =
+  ## Whether, the GIL given back, another thread set `flag[0]` within
+  ## `spins` turns (it cannot run while this one holds the GIL).
+  let p = PyByteArray_AsString(flag)
+  var i: int = 0
+  releaseGil:
+    while p[] == '\0' and i < spins:
+      discard PyThread_get_thread_ident()   # (a call: `p[0]` read again)
+      inc i
+  i < spins
+
+proc gilTaken*(n: cint): PyList {.def.} =
+  var got: PyList
+  releaseGil:
+    var k: cint = n * 2
+    acquireGil:
+      got = PyList()
+      got.append(k)
+    k += 1
+    acquireGil:
+      got.append(k)
+  got
+
+proc gilReturned(n: cint): cint =
+  for i in 0 ..< 3:
+    releaseGil:
+      if n == i: return n + 10
+      if n < 0: break
+      if n == 5:
+        acquireGil:
+          raise newException(ValueError, "five")
+  -1
+
+proc gilLeft*(n: cint): cint {.def.} = gilReturned(n)
+
+proc gilRaised*(n: cint): cint {.def.} =
+  ## (`raise` in `releaseGil:`: the GIL taken for it)
+  releaseGil:
+    if n < 0:
+      raise newException(ValueError, "negative")
+    result = n * 2
+
+type Counted* = ref object of RootObj
+  n: cint
+
+proc `=init`(self: Counted; n: cint) {.def.} =
+  self.n = n
+
+proc len(self: Counted): PyInt =
+  ## (a C value returned from `releaseGil:`: an object after the GIL's
+  ## taken)
+  releaseGil:
+    return self.n + 1
+
+proc gilBack(n: cint): cint {.nogil, raises: [].} =
+  ## (C's callback, as FFmpeg calls one: the GIL taken, and given back as
+  ## `return` leaves)
+  acquireGil:
+    return n + 1
+
+proc gilCalledBack*(n: cint): cint {.def.} =
+  releaseGil:
+    result = gilBack(n)
+    result = gilBack(result)

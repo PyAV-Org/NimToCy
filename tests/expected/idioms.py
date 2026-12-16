@@ -556,3 +556,91 @@ def rank(n: cython.int) -> cython.int:
         return n + 1
     else:
         return n * 3
+
+
+def waitedFree(flag: object, spins: cython.Py_ssize_t) -> c_bool:
+    """Whether, the GIL given back, another thread set `flag[0]` within
+    `spins` turns (it cannot run while this one holds the GIL).
+    """
+    p: cython.pointer[cython.char] = PyByteArray_AsString(flag)
+    i: cython.Py_ssize_t = 0
+    with cython.nogil:
+        while p[0] == ord('\x00') and i < spins:
+            PyThread_get_thread_ident()
+            i += 1
+    return i < spins
+
+
+def gilTaken(n: cython.int):
+    got: list
+    k: cython.int
+    with cython.nogil:
+        k = n * 2
+        with cython.gil:
+            got = list()
+            got.append(k)
+        k += 1
+        with cython.gil:
+            got.append(k)
+    return got
+
+
+@cython.cfunc
+def gilReturned(n: cython.int) -> cython.int:
+    i: cython.Py_ssize_t
+    for i in range(3):
+        with cython.nogil:
+            if n == i:
+                return n + 10
+            if n < 0:
+                break
+            if n == 5:
+                with cython.gil:
+                    raise ValueError("five")
+    return -1
+
+
+def gilLeft(n: cython.int) -> cython.int:
+    return gilReturned(n)
+
+
+def gilRaised(n: cython.int) -> cython.int:
+    """(`raise` in `releaseGil:`: the GIL taken for it)"""
+    result: cython.int = 0
+    with cython.nogil:
+        if n < 0:
+            raise ValueError("negative")
+        result = n * 2
+    return result
+
+
+@cython.cclass
+class Counted:
+    def __init__(self, n: cython.int):
+        self.n = n
+
+    def __len__(self):
+        """(a C value returned from `releaseGil:`: an object after the GIL's
+        taken)
+        """
+        with cython.nogil:
+            return self.n + 1
+
+
+@cython.cfunc
+@cython.nogil
+@cython.exceptval(check=False)
+def gilBack(n: cython.int) -> cython.int:
+    """(C's callback, as FFmpeg calls one: the GIL taken, and given back as
+    `return` leaves)
+    """
+    with cython.gil:
+        return n + 1
+
+
+def gilCalledBack(n: cython.int) -> cython.int:
+    result: cython.int = 0
+    with cython.nogil:
+        result = gilBack(n)
+        result = gilBack(result)
+    return result

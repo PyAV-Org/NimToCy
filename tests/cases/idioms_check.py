@@ -1,3 +1,4 @@
+import threading, time
 import idioms
 
 b = idioms.Box()
@@ -132,4 +133,33 @@ assert idioms.Shade.__args__ == ("dark", "light")
 assert idioms.sameTag(idioms.Tag("a"), idioms.Tag("a"))
 assert not idioms.sameTag(idioms.Tag("a"), idioms.Tag("b"))
 assert [idioms.rank(i) for i in range(3)] == [1, 3, 3]
+flag = bytearray(1)
+
+def setLater():
+    time.sleep(0.02)   # (waitedFree running by then)
+    flag[0] = 1
+
+setter = threading.Thread(target=setLater)
+setter.start()
+assert idioms.waitedFree(flag, 10**9), "the GIL kept in releaseGil"
+setter.join()
+assert idioms.gilTaken(3) == [6, 7]
+assert [idioms.gilLeft(i) for i in (1, -1, 7)] == [11, -1, -1]
+try:
+    idioms.gilLeft(5)
+except ValueError as e:
+    assert str(e) == "five"
+else:
+    raise AssertionError("gilLeft(5)")
+assert idioms.gilLeft(2) == 12
+assert idioms.gilCalledBack(4) == 6
+assert idioms.gilRaised(3) == 6
+for _ in range(3):
+    try:
+        idioms.gilRaised(-1)
+    except ValueError as e:
+        assert str(e) == "negative"
+    else:
+        raise AssertionError("gilRaised(-1)")
+assert len(idioms.Counted(4)) == 5
 print("idioms: decorators, views and loops passed")

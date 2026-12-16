@@ -8,6 +8,9 @@ cdef extern from "Python.h":
         PYGEN_RETURN = 0
         PYGEN_NEXT = 1
 
+    char *PyByteArray_AsString(object o)
+    unsigned long PyThread_get_thread_ident() noexcept nogil
+
 cdef struct Raw:
     int values[4]
 
@@ -38,3 +41,14 @@ cdef enum Mood:
     low
     mid
     high
+
+cdef class Counted:
+    cdef int n
+
+cdef extern from *:
+    """
+    #if !CYTHON_UPDATE_DESCRIPTOR_DOC && defined(__GNUC__) && \
+        defined(__PYX_HAVE__idioms)
+    #pragma GCC diagnostic ignored "-Wunused-const-variable"
+    #endif
+    """
