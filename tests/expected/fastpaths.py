@@ -135,3 +135,48 @@ def made(b: c_bool, x: int64_t, f: cython.double):
 
 def intOf(o: object):
     return int(o)
+
+
+@cython.cclass
+class Pt:
+    def __init__(self, x: cython.Py_ssize_t, y: cython.Py_ssize_t = 7):
+        self.x = x
+        self.y = y
+
+    def sum(self) -> cython.Py_ssize_t:
+        return _Pt_sum(self)
+
+
+@cython.cfunc
+def _Pt_sum(self: Pt) -> cython.Py_ssize_t:
+    return self.x + self.y
+
+
+@cython.cclass
+class Pt3(Pt):
+    def __cinit__(self):
+        self.z = 5
+
+    def zOf(self) -> cython.Py_ssize_t:
+        return _Pt3_zOf(self)
+
+
+@cython.cfunc
+def _Pt3_zOf(self: Pt3) -> cython.Py_ssize_t:
+    return self.z
+
+
+@cython.cclass
+class Bare:
+    def nOf(self) -> cython.Py_ssize_t:
+        return _Bare_nOf(self)
+
+
+@cython.cfunc
+def _Bare_nOf(self: Bare) -> cython.Py_ssize_t:
+    return self.n
+
+
+def made3(x: cython.Py_ssize_t) -> cython.Py_ssize_t:
+    p: Pt3 = Pt3(x)
+    return _Pt_sum(p) + p.z

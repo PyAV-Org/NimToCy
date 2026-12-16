@@ -931,6 +931,33 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
     L.add "  return 0;"
     L.add "}"
     slots.add "{Py_tp_init, __ntc_init_" & m & "}"
+  # tp_vectorcall, as Cython's: `C(args)` of the class itself made and its
+  # `__init__` called of the call's own arguments (of no tuple, no dict),
+  # where no `=cinit` of its takes them; a subclass's is `type`'s call
+  var argFree = true
+  var initOf: ClassInfo = nil
+  var b = c
+  while b != nil:
+    if b.home != e.modName or (b.cinit != nil and b.cinit.typ.n.len > 2):
+      argFree = false
+      break
+    if initOf == nil and b.init != nil: initOf = b
+    b = b.base
+  if argFree:
+    L.add "static PyObject *__ntc_vc_" & m &
+      "(PyObject *t, PyObject *const *args, size_t nargsf, PyObject *kwnames) {"
+    L.add "  PyObject *o;"
+    L.add "  if (t != " & c.tyVar & ") return __ntc_type_vcall(t, args, nargsf, kwnames);"
+    L.add "  o = __ntc_new_" & m & "((PyTypeObject *)t, __ntc_empty_tuple, NULL);"
+    L.add "  if (!o) return NULL;"
+    if initOf != nil:
+      let w = e.procName(initOf.init).replace("__ntc_f_", "__ntc_w_")
+      L.add "  { PyObject *r = " & w & "(o, args, PyVectorcall_NARGS(nargsf), kwnames);"
+      L.add "    if (!r) { Py_DECREF(o); return NULL; }"
+      L.add "    Py_DECREF(r); }"
+    L.add "  return o;"
+    L.add "}"
+    slots.add "{Py_tp_vectorcall, __ntc_vc_" & m & "}"
   # tp_traverse and tp_clear, of a class that holds objects
   L.add "static int __ntc_trav_" & m & "(PyObject *o, visitproc visit, void *arg) {"
   L.add pdecl

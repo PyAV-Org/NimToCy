@@ -100,4 +100,22 @@ except ValueError as e:
         assert tb.tb_lineno == 76, tb.tb_lineno
 else:
     raise AssertionError("no ValueError")
+assert m.Pt(1).sum() == 8 and m.Pt(1, 2).sum() == 3 and m.Pt(y=3, x=4).sum() == 7
+assert m.Pt3(1).sum() == 8 and m.Pt3(1).zOf() == 5 and m.made3(2) == 14
+for args, kw in [((), {}), ((1, 2, 3), {}), ((1,), {"w": 2}), (("a",), {})]:
+    try:
+        m.Pt(*args, **kw)
+    except TypeError:
+        pass
+    else:
+        raise AssertionError((args, kw))
+class Sub(m.Pt):
+    def __init__(self, a, b, c):
+        super().__init__(a + b, c)
+s = Sub(1, 2, 3)
+assert type(s) is Sub and s.sum() == 6
+class Sub2(m.Pt):
+    pass
+assert Sub2(x=1).sum() == 8 and type(Sub2(1)) is Sub2
+assert m.Bare().nOf() == 0 and m.Bare(1, k=2).nOf() == 0
 print("fastpaths ok")

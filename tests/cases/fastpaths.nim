@@ -74,3 +74,25 @@ proc made(b: bool; x: int64; f: float): PyTuple {.def.} =
 
 # (an error in what cy.nim's template makes is at the source's line)
 proc intOf(o: PyObject): PyInt {.def.} = PyInt(o)
+
+# `C(args)`: the class's own vectorcall, its `__init__` of the call's
+# arguments; a subclass's, Python's own call
+type Pt* = ref object of RootObj
+  x*, y*: int
+proc `=init`(self: Pt; x: int; y: int = 7) =
+  self.x = x
+  self.y = y
+proc sum(self: Pt): int {.def.} = self.x + self.y
+
+type Pt3* = ref object of Pt   # (its base's `__init__`)
+  z*: int
+proc `=cinit`(self: Pt3) = self.z = 5
+proc zOf(self: Pt3): int {.def.} = self.z
+
+type Bare* = ref object of RootObj   # (no `__init__`: any arguments, as object's)
+  n*: int
+proc nOf(self: Bare): int {.def.} = self.n
+
+proc made3(x: int): int {.def.} =
+  let p = Pt3(x)
+  p.sum() + p.z

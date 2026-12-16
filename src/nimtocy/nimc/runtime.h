@@ -647,6 +647,27 @@ done:
   return r;
 }
 
+/* t(*args, **kw) of a vectorcall's arguments, by `type`'s own call (its
+   tp_new, then its tp_init), for a subclass of a class whose vectorcall
+   makes only the class itself */
+static PyObject *__ntc_type_vcall(PyObject *t, PyObject *const *args, size_t nargsf, PyObject *kwnames) {
+  Py_ssize_t n = PyVectorcall_NARGS(nargsf), nk = kwnames ? PyTuple_Size(kwnames) : 0, i;
+  PyObject *a = PyTuple_New(n), *k = NULL, *r = NULL;
+  if (!a) return NULL;
+  for (i = 0; i < n; i++) PyTuple_SetItem(a, i, Py_NewRef(args[i]));
+  if (nk > 0) {
+    k = PyDict_New();
+    if (!k) goto done;
+    for (i = 0; i < nk; i++)
+      if (PyDict_SetItem(k, PyTuple_GetItem(kwnames, i), args[n + i]) < 0) goto done;
+  }
+  r = ((ternaryfunc)PyType_GetSlot(Py_TYPE(t), Py_tp_call))(t, a, k);
+done:
+  Py_DECREF(a);
+  Py_XDECREF(k);
+  return r;
+}
+
 /* f(*args, **kwargs): args any iterable, kwargs a mapping or NULL */
 static PyObject *__ntc_call_star(PyObject *f, PyObject *args, PyObject *kwargs) {
   PyObject *t = PySequence_Tuple(args), *r;
