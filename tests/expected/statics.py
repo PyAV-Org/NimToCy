@@ -52,6 +52,13 @@ def sizedSize(s: Sized) -> cython.int:
     return s.size
 
 
+def rawSizes(n: cython.int) -> cython.int:
+    s: Sized = Sized.__new__(Sized, n)
+    s.size += 1
+    result: cython.int = s.size + cython.cast(cython.int, s.inited)
+    return result
+
+
 def sizedInited(s: Sized) -> c_bool:
     return s.inited
 

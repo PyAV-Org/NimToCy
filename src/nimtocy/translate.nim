@@ -2474,6 +2474,8 @@ proc typeOfExpr(t: var Translator; n: PNode): CyType =
     let unqualified = t.moduleCtCall(n)
     if unqualified != nil: return t.typeOfExpr(unqualified)
     if callee.kind == nkDotExpr:
+      if identText(callee[1]) == "__new__" and n.len >= 2 and t.looksLikeType(n[1]):
+        return t.resolveType(n[1])   # ``C.`=new`(C)`` is a `C`
       if callee[0].kind in {nkIdent, nkAccQuoted} and
           identText(callee[0]) in t.modules:
         let g = t.modules[identText(callee[0])].globals.getOrDefault(

@@ -38,6 +38,13 @@ proc sizedRaw*(n: cint): Sized {.def.} = Sized.`=new`(Sized, n)
 
 proc sizedSize*(s: Sized): cint {.def.} = s.size
 
+# what `=new` makes is a `Sized`: its C fields, of a `let` (not a Python
+# object's attributes)
+proc rawSizes*(n: cint): cint {.def.} =
+  let s = Sized.`=new`(Sized, n)
+  s.size += 1
+  result = s.size + cint(s.inited)
+
 proc sizedInited*(s: Sized): bool {.def.} = s.inited
 
 proc made*(): Dial {.def.} = Dial.fresh(1)
