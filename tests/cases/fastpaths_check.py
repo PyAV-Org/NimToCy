@@ -1,0 +1,74 @@
+import fastpaths as m
+
+
+def raises(exc, f, *args):
+    try:
+        f(*args)
+    except exc as e:
+        return str(e)
+    raise AssertionError("no " + exc.__name__)
+
+
+assert m.counted([5, 6, 7]) == 0 * 5 + 2 * 7
+assert m.counted([]) == 0
+assert m.countedTuple((9, 9, 9)) == 3
+assert m.grownWalk(5) == 1 + 2 + 3 + 4 + 5
+
+
+class Sub(list):
+    def __iter__(self):
+        return iter(["sub"])
+
+
+def gen():
+    yield 1
+    yield 2
+
+
+assert m.walked(Sub([1, 2])) == ["sub"]
+assert m.walked(gen()) == [1, 2]
+assert m.walked((3, 4)) == [3, 4]
+
+assert m.charAt("hello", 2) == 1 and m.charAt("hello", 0) == 0
+assert m.charAt("hello", -2) == 1 and m.charAt("hello", -5) == 0
+assert "out of range" in raises(IndexError, m.charAt, "hello", 5)
+assert "out of range" in raises(IndexError, m.charAt, "hello", -6)
+assert m.wideAt("hée", 2) and not m.wideAt("hée", 1)
+
+assert m.byteAt(b"\x00\xff", 1) == 255 and m.byteAt(b"ab", -2) == 97
+assert "out of range" in raises(IndexError, m.byteAt, b"ab", 2)
+assert "out of range" in raises(IndexError, m.byteAt, b"", -1)
+assert m.byteObj(b"abc", 1) == 98 and m.lastByte(b"xyz") == 122
+
+
+raises(TypeError, m.byteAt, None, 0)   # (a def refuses None)
+
+assert m.strPart("hello", 1, 3) == "el"
+assert m.strPart("hello", -3, -1) == "ll"
+assert m.strPart("hello", 3, 1) == ""
+assert m.strPart("hello", -99, 99) == "hello"
+assert m.strTail("hello", 2) == "llo" and m.strTail("hello", -2) == "lo"
+assert m.strTail("hello", 9) == ""
+assert m.strInner("hello") == "ell" and m.strInner("h") == ""
+assert m.listPart([1, 2, 3, 4], 1, 2) == [2, 3]
+assert m.listPart([1, 2, 3, 4], -3, -2) == [2, 3]
+assert m.listPart([1, 2], 5, 9) == []
+assert m.tuplePart((1, 2, 3), 1) == (2, 3) and m.tuplePart((1, 2, 3), -1) == (3,)
+assert m.bytesPart(b"hello", 1, 4) == b"ell" and m.bytesPart(b"hello", -2, 99) == b"lo"
+raises(TypeError, m.strPart, None, 0, 1)
+
+
+assert m.digits(-12, 2**64 - 1, -7) == "-12|18446744073709551615|-7|-12|-12"
+assert m.digits(-2**63, 0, 0) == "-9223372036854775808|0|0|-9223372036854775808|-9223372036854775808"
+
+assert m.lens([1], (1, 2), {}) == 120
+raises(TypeError, m.lens, None, (), {})
+
+assert m.summed(2, 3) == 11 and m.floats(1.5) == 2.0
+assert m.among(3) and not m.among(4)
+assert m.swapped(4) == m.swapped(4) and m.swapped(0) == 1002
+a, b = 1, 2
+for i in range(5):
+    a, b = b, a + i
+assert m.swapped(5) == a * 1000 + b
+print("fastpaths ok")

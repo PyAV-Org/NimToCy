@@ -762,11 +762,111 @@ fail:
   return -1;
 }
 
+/* `s[i]` of a str: its character, Python's negative index too, as Cython
+   reads one ((Py_UCS4)-1 with an error) */
+static inline Py_UCS4 __ntc_str_at(PyObject *s, Py_ssize_t i) {
+  if (i < 0) {
+    Py_ssize_t n = PyUnicode_GetLength(s);
+    if (n < 0) return (Py_UCS4)-1;
+    i += n;
+  }
+  return PyUnicode_ReadChar(s, i);
+}
+
+/* `b[i]` of bytes, as Cython reads one: its byte, by its buffer (one call
+   in abi3t), which a bytes's subclass has too; else Python's `b[i]`, which
+   raises for None. -1 with an error */
+static inline long __ntc_bytes_at(PyObject *b, Py_ssize_t i) {
+  char *p;
+  Py_ssize_t n;
+  PyObject *k, *r;
+  long v;
+  if (__ntc_likely(PyBytes_AsStringAndSize(b, &p, &n) == 0)) {
+    if (i < 0) i += n;
+    if (__ntc_likely(i >= 0 && i < n)) return (unsigned char)p[i];
+    PyErr_SetString(PyExc_IndexError, "index out of range");
+    return -1;
+  }
+  PyErr_Clear();
+  k = PyLong_FromSsize_t(i);
+  if (!k) return -1;
+  r = PyObject_GetItem(b, k);
+  Py_DECREF(k);
+  if (!r) return -1;
+  v = PyLong_AsLong(r);
+  Py_DECREF(r);
+  return v;
+}
+
+/* the same as Python's int (cached: a byte is a small int) */
+static inline PyObject *__ntc_bytes_item(PyObject *b, Py_ssize_t i) {
+  long v = __ntc_bytes_at(b, i);
+  if (v == -1 && PyErr_Occurred()) return NULL;
+  return PyLong_FromLong(v);
+}
+
+/* `o[lo:hi]` by C bounds (hi PY_SSIZE_T_MAX to the end), as Cython slices a
+   str, list, tuple or bytes: its own C-API function; Python's slice of
+   any other object (None too, which raises) */
+static void __ntc_clamp(Py_ssize_t len, Py_ssize_t *lo, Py_ssize_t *hi) {
+  if (*lo < 0) { *lo += len; if (*lo < 0) *lo = 0; } else if (*lo > len) *lo = len;
+  if (*hi < 0) { *hi += len; if (*hi < 0) *hi = 0; } else if (*hi > len) *hi = len;
+  if (*hi < *lo) *hi = *lo;
+}
+
+static PyObject *__ntc_any_slice(PyObject *o, Py_ssize_t lo, Py_ssize_t hi) {
+  PyObject *a = PyLong_FromSsize_t(lo), *b, *sl, *r;
+  if (!a) return NULL;
+  b = hi == PY_SSIZE_T_MAX ? Py_NewRef(Py_None) : PyLong_FromSsize_t(hi);
+  if (!b) { Py_DECREF(a); return NULL; }
+  sl = PySlice_New(a, b, NULL);
+  Py_DECREF(a);
+  Py_DECREF(b);
+  if (!sl) return NULL;
+  r = PyObject_GetItem(o, sl);
+  Py_DECREF(sl);
+  return r;
+}
+
+/* (1 str, 2 list, 3 tuple, 4 bytes) */
+static PyObject *__ntc_cslice(PyObject *o, int kind, Py_ssize_t lo, Py_ssize_t hi) {
+  Py_ssize_t n;
+  char *p;
+  switch (kind) {
+  case 1: n = PyUnicode_GetLength(o); break;
+  case 2: n = PyList_Size(o); break;
+  case 3: n = PyTuple_Size(o); break;
+  default: n = PyBytes_AsStringAndSize(o, &p, &n) < 0 ? -1 : n; break;
+  }
+  if (__ntc_unlikely(n < 0)) {
+    PyErr_Clear();
+    return __ntc_any_slice(o, lo, hi);
+  }
+  __ntc_clamp(n, &lo, &hi);
+  switch (kind) {
+  case 1: return PyUnicode_Substring(o, lo, hi);
+  case 2: return PyList_GetSlice(o, lo, hi);
+  case 3: return PyTuple_GetSlice(o, lo, hi);
+  default: return PyBytes_FromStringAndSize(p + lo, hi - lo);
+  }
+}
+
+/* len() of a list (kind 2), tuple (3) or dict (5), as Cython has it: its
+   own size; else Python's len(), which raises for None */
+static inline Py_ssize_t __ntc_len_of(PyObject *o, int kind) {
+  Py_ssize_t n = kind == 2 ? PyList_Size(o) : kind == 3 ? PyTuple_Size(o) : PyDict_Size(o);
+  if (__ntc_unlikely(n < 0)) {
+    PyErr_Clear();
+    n = PyObject_Length(o);
+  }
+  return n;
+}
+
 /* `a, *rest, z = seq`: out has before + 1 + after places */
 /* for k, v in d.items(), as Cython has it: an exact dict is walked with
    PyDict_Next, which is told by a length of 0 or more, and anything else
    (a subclass of dict, say) through its items' iterator */
-static PyObject *__ntc_items_iter(PyObject *o, PyObject *meth, Py_ssize_t *len) {
+static inline PyObject *__ntc_items_iter(PyObject *o, PyObject *meth, Py_ssize_t *len) {
   PyObject *r, *it;
   if (PyDict_CheckExact(o)) {
     *len = PyDict_Size(o);
@@ -781,7 +881,7 @@ static PyObject *__ntc_items_iter(PyObject *o, PyObject *meth, Py_ssize_t *len) 
 }
 
 /* its next key and value: 1, or 0 at the end, or -1 */
-static int __ntc_items_next(PyObject *src, Py_ssize_t len, Py_ssize_t *pos,
+static inline int __ntc_items_next(PyObject *src, Py_ssize_t len, Py_ssize_t *pos,
                             PyObject **k, PyObject **v) {
   PyObject *kk, *vv;
   int r;
@@ -840,6 +940,21 @@ static int __ntc_unpack_star(PyObject *seq, Py_ssize_t before, Py_ssize_t after,
 }
 
 /* one value of an f-string: conv is 'r', 's', 'a' or 0; spec may be NULL */
+/* str of a C integer, as Cython writes one: its digits, no int object */
+static PyObject *__ntc_str_of_ull(unsigned long long u) {
+  char buf[24], *p = buf + sizeof buf;
+  do { *--p = (char)('0' + u % 10); u /= 10; } while (u);
+  return PyUnicode_DecodeASCII(p, buf + sizeof buf - p, NULL);
+}
+
+static PyObject *__ntc_str_of_ll(long long v) {
+  char buf[24], *p = buf + sizeof buf;
+  unsigned long long u = v < 0 ? 0ULL - (unsigned long long)v : (unsigned long long)v;
+  do { *--p = (char)('0' + u % 10); u /= 10; } while (u);
+  if (v < 0) *--p = '-';
+  return PyUnicode_DecodeASCII(p, buf + sizeof buf - p, NULL);
+}
+
 static PyObject *__ntc_format(PyObject *v, int conv, PyObject *spec) {
   PyObject *c, *r;
   switch (conv) {

@@ -768,8 +768,13 @@ proc packTuple(e: var Emitter; vals: seq[string]; n: PNode): string =
   ## A new tuple of the objects `vals`.
   result = e.objTmp("PyTuple_New(" & $vals.len & ")", n)
   for i, v in vals:
-    e.chk("PyTuple_SetItem(" & result & ", " & $i & ", Py_NewRef(" & v &
-      ")) < 0", n)
+    if v in e.fn.scopes[^1] and vals.count(v) == 1:
+      # (a temporary of the statement, which the tuple takes over, as
+      # Cython's does: it is not wanted again)
+      e.ln "PyTuple_SetItem(" & result & ", " & $i & ", " & v & "); " & v & " = NULL;"
+    else:
+      e.chk("PyTuple_SetItem(" & result & ", " & $i & ", Py_NewRef(" & v &
+        ")) < 0", n)
 
 proc indexKey(e: var Emitter; n: PNode): string
 proc isBackwards(n: PNode): bool =
@@ -1731,6 +1736,7 @@ proc format(e: var Emitter; n: PNode): string =
   let text = n[1].strVal
   let parts = bracketItems(n[2])
   var pieces: seq[string]
+  var digitsOf: Table[string, string]
   var lit = ""
   var k = 0
   var i = 0
@@ -1782,11 +1788,28 @@ proc format(e: var Emitter; n: PNode): string =
       e.flush
       let outer = e.fmtText
       e.fmtText = expr   # (what `dotBefore` and `parenAfter` read in it)
-      let v = e.pyValue(parts[k])
+      var a = unwrapArg(parts[k])
+      while cyName(a) in ["toPy", "pyArg"] and a.len == 2: a = unwrapArg(a[1])
+      let ik = if isPy(a.typ): tyNone
+               else: a.typ.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind
+      if ik in {tyInt .. tyInt64, tyUInt .. tyUInt64} and conv in ["0", "'s'"] and
+          spec in ["", "d"]:
+        # (a C integer's digits, as Cython writes them: no int object)
+        let f = if ik in {tyUInt .. tyUInt64}: "__ntc_str_of_ull((unsigned long long)("
+                else: "__ntc_str_of_ll((long long)("
+        let c = f & e.expr(a) & "))"
+        # (a variable's again is its str again: nothing runs in between)
+        let again = if a.kind == nkSym: digitsOf.getOrDefault(c) else: ""
+        if again.len > 0: pieces.add again
+        else:
+          pieces.add e.objTmp(c, n)
+          if a.kind == nkSym: digitsOf[c] = pieces[^1]
+      else:
+        let v = e.pyValue(parts[k])
+        pieces.add e.objTmp("__ntc_format(" & v & ", " & conv & ", " &
+          (if spec.len > 0: e.konst('s', spec) else: "NULL") & ")", n)
       e.fmtText = outer
       inc k
-      pieces.add e.objTmp("__ntc_format(" & v & ", " & conv & ", " &
-        (if spec.len > 0: e.konst('s', spec) else: "NULL") & ")", n)
       i = close + 1
     else:
       lit.add ch
@@ -1798,6 +1821,70 @@ proc format(e: var Emitter; n: PNode): string =
   e.objTmp("PyUnicode_Join(" & e.konst('s', "") & ", " & t & ")", n)
 
 proc yieldFrom(e: var Emitter; n: PNode)
+
+proc itemIndex(e: var Emitter; n: PNode): string =
+  ## A C index of a key that is a C integer, or `^k`; else "".
+  var n = n
+  while n.kind in {nkHiddenStdConv, nkHiddenSubConv} and n.len == 2: n = n[1]
+  if isBackwards(n):
+    let k = backwardsOf(n)
+    if isPy(k.typ): return ""
+    return "(-(Py_ssize_t)(" & e.expr(k) & "))"
+  if n.typ == nil or isPy(n.typ) or
+      n.typ.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind notin
+        {tyInt .. tyInt64, tyUInt .. tyUInt32}:
+    return ""
+  "((Py_ssize_t)(" & e.expr(n) & "))"
+
+proc cSlice(e: var Emitter; src, key: PNode): string =
+  ## `src[a..b]` of a str, list, tuple or bytes, by C bounds, as Cython
+  ## slices one; else "".
+  let kind = case builtinOf(src.typ)
+             of "str": 1
+             of "list": 2
+             of "tuple": 3
+             of "bytes": 4
+             else: 0
+  var n = key
+  while n.kind in {nkHiddenStdConv, nkHiddenSubConv} and n.len == 2: n = n[1]
+  if kind == 0 or n.kind notin nkCallKinds or n.len != 3 or n[0].kind != nkSym or
+      n[0].sym.name.s notin ["..", "..<"]:
+    return ""
+  var incl = n[0].sym.name.s == ".."
+  var hiNode = n[2]
+  if incl and hiNode.kind in nkCallKinds and hiNode.len >= 2 and
+      hiNode[0].kind == nkSym and hiNode[0].sym.magic in {mPred, mSucc} and
+      (hiNode.len == 2 or hiNode[2].kind in {nkIntLit .. nkInt64Lit} and hiNode[2].intVal == 1):
+    incl = false
+    hiNode = hiNode[1]
+  # (each bound a C number, or `^k`; `..^k` of no constant `k` stays Python's)
+  var hk = hiNode
+  while hk.kind in {nkHiddenStdConv, nkHiddenSubConv} and hk.len == 2: hk = hk[1]
+  if incl and isBackwards(hk) and backwardsOf(hk).kind notin {nkIntLit .. nkInt64Lit}:
+    return ""
+  let lo = e.itemIndex(n[1])
+  if lo.len == 0: return ""
+  var hi: string
+  if isBackwards(hk) and incl and backwardsOf(hk).intVal == 1: hi = "PY_SSIZE_T_MAX"
+  else:
+    hi = e.itemIndex(hiNode)
+    if hi.len == 0: return ""
+    if incl: hi = "(" & hi & " + 1)"
+  e.objTmp("__ntc_cslice(" & e.obj(src) & ", " & $kind & ", " & lo & ", " & hi & ")", key)
+
+proc bytesAt(e: var Emitter; n: PNode): string =
+  ## `b[i]` of bytes by a C index, as a C int (Cython's); else "".
+  var n = n
+  while n.kind in {nkHiddenStdConv, nkHiddenSubConv} and n.len == 2: n = n[1]
+  if n.kind notin nkCallKinds or n.len != 3 or n[0].kind != nkSym or
+      n[0].sym.name.s != "[]" or not fromCy(n[0].sym) or builtinOf(n[1].typ) != "bytes":
+    return ""
+  let i = e.itemIndex(n[2])
+  if i.len == 0: return ""
+  let v = e.cVar("long")
+  e.ln v & " = __ntc_bytes_at(" & e.obj(n[1]) & ", " & i & ");"
+  e.chk(v & " == -1 && PyErr_Occurred()", n)
+  v
 
 proc indexKey(e: var Emitter; n: PNode): string =
   ## The object of a Python key: `^k` is `-k`, `a..b` and `a..<b` slices
@@ -1829,6 +1916,32 @@ proc indexKey(e: var Emitter; n: PNode): string =
     let (lo, hi) = (e.bound(n[1], false), e.bound(hiNode, true))
     return e.objTmp("PySlice_New(" & lo & ", " & hi & ", NULL)", n)
   e.obj(n)
+
+proc cMember(e: var Emitter; n: PNode): string =
+  ## `x in (A, B)` of a C number and a literal tuple of C numbers, each a
+  ## literal or a name (nothing runs to make them), as Cython has it: C's
+  ## tests, not a tuple; else "".
+  const numbers = {tyInt .. tyUInt64, tyFloat .. tyFloat128, tyChar, tyEnum, tyBool}
+  proc cNum(t: PType): bool =
+    t != nil and not isPy(t) and t.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind in numbers
+  if n.len != 3 or not cNum(n[2].typ): return ""
+  var lit = n[1]
+  while lit.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv, nkHiddenCallConv} and
+      lit.len == 2:
+    lit = lit[1]
+  if lit.kind notin {nkTupleConstr, nkBracket, nkPar} or lit.len == 0: return ""
+  for it in lit:
+    var v = it
+    while v.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and v.len == 2: v = v[1]
+    if not cNum(it.typ) or v.kind notin {nkCharLit .. nkFloat128Lit, nkSym} or
+        v.kind == nkSym and v.sym.kind notin {skVar, skLet, skConst, skParam, skForVar,
+          skResult, skEnumField}:
+      return ""
+  let x = e.cVar(e.cType(n[2].typ, n))
+  e.ln x & " = " & e.expr(n[2]) & ";"
+  var conds: seq[string]
+  for it in lit: conds.add x & " == " & e.expr(it)
+  "(" & conds.join(" || ") & ")"
 
 proc cRange(e: var Emitter; key: PNode): (string, string)
 proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
@@ -1953,8 +2066,25 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     # (`xs[i]` of an object Nim converts to an integer: Python's `xs[i]`,
     # which takes a slice too)
     return e.objTmp("PyObject_GetItem(" & e.obj(n[1]) & ", " & e.obj(n[2][1]) & ")", n)
+  if s.name.s == "contains":
+    let r = e.cMember(n)
+    if r.len > 0: return r
   let pattern = pragmaArg(s, "capi")
   if pattern != nil and pattern.kind in {nkStrLit .. nkTripleStrLit}:
+    if pattern.strVal == "PyObject_Length(#1)" and n.len == 2:
+      var o = n[1]
+      while o.kind in {nkHiddenStdConv, nkHiddenSubConv} and o.len == 2: o = o[1]
+      let kind = case builtinOf(o.typ)
+                 of "list": 2
+                 of "tuple": 3
+                 of "dict": 5
+                 else: 0
+      if kind > 0:
+        # (a list's, tuple's or dict's own size, as Cython takes it)
+        let t = e.cVar("Py_ssize_t")
+        e.ln t & " = __ntc_len_of(" & e.obj(o) & ", " & $kind & ");"
+        e.chk(t & " < 0", n)
+        return t
     if pattern.strVal in floatOps and isPy(n.typ) and floatShape(n) == 2:
       # (Cython's too: one float, not an object for each step)
       return e.objTmp("PyFloat_FromDouble(" & e.floatOf(n) & ")", n)
@@ -2242,6 +2372,15 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
         (if key[0].sym.name.s == "..": " + 1)" else: ")")
       return e.objTmp((if mk == "PyBytes_FromString": "PyBytes_FromStringAndSize("
         else: "PyUnicode_FromStringAndSize(") & base & ", " & len & ")", n)
+    if n.len == 3 and builtinOf(n[1].typ) == "bytes":
+      let i = e.itemIndex(n[2])
+      if i.len > 0:
+        # (a byte of bytes by a C index: as Cython reads it)
+        if not isPy(n.typ): return e.castTo(n.typ, e.bytesAt(n), n)
+        return e.objTmp("__ntc_bytes_item(" & e.obj(n[1]) & ", " & i & ")", n)
+    if n.len == 3 and isPy(n[1].typ) and isPy(n.typ):
+      let r = e.cSlice(n[1], n[2])
+      if r.len > 0: return r
     if isPy(n[1].typ) and n.len >= 3:
       # (Python's `a[k]`, of a key or a tuple of keys, a slice's as Python's)
       var keys: seq[string]
@@ -2361,7 +2500,11 @@ proc convert(e: var Emitter; src: PNode; to: PType; n: PNode): string =
       # (a C string as bytes: its bytes, as Cython's `b: bytes = p`)
       e.objTmp("PyBytes_FromString((const char *)" & e.expr(src) & ")", n)
     else: e.obj(src)
-  elif fromPy: e.unboxed(to, e.expr(src), n)
+  elif fromPy:
+    let toKind = to.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind
+    let b = if toKind in {tyInt .. tyUInt64, tyFloat .. tyFloat128}: e.bytesAt(src) else: ""
+    if b.len > 0: e.castTo(to, b, n)   # (`int(b[i])`: the byte, C's)
+    else: e.unboxed(to, e.expr(src), n)
   else: e.castTo(to, e.expr(src), n)
 
 
@@ -2499,6 +2642,9 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
       let at = $toInt64(lengthOrd(e.conf, p)) & " - (" & e.expr(backwardsOf(n[2])) & ")"
       return (if n.typ.kind == tyVar: "(&(" & e.expr(arr) & ")[" & at & "])"
               else: "(" & e.expr(arr) & ")[" & at & "]")
+    if s.name.s == "[]" and n.len == 3 and isPy(n[1].typ) and isPy(n.typ):
+      let r = e.cSlice(n[1], n[2])
+      if r.len > 0: return r
     if s.name.s == "[]" and n.len == 3 and isPy(n[1].typ):
       # (of a `def` proc's `*args`, a tuple: Python's)
       let r = e.objTmp("PyObject_GetItem(" & e.obj(n[1]) & ", " & e.indexKey(n[2]) & ")", n)
@@ -2809,6 +2955,8 @@ proc expr(e: var Emitter; n: PNode): string =
       e.chk(d & " == -1 && PyErr_Occurred()", n)
       return e.castTo(n.typ, d, n)
     if isPy(src.typ) and to.kind in {tyInt .. tyUInt64, tyFloat .. tyFloat128, tyBool, tyChar}:
+      let b = e.bytesAt(src)
+      if b.len > 0: return e.castTo(n.typ, b, n)   # (`int(b[i])`: the byte, C's)
       return e.unboxed(n.typ, e.obj(src), n)   # (`cast[cint](n)` of an `int` object)
     if isPy(src.typ) and (to.kind == tyCstring or to.kind == tyPtr and
         to.elementType.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind in
@@ -2851,6 +2999,15 @@ proc expr(e: var Emitter; n: PNode): string =
       if n[1].kind notin {nkIntLit .. nkUInt64Lit}:
         e.fail(n, "a tuple's item by no constant")
       return e.expr(n[0]) & ".f" & $n[1].intVal
+    if isPy(n[0].typ) and not isPy(n.typ) and builtinOf(n[0].typ) == "str" and
+        n.typ.skipTypes(abstractRange).kind == tyChar:
+      # (`s[i]` of a str: the character, a `Py_UCS4`, as Cython reads it)
+      let i = e.itemIndex(n[1])
+      if i.len == 0: e.fail(n, "a str's character by no C index")
+      let c = e.cVar("Py_UCS4")
+      e.ln c & " = __ntc_str_at(" & e.obj(n[0]) & ", " & i & ");"
+      e.chk(c & " == (Py_UCS4)-1 && PyErr_Occurred()", n)
+      return c
     if isPy(n[0].typ):
       # (`args[i]` of `*args`)
       return e.objTmp("PySequence_GetItem(" & e.expr(n[0]) & ", " &
@@ -3281,9 +3438,13 @@ proc ownedLocal(e: var Emitter; s: PSym): string =
     e.fn.decls.add "PyObject *" & result & " = NULL;"
     e.fn.objVars.add result
 
-proc pyLoop(e: var Emitter; src: PNode; vars: seq[PSym]; body, n: PNode; srcC = "") =
+proc pyLoop(e: var Emitter; src: PNode; vars: seq[PSym]; body, n: PNode; srcC = "";
+            counter: PSym = nil; dictItems = false) =
   ## A `for` over a Python object, as Python's: an iterator, and each item
   ## it gives, unpacked into several names (each converted to its type).
+  ## With `counter`, `enumerate`'s: it counts the items from 0. With
+  ## `dictItems`, a key and a value of `src.items()`: an exact dict's own,
+  ## by PyDict_Next, as Cython walks one.
   if vars.len == 1 and not isPy(vars[0].typ) and builtinOf(src.typ) == "str" and
       vars[0].typ.skipTypes(abstractRange).kind == tyChar and srcC.len == 0:
     # (a str's characters: `Py_UCS4`s, as Cython infers them, which a
@@ -3302,23 +3463,108 @@ proc pyLoop(e: var Emitter; src: PNode; vars: seq[PSym]; body, n: PNode; srcC = 
   for v in vars:
     if vars.len == 1 and not isPy(v.typ) and builtinOf(src.typ) in ["str", "bytes"]:
       e.fail(n, "a `for` over a `" & builtinOf(src.typ) & "`'s characters is not done yet")
+  # (a tuple of C numbers made for the loop, `for x in (a, b, i)`: a C
+  # array of them, each made an object in its turn, not a tuple)
+  var lit = src
+  while lit.kind in {nkHiddenStdConv, nkHiddenSubConv, nkHiddenCallConv} and lit.len == 2:
+    lit = lit[1]
+  if srcC.len == 0 and counter == nil and vars.len == 1 and
+      lit.kind in {nkTupleConstr, nkBracket} and lit.len > 0:
+    var ct = ""
+    var boxer = ""
+    for it in lit:
+      if it.typ == nil or isPy(it.typ): ct = "-"; break
+      let k = it.typ.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind
+      let (c, b) =
+        if k in {tyInt .. tyInt64}: ("long long", "PyLong_FromLongLong")
+        elif k in {tyUInt .. tyUInt64}: ("unsigned long long", "PyLong_FromUnsignedLongLong")
+        elif k in {tyFloat .. tyFloat64}: ("double", "PyFloat_FromDouble")
+        else: ("-", "")
+      if ct.len > 0 and ct != c: ct = "-"; break
+      (ct, boxer) = (c, b)
+    if ct != "-":
+      var vals: seq[string]
+      for it in lit: vals.add "(" & ct & ")(" & e.expr(it) & ")"
+      let (arr, at) = (e.tmp, e.tmp)
+      let v = vars[0]
+      let h = if isPy(v.typ): e.ownedLocal(v) else: e.objVar
+      e.ln "{ " & ct & " " & arr & "[] = {" & vals.join(", ") & "};"
+      e.ln "for (" & e.forInit("Py_ssize_t", [(at, "0")]) & "; " & at & " < " & $lit.len &
+        "; " & at & "++) {"
+      inc e.fn.ind
+      e.ln "__NTC_SET(" & h & ", " & boxer & "(" & arr & "[" & at & "]));"
+      e.chk("!" & h, n)
+      if isPy(v.typ): e.checked(h, v.typ, n)
+      else:
+        e.ln e.hoist(e.decl(v.typ, e.localName(v), n), "")
+        e.ln e.unbox(v.typ, h, e.localName(v), e.failGoto(n), n)
+      dec e.fn.ind
+      e.body(body)
+      e.ln "}"
+      e.ln "}"
+      return
   let iter = e.objVar
+  let count = if counter != nil: e.cVar("Py_ssize_t") else: ""
+  # (an exact list or tuple by its index, as Cython walks one, and as a
+  # list's iterator does: the size again at each step; else its iterator)
+  let (mode, at) =
+    if srcC.len == 0 and not dictItems: (e.cVar("int"), e.cVar("Py_ssize_t"))
+    else: ("", "")
+  let (size, pos) = if dictItems: (e.cVar("Py_ssize_t"), e.cVar("Py_ssize_t")) else: ("", "")
+  let o = if srcC.len > 0: srcC else: e.obj(src)
   e.push
-  e.ln "__NTC_SET(" & iter & ", PyObject_GetIter(" & (if srcC.len > 0: srcC else: e.obj(src)) & "));"
+  if dictItems:
+    e.ln pos & " = 0;"
+    e.ln "__NTC_SET(" & iter & ", __ntc_items_iter(" & o & ", " & e.konst('n', "items") &
+      ", &" & size & "));"
+  elif mode.len > 0:
+    e.ln mode & " = PyList_CheckExact(" & o & ") ? 1 : PyTuple_CheckExact(" & o & ") ? 2 : 0;"
+    e.ln at & " = 0;"
+    e.ln "__NTC_SET(" & iter & ", " & mode & " ? Py_NewRef(" & o & ") : PyObject_GetIter(" & o & "));"
+  else:
+    e.ln "__NTC_SET(" & iter & ", PyObject_GetIter(" & o & "));"
   e.pop
   e.chk("!" & iter, n)
+  if counter != nil: e.ln count & " = 0;"
   var holders: seq[string]
   for v in vars:
     holders.add(if isPy(v.typ): e.ownedLocal(v) else: e.objVar)
   let k = e.tmp
   e.ln "for (;;) {"
   inc e.fn.ind
-  e.ln "PyObject *" & k & " = PyIter_Next(" & iter & ");"
-  e.ln "if (!" & k & ") {"
-  e.chk("PyErr_Occurred()", n)
-  e.ln "  break;"
-  e.ln "}"
-  if vars.len == 1:
+  if dictItems:
+    let u = e.tmp
+    e.ln "PyObject *" & u & "[2];"
+    e.ln "{ int __r = __ntc_items_next(" & iter & ", " & size & ", &" & pos & ", &" & u &
+      "[0], &" & u & "[1]);"
+    e.ln "  if (__ntc_unlikely(__r < 0)) " & e.failGoto(n)
+    e.ln "  if (!__r) break;"
+    e.ln "}"
+    for i, h in holders: e.ln "__NTC_SET(" & h & ", " & u & "[" & $i & "]);"
+  elif mode.len > 0:
+    e.ln "PyObject *" & k & ";"
+    e.ln "if (" & mode & " == 1) {"
+    e.ln "  if (" & at & " >= PyList_Size(" & iter & ")) break;"
+    e.ln "  " & k & " = PyList_GetItemRef(" & iter & ", " & at & "++);"
+    e.ln "  " & "if (__ntc_unlikely(!" & k & ")) " & e.failGoto(n)
+    e.ln "} else if (" & mode & " == 2) {"
+    e.ln "  if (" & at & " >= PyTuple_Size(" & iter & ")) break;"
+    e.ln "  " & k & " = Py_NewRef(PyTuple_GetItem(" & iter & ", " & at & "++));"
+    e.ln "} else {"
+    e.ln "  " & k & " = PyIter_Next(" & iter & ");"
+    e.ln "  if (!" & k & ") {"
+    e.ln "    if (__ntc_unlikely(PyErr_Occurred())) " & e.failGoto(n)
+    e.ln "    break;"
+    e.ln "  }"
+    e.ln "}"
+  else:
+    e.ln "PyObject *" & k & " = PyIter_Next(" & iter & ");"
+    e.ln "if (!" & k & ") {"
+    e.chk("PyErr_Occurred()", n)
+    e.ln "  break;"
+    e.ln "}"
+  if dictItems: discard
+  elif vars.len == 1:
     e.ln "__NTC_SET(" & holders[0] & ", " & k & ");"
   else:
     let u = e.tmp
@@ -3332,6 +3578,16 @@ proc pyLoop(e: var Emitter; src: PNode; vars: seq[PSym]; body, n: PNode; srcC = 
     else:
       e.ln e.hoist(e.decl(v.typ, e.localName(v), n), "")
       e.ln e.unbox(v.typ, holders[i], e.localName(v), e.failGoto(n), n)
+  if counter != nil:
+    # (the count, then the next: a `continue` counts too)
+    if isPy(counter.typ):
+      let h = e.ownedLocal(counter)
+      e.ln "__NTC_SET(" & h & ", PyLong_FromSsize_t(" & count & "));"
+      e.chk("!" & h, n)
+    else:
+      e.ln e.hoist(e.decl(counter.typ, e.localName(counter), n),
+        e.castTo(counter.typ, count, n))
+    e.ln count & "++;"
   dec e.fn.ind
   e.body(body)
   e.ln "}"
@@ -3449,9 +3705,7 @@ proc forStmt(e: var Emitter; n: PNode) =
         let b = builtinOf(src.typ)
         let t = src.typ.skipTypes({tyVar, tyLent, tySink, tyAlias})
         if b == "dict":
-          let items = e.objTmp("PyObject_CallMethodObjArgs(" & e.obj(src) & ", " &
-            e.konst('n', "items") & ", NULL)", n)
-          e.pyLoop(call[1], vars, n[^1], n, items)
+          e.pyLoop(src, vars, n[^1], n, dictItems = true)
           return
         if b == "str" and not isPy(vars[1].typ) and
             vars[1].typ.skipTypes(abstractRange).kind == tyChar and not isPy(vars[0].typ):
@@ -3473,9 +3727,8 @@ proc forStmt(e: var Emitter; n: PNode) =
           return
         if b in ["list", "tuple"] or (t.kind == tyGenericInst and
             typeToString(t).startsWith("PyListOf[")):
-          let f = e.objTmp("__ntc_builtin(" & e.konst('n', "enumerate") & ")", n)
-          let en = e.objTmp("PyObject_CallFunctionObjArgs(" & f & ", " & e.obj(src) & ", NULL)", n)
-          e.pyLoop(call[1], vars, n[^1], n, en)
+          # (its items, and a count of them, as `enumerate` gives them)
+          e.pyLoop(src, @[vars[1]], n[^1], n, counter = vars[0])
           return
       e.pyLoop(call[1], vars, n[^1], n)
       return

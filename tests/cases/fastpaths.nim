@@ -1,0 +1,68 @@
+## Paths that C takes straight, as Cython does: each as Python has it all the
+## same, at its edges.
+import py/builtins
+
+# `for i, x in xs` of a list or tuple: a count, not `enumerate`'s tuples
+proc counted(xs: PyList): int {.def.} =
+  for i, x in xs:
+    if i == 1: continue
+    result += i * int(x)
+
+proc countedTuple(xs: PyTuple): int {.def.} =
+  for i, x in xs: result += i
+
+# (a list that grows as it is walked: its new items are walked too)
+proc grownWalk(n: int): int {.def.} =
+  var xs = PyList()
+  xs.append(1)
+  for x in xs:
+    result += int(x)
+    if len(xs) < n: xs.append(int(x) + 1)
+
+# (any other object Python iterates: a list of a subclass, a generator)
+proc walked(xs: PyObject): PyList {.def.} =
+  result = PyList()
+  for x in xs: result.append x
+
+# `s[i]` of a str, by a C index: its character, `^k` and negative too
+proc charAt(s: PyStr; i: int): int {.def.} =
+  if s[i] == 'l': 1 else: 0
+
+proc wideAt(s: PyStr; i: int): bool {.def.} = s[i] == 'e'
+
+# `b[i]` of bytes, by a C index: its byte
+proc byteAt(b: PyBytes; i: int): int {.def.} = int(b[i])
+proc byteObj(b: PyBytes; i: int): PyObject {.def.} = b[i]
+proc lastByte(b: PyBytes): int {.def.} = int(b[^1])
+
+# slices by C bounds, of a str, list, tuple or bytes
+proc strPart(s: PyStr; a, b: int): PyStr {.def.} = s[a ..< b]
+proc strTail(s: PyStr; a: int): PyStr {.def.} = s[a .. ^1]
+proc strInner(s: PyStr): PyStr {.def.} = s[1 .. ^2]
+proc listPart(xs: PyList; a, b: int): PyList {.def.} = xs[a .. b]
+proc tuplePart(t: PyTuple; a: int): PyObject {.def.} = t[a .. ^1]
+proc bytesPart(b: PyBytes; a, b2: int): PyObject {.def.} = b[a ..< b2]
+
+# an f-string's C integers: their digits
+proc digits(i: int; u: uint64; c: cint): PyStr {.def.} = fmt"{i}|{u}|{c}|{i}|{i!s}"
+
+# `len` of a list, tuple or dict
+proc lens(xs: PyList; t: PyTuple; d: PyDict): int {.def.} = len(xs) * 100 + len(t) * 10 + len(d)
+
+# a tuple of C numbers made for a loop or a test: no tuple
+proc summed(a, b: int): int {.def.} =
+  for x in (a, b, a * b):
+    result += x
+
+proc floats(a: float): float {.def.} =
+  for x in (a, 0.5):
+    result += x
+
+proc among(i: int): bool {.def.} = i in (1, 3, 5)
+
+proc swapped(n: int): int {.def.} =
+  var a = 1
+  var b = 2
+  for i in 0 ..< n:
+    (a, b) = (b, a + i)
+  a * 1000 + b

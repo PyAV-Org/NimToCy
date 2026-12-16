@@ -1427,7 +1427,9 @@ iterator pyEach*[S](xs: auto): S =
 proc pyUnpack*[S](x: PyObject): S = discard
 template pyUnpack*[S](x: tuple): untyped = x   ## (a tuple is Nim's to unpack)
 iterator pairs*[T](a: PyListOf[T]): (int, T) = discard
-  ## `enumerate`: an index and an item
+  ## an index and an item (Python's `enumerate`, which Nim has not)
+iterator pairs*(a: PyList | PyTuple): (int, PyDyn) = discard
+  ## of any list or tuple: its index is an `int` all the same
 proc add*(a: PyList; x: auto) {.capi: "PyList_Append(#1, #2)".} = discard
 proc incl*(a: PySet; x: auto) {.capi: "PySet_Add(#1, #2)".} = discard
   ## `s.incl x`: Python's `s.add(x)`
