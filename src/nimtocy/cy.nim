@@ -151,7 +151,7 @@ template acquireGil*(body: untyped) =
 
 # --- Python object model -------------------------------------------------
 
-proc pyImport*(name: string): PyObject {.capi: "PyImport_Import(#1)".} = discard
+proc pyImport*(name: string): PyObject {.capi: "__ntc_import_mod(#1)".} = discard
   ## Used by `--check` for `import py/<module>`.
 
 converter toPy*(x: SomeNumber): PyObject = discard

@@ -212,3 +212,8 @@ class Sized2(Sized):
 @cython.cfunc
 def _Sized2_mOf(self: Sized2) -> cython.Py_ssize_t:
     return self.m
+
+
+def colorsys() -> cython.double:
+    import colorsys
+    return cython.cast(cython.double, colorsys.rgb_to_hsv(0.0, 0.0, 1.0)[2])

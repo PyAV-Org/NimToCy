@@ -389,6 +389,14 @@ static inline PyObject *__ntc_builtin_at(PyObject *found, PyObject *name) {
   return found ? Py_NewRef(found) : __ntc_builtin(name);
 }
 
+/* `import name` in a function, as it runs: the module of sys.modules, as
+   Cython takes it, else imported */
+static PyObject *__ntc_import_mod(PyObject *name) {
+  PyObject *m = PyImport_GetModule(name);
+  if (m || PyErr_Occurred()) return m;
+  return PyImport_Import(name);
+}
+
 static void __ntc_unbound(const char *name) {
   PyErr_Format(PyExc_UnboundLocalError,
     "cannot access local variable '%s' where it is not associated with a value", name);

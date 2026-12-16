@@ -1390,7 +1390,7 @@ proc builtinObj(e: var Emitter; name: string; n: PNode): string =
   ## as Python finds it first.
   if e.fn.sym != nil and (e.sourceLine(e.fn.sym.info), name) in e.importedIn:
     let (module, orig) = e.localPyImports[name]
-    let m = e.objTmp("PyImport_Import(" & e.konst('n', module) & ")", n)
+    let m = e.objTmp("__ntc_import_mod(" & e.konst('n', module) & ")", n)
     return e.objTmp("__ntc_import_from(" & m & ", " & e.konst('n', orig) & ")", n)
   e.objTmp("__ntc_builtin_at(" & e.konst('B', name) & ", " & e.konst('n', name) & ")", n)
 
@@ -2820,7 +2820,7 @@ proc expr(e: var Emitter; n: PNode): string =
           s.name.s.endsWith("PyClass") and s.name.s[0 ..< ^7] in e.localPyImports:
         # (`from py/m import C` in a proc: Python's import, as it runs)
         let (module, name) = e.localPyImports[s.name.s[0 ..< ^7]]
-        let m = e.objTmp("PyImport_Import(" & e.konst('n', module) & ")", n)
+        let m = e.objTmp("__ntc_import_mod(" & e.konst('n', module) & ")", n)
         return e.objTmp("__ntc_import_from(" & m & ", " & e.konst('n', name) & ")", n)
       if isPyClassOf(s.typ) and s.kind in {skLet, skVar, skConst} and
           sfGlobal in s.flags:

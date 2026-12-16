@@ -134,4 +134,7 @@ class SubS(m.Sized2):
         super().__init__(n, k)
         self.extra = 1
 assert SubS(2, 3).mOf() == 105 and SubS(2, k=3).nk() == 23
+import sys
+assert "colorsys" not in sys.modules
+assert m.colorsys() == 1.0 and "colorsys" in sys.modules and m.colorsys() == 1.0
 print("fastpaths ok")

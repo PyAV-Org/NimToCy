@@ -110,3 +110,8 @@ type Sized2* = ref object of Sized
 proc `=cinit`(self: Sized2; n: int; k: int = 1) = self.m = n + k
 proc `=init`(self: Sized2; n: int; k: int = 1) = self.m += 100
 proc mOf(self: Sized2): int {.def.} = self.m
+
+# `import` in a proc: the module of sys.modules, or imported as it runs
+proc colorsys(): float {.def.} =
+  import py/colorsys
+  float(colorsys.rgb_to_hsv(0.0, 0.0, 1.0)[2])
