@@ -85,4 +85,19 @@ a, b = 1, 2
 for i in range(5):
     a, b = b, a + i
 assert m.swapped(5) == a * 1000 + b
+assert m.flagSet(5) is True and m.flagSet(3) is False
+r = m.made(True, 2**40, -0.0)
+assert r == (1, 2**40, float(2**40), False, True, -0.0), r
+assert [type(v) for v in r] == [int, int, float, bool, bool, float]
+assert m.made(False, 0, float("nan"))[3] is True   # (bool(nan))
+try:
+    m.intOf("x")
+except ValueError as e:
+    tb = e.__traceback__
+    while tb.tb_next:
+        tb = tb.tb_next
+    if m.__file__.endswith(".abi3t.so"):
+        assert tb.tb_lineno == 76, tb.tb_lineno
+else:
+    raise AssertionError("no ValueError")
 print("fastpaths ok")

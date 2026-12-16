@@ -66,3 +66,11 @@ proc swapped(n: int): int {.def.} =
   for i in 0 ..< n:
     (a, b) = (b, a + i)
   a * 1000 + b
+
+# `bool(x)`, `int(x)`, `float(x)` of C values: made of them at once
+proc flagSet(flags: cint): PyBool {.def.} = PyBool(flags and 4)
+proc made(b: bool; x: int64; f: float): PyTuple {.def.} =
+  (PyInt(b), PyInt(x), PyFloat(x), PyBool(f), PyBool(x), PyFloat(f))
+
+# (an error in what cy.nim's template makes is at the source's line)
+proc intOf(o: PyObject): PyInt {.def.} = PyInt(o)

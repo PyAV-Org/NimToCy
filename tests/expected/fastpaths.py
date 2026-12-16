@@ -6,7 +6,7 @@ same, at its edges.
 import cython
 import builtins
 from cython.cimports.libc.stdbool import bool as c_bool
-from cython.cimports.libc.stdint import uint64_t
+from cython.cimports.libc.stdint import int64_t, uint64_t
 
 
 def counted(xs: list) -> cython.Py_ssize_t:
@@ -123,3 +123,15 @@ def swapped(n: cython.Py_ssize_t) -> cython.Py_ssize_t:
     for i in range(n):
         (a, b) = (b, a + i)
     return a * 1000 + b
+
+
+def flagSet(flags: cython.int):
+    return bool(flags & 4)
+
+
+def made(b: c_bool, x: int64_t, f: cython.double):
+    return (int(b), int(x), float(x), bool(f), bool(x), float(f))
+
+
+def intOf(o: object):
+    return int(o)

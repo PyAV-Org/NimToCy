@@ -2112,6 +2112,27 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     # `C(args)`, `C.name(args)`, `C.name`, `C[key]`: Python's, of the class
     # (an empty builtin made at once), taken for a `C`
     let v = n[2]
+    if s.name.s == "pyMadeBy" and cyName(v) == "pyCall":
+      # (`bool(x)`, `int(x)`, `float(x)` of a C number: made of it at once,
+      # as Cython makes them; `int` of a float is Python's, which raises)
+      let items = bracketItems(v[2])
+      if items.len == 1 and cyName(items[0]) == "pyArg":
+        let x = unwrapArg(items[0][1])
+        let k = if x.typ == nil or isPy(x.typ): tyNone
+                else: x.typ.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind
+        let ints = {tyInt .. tyInt64, tyUInt .. tyUInt64}
+        case typeToString(n.typ.skipTypes({tyAlias, tyGenericInst}))
+        of "PyBool":
+          if k in ints + {tyFloat .. tyFloat64, tyBool, tyChar}:
+            return e.objTmp("PyBool_FromLong((" & e.expr(x) & ") != 0)", n)
+        of "PyInt":
+          if k in ints: return e.objTmp(e.box(x.typ, e.expr(x), n), n)
+          if k == tyBool:   # (`int(True)` is 1, an int)
+            return e.objTmp("PyLong_FromLong((long)(" & e.expr(x) & "))", n)
+        of "PyFloat":
+          if k in ints + {tyFloat .. tyFloat64}:
+            return e.objTmp("PyFloat_FromDouble((double)(" & e.expr(x) & "))", n)
+        else: discard
     if cyName(v) == "pyCall" and builtinOf(n.typ).len > 0 and
         bracketItems(v[2]).len == 0:
       return e.made(n)
