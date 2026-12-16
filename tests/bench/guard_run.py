@@ -1,10 +1,11 @@
-"""Times guard.nim as the C backend and Cython built it, in one process.
+"""Times guard.nim as nimc and Cython built it, in one process.
 
     python guard_run.py LIMIT C_DIR CYTHON_DIR
 
-Each case runs in turn on both builds, round after round, and the best
-time of each counts. A case the C backend is more than LIMIT times slower
-at is timed again, for longer; if it still is, the run fails.
+Each case runs in turn on both builds, round after round, first on one
+and then on the other, and the best time of each counts. A case nimc's
+build is more than LIMIT times slower at is timed again, for longer; if
+it still is, the run fails.
 """
 import importlib.machinery, importlib.util, os, sys, time
 
@@ -59,20 +60,23 @@ def cases(g):
 builds = {k: cases(load(v)) for k, v in dirs.items()}
 
 def best(names, rounds):
+    # (the builds' order alternates from round to round: whichever runs a
+    # case first can be the slower for it, as on Windows)
     t = {}
-    for _ in range(rounds):
+    order = list(builds)
+    for r in range(rounds):
         for name in names:
-            for b in builds:
+            for b in (order if r % 2 == 0 else order[::-1]):
                 f = builds[b][name]
                 t0 = time.perf_counter(); f(); dt = time.perf_counter() - t0
                 t[b, name] = min(t.get((b, name), 9e9), dt)
     return t
 
 names = list(builds["c"])
-t = best(names, 7)
+t = best(names, 8)
 slow = [n for n in names if t["c", n] > limit * t["cython", n]]
 if slow:
-    t.update(best(slow, 25))
+    t.update(best(slow, 26))
 failed = False
 print("        %-13s %9s %9s %6s" % ("case", "c ms", "cython ms", "c/cy"))
 for n in names:
