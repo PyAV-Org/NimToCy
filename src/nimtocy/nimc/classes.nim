@@ -1,0 +1,294 @@
+# Included by emit.nim: extension types, a module's `ref object`s, as
+# Cython's `cdef class`es (see docs/nim-to-c.md, Stage 3).
+#
+# Each type is a heap type made from a spec when the module starts. Its
+# layout is opaque, as abi3t has it: a class's own fields are a struct at
+# an offset that is known once the type is made (`__ntc_D_<class>(o)`),
+# after its base's. A field that holds an object holds a reference (None
+# to start with), which the garbage collector is shown.
+
+proc classOfType(e: Emitter; t: PType): ClassInfo =
+  ## The class of the module that `t` is (its `ref`, or its object), or nil.
+  if t == nil: return nil
+  var s = t.skipTypes({tyGenericInst, tyAlias, tySink, tyVar, tyLent, tyOwned})
+  if s.kind == tyRef: s = s.elementType.skipTypes({tyGenericInst, tyAlias})
+  if s.kind != tyObject: return nil
+  e.classByObj.getOrDefault(s.id)
+
+proc fieldClass(e: Emitter; t: PType; f: PSym): ClassInfo =
+  ## The class that declares the field `f` of `t`'s class, or nil.
+  var c = e.classOfType(t)
+  while c != nil:
+    for g in c.fields:
+      if g.id == f.id: return c
+    c = c.base
+
+proc fieldAccess(e: Emitter; cls: ClassInfo; o: string; f: PSym): string =
+  "__ntc_D_" & cls.mang & "(" & o & ")->" & fieldName(f)
+
+proc classObj(e: var Emitter; t: PType; n: PNode): string =
+  ## A class as a C value: one of the module's, Python's builtin or one of
+  ## its exceptions.
+  let t = t.skipTypes({tyTypeDesc, tyGenericInst, tyAlias})
+  let c = e.classOfType(t)
+  if c != nil: return c.tyVar
+  let b = builtinOf(t)
+  if b.len > 0: return typeObj(b)
+  e.excClass(t, n)
+
+proc typeTest(e: Emitter; t: PType): (string, bool) =
+  ## What an object of `t` is checked as, and whether exactly (a builtin,
+  ## as Cython checks one): ("", false) for any object.
+  let c = e.classOfType(t)
+  if c != nil: return (c.tyVar, false)
+  let b = builtinOf(t)
+  if b.len > 0: return (typeObj(b), true)
+  ("", false)
+
+proc checked(e: var Emitter; o: string; t: PType; n: PNode) =
+  ## `o`, taken for a `t`, checked as Cython checks it (None passes).
+  let (tp, exact) = e.typeTest(t)
+  if tp.len > 0:
+    e.chk((if exact: "__ntc_exacttest(" else: "__ntc_typetest(") & o & ", " &
+      tp & ") < 0", n)
+
+proc fieldPragmas(source: PNode): Table[string, seq[string]] =
+  ## The pragmas of each field of the module's types (`Type.field`), as the
+  ## source writes them: a typed field keeps none.
+  proc identOf(n: PNode): string =
+    var n = n
+    while n.kind in {nkPostfix, nkPragmaExpr, nkAccQuoted} and n.len > 0:
+      n = if n.kind == nkPostfix: n[1] else: n[0]
+    if n.kind == nkIdent: n.ident.s else: ""
+  proc fields(n: PNode; owner: string; acc: var Table[string, seq[string]]) =
+    case n.kind
+    of nkIdentDefs:
+      for i in 0 ..< n.len - 2:
+        var names: seq[string]
+        if n[i].kind == nkPragmaExpr:
+          for p in n[i][1]:
+            let k = if p.kind in {nkExprColonExpr, nkCall}: p[0] else: p
+            if k.kind == nkIdent: names.add k.ident.s
+        acc[owner & "." & identOf(n[i])] = names
+    else:
+      for i in 0 ..< n.safeLen: fields(n[i], owner, acc)
+  proc walk(n: PNode; acc: var Table[string, seq[string]]) =
+    if n.kind == nkTypeDef: fields(n[^1], identOf(n[0]), acc)
+    else:
+      for i in 0 ..< n.safeLen: walk(n[i], acc)
+  walk(source, result)
+
+proc findClasses(e: var Emitter; symbols: seq[PSym]; source: PNode) =
+  ## The module's classes, each after its base, with their fields.
+  let pragmas = fieldPragmas(source)
+  var found: seq[ClassInfo]
+  for s in symbols:
+    if s.kind != skType or s.typ == nil or s.typ.kind != tyRef: continue
+    let obj = s.typ.elementType.skipTypes({tyGenericInst, tyAlias})
+    if obj.kind != tyObject or (obj.sym != nil and sfImportc in obj.sym.flags):
+      continue
+    var base = obj.baseClass
+    if base != nil:
+      base = base.skipTypes({tyGenericInst, tyAlias, tyRef, tyPtr})
+    if base != nil and base.sym != nil and base.sym.name.s == "PyObject":
+      continue   # (a Python class, `{.pyclass.}`: not done yet)
+    let c = ClassInfo(t: s.typ, obj: obj, name: s.name.s,
+      mang: mangle(e.modName) & "_" & mangle(s.name.s))
+    c.tyVar = "__ntc_T_" & c.mang
+    if obj.n != nil:
+      for f in obj.n:
+        if f.kind == nkSym:
+          c.fields.add f.sym
+          c.vis.add pragmas.getOrDefault(s.name.s & "." & f.sym.name.s)
+    e.classByObj[obj.id] = c
+    found.add c
+  for c in found:
+    let b = c.obj.baseClass
+    if b != nil: c.base = e.classOfType(b)
+  # (a base first)
+  proc depth(c: ClassInfo): int =
+    var c = c.base
+    while c != nil:
+      inc result
+      c = c.base
+  found.sort(proc (a, b: ClassInfo): int = cmp(depth(a), depth(b)))
+  e.classes = found
+
+proc methodClass(e: Emitter; s: PSym): ClassInfo =
+  ## The class `s` is a method of: its first parameter is `self`, of one of
+  ## the module's classes (as the translator has it).
+  let t = s.typ
+  if t == nil or t.n == nil or t.n.len < 2 or t.n[1].kind != nkSym: return nil
+  let p = t.n[1].sym
+  if p.name.s != "self": return nil
+  e.classOfType(p.typ)
+
+proc needsGc(c: ClassInfo): bool =
+  ## Whether the class, or a base, holds objects: only such a class is the
+  ## collector's, as in Cython.
+  var c = c
+  while c != nil:
+    for f in c.fields:
+      if isPy(f.typ): return true
+    c = c.base
+
+proc classStruct(e: var Emitter; c: ClassInfo) =
+  var lines = @["struct __ntc_o_" & c.mang & " {"]
+  for f in c.fields:
+    lines.add "  " & e.decl(f.typ, fieldName(f), f.ast) & ";"
+  if c.fields.len == 0: lines.add "  char __ntc_empty;"
+  lines.add "};"
+  lines.add "static PyObject *" & c.tyVar & ";"
+  lines.add "static Py_ssize_t __ntc_off_" & c.mang & ";"
+  lines.add "#define __ntc_D_" & c.mang & "(o) ((struct __ntc_o_" & c.mang &
+    " *)((char *)(o) + __ntc_off_" & c.mang & "))"
+  e.typeDefs.add lines.join("\n")
+
+proc emitClass(e: var Emitter; c: ClassInfo) =
+  ## The type's slots and spec (see `classInit` for its making).
+  let m = c.mang
+  let p = "__ntc_p"
+  let pdecl = "  struct __ntc_o_" & m & " *" & p & " = __ntc_D_" & m & "(o); (void)" &
+    p & ";"
+  var L: seq[string]
+  var slots: seq[string]
+  let gc = needsGc(c)
+  # tp_new: the base's, the fields' objects None, and `=cinit`
+  L.add "static PyObject *__ntc_new_" & m & "(PyTypeObject *t, PyObject *a, PyObject *k) {"
+  if c.base == nil:
+    L.add "  PyObject *o = __ntc_base_new(&PyBaseObject_Type, t, a, k);"
+  else:
+    L.add "  PyObject *o = __ntc_new_" & c.base.mang & "(t, a, k);"
+  L.add "  if (!o) return NULL;"
+  L.add "  {"
+  L.add pdecl
+  for f in c.fields:
+    if isPy(f.typ): L.add "  " & p & "->" & fieldName(f) & " = Py_NewRef(Py_None);"
+  L.add "  }"
+  if c.cinit != nil:
+    let w = e.procName(c.cinit).replace("__ntc_f_", "__ntc_w_")
+    # (one that takes `self` alone leaves the arguments to `=init`)
+    let takes = c.cinit.typ.n.len > 2
+    L.add "  { PyObject *r = " & (if takes: "__ntc_call_td(" & w & ", o, a, k)"
+      else: w & "(o, NULL, 0, NULL)") & ";"
+    L.add "    if (!r) { Py_DECREF(o); return NULL; }"
+    L.add "    Py_DECREF(r); }"
+  L.add "  return o;"
+  L.add "}"
+  slots.add "{Py_tp_new, __ntc_new_" & m & "}"
+  if c.init != nil:
+    let w = e.procName(c.init).replace("__ntc_f_", "__ntc_w_")
+    L.add "static int __ntc_init_" & m & "(PyObject *o, PyObject *a, PyObject *k) {"
+    L.add "  PyObject *r = __ntc_call_td(" & w & ", o, a, k);"
+    L.add "  if (!r) return -1;"
+    L.add "  Py_DECREF(r);"
+    L.add "  return 0;"
+    L.add "}"
+    slots.add "{Py_tp_init, __ntc_init_" & m & "}"
+  # tp_traverse and tp_clear, of a class that holds objects
+  L.add "static int __ntc_trav_" & m & "(PyObject *o, visitproc visit, void *arg) {"
+  L.add pdecl
+  if c.base == nil: L.add "  Py_VISIT(Py_TYPE(o));"
+  else:
+    L.add "  { int r = __ntc_trav_" & c.base.mang & "(o, visit, arg); if (r) return r; }"
+  for f in c.fields:
+    if isPy(f.typ): L.add "  Py_VISIT(" & p & "->" & fieldName(f) & ");"
+  L.add "  return 0;"
+  L.add "}"
+  L.add "static int __ntc_clear_" & m & "(PyObject *o) {"
+  L.add pdecl
+  for f in c.fields:
+    if isPy(f.typ):
+      L.add "  __NTC_SET(" & p & "->" & fieldName(f) & ", Py_NewRef(Py_None));"
+  if c.base != nil: L.add "  __ntc_clear_" & c.base.mang & "(o);"
+  L.add "  return 0;"
+  L.add "}"
+  if gc:
+    slots.add "{Py_tp_traverse, __ntc_trav_" & m & "}"
+    slots.add "{Py_tp_clear, __ntc_clear_" & m & "}"
+  # tp_dealloc: `=destroy` (`__dealloc__`), with the object alive and any
+  # error set kept
+  L.add "static void __ntc_dealloc_" & m & "(PyObject *o) {"
+  L.add pdecl
+  if gc: L.add "  PyObject_GC_UnTrack(o);"
+  if c.destroy != nil:
+    let call = e.procName(c.destroy) & "(o)"
+    L.add "  { PyObject *exc = PyErr_GetRaisedException();"
+    L.add "    Py_SET_REFCNT(o, Py_REFCNT(o) + 1);"
+    if c.destroy.id in e.fallible:
+      L.add "    if (" & call & " < 0) PyErr_WriteUnraisable(o);"
+    else: L.add "    " & call & ";"
+    L.add "    Py_SET_REFCNT(o, Py_REFCNT(o) - 1);"
+    L.add "    PyErr_SetRaisedException(exc); }"
+  for f in c.fields:
+    if isPy(f.typ): L.add "  Py_CLEAR(" & p & "->" & fieldName(f) & ");"
+  if c.base == nil: L.add "  __ntc_base_dealloc(&PyBaseObject_Type, o);"
+  else: L.add "  __ntc_dealloc_" & c.base.mang & "(o);"
+  L.add "}"
+  slots.add "{Py_tp_dealloc, __ntc_dealloc_" & m & "}"
+  # the fields Python sees: `{.readonly.}`, and `{.public.}`, which it sets
+  var gdefs: seq[string]
+  for i, f in c.fields:
+    let public = "public" in c.vis[i]
+    if not public and "readonly" notin c.vis[i]: continue
+    let fname = fieldName(f)
+    let src = p & "->" & fname
+    L.add "static PyObject *__ntc_fg_" & m & "_" & fname & "(PyObject *o, void *c) {"
+    L.add pdecl
+    L.add "  return " & (if isPy(f.typ): "Py_NewRef(" & src & ")"
+                         else: e.box(f.typ, src, f.ast)) & ";"
+    L.add "}"
+    var setter = "NULL"
+    if public:
+      setter = "__ntc_fs_" & m & "_" & fname
+      L.add "static int " & setter & "(PyObject *o, PyObject *v, void *c) {"
+      L.add pdecl
+      if isPy(f.typ):
+        L.add "  if (!v) v = Py_None;"
+        let (tp, exact) = e.typeTest(f.typ)
+        if tp.len > 0:
+          L.add "  if (" & (if exact: "__ntc_exacttest(" else: "__ntc_typetest(") &
+            "v, " & tp & ") < 0) return -1;"
+        L.add "  __NTC_SET(" & src & ", Py_NewRef(v));"
+      else:
+        L.add "  if (!v) { PyErr_SetString(PyExc_TypeError, \"cannot delete attribute\"); return -1; }"
+        L.add "  { " & e.decl(f.typ, "x", f.ast) & ";"
+        L.add "    " & e.unbox(f.typ, "v", "x", "return -1", f.ast)
+        L.add "    " & src & " = x; }"
+      L.add "  return 0;"
+      L.add "}"
+    gdefs.add "  {" & cstr(f.name.s) & ", __ntc_fg_" & m & "_" & fname & ", " &
+      setter & ", NULL, NULL},"
+  if gdefs.len > 0:
+    L.add "static PyGetSetDef __ntc_gs_" & m & "[] = {"
+    L.add gdefs
+    L.add "  {NULL, NULL, NULL, NULL, NULL}"
+    L.add "};"
+    slots.add "{Py_tp_getset, __ntc_gs_" & m & "}"
+  if c.mdefs.len > 0:
+    L.add "static PyMethodDef __ntc_md_" & m & "[] = {"
+    L.add c.mdefs
+    L.add "  {NULL, NULL, 0, NULL}"
+    L.add "};"
+    slots.add "{Py_tp_methods, __ntc_md_" & m & "}"
+  L.add "static PyType_Slot __ntc_slots_" & m & "[] = {"
+  for s in slots: L.add "  " & s & ","
+  L.add "  {0, NULL}"
+  L.add "};"
+  # (immutable: decision 2 of docs/nim-to-c.md)
+  L.add "static PyType_Spec __ntc_spec_" & m & " = {" &
+    cstr(e.modName & "." & c.name) & ", -(int)sizeof(struct __ntc_o_" & m &
+    "), 0, Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_IMMUTABLETYPE" &
+    (if gc: " | Py_TPFLAGS_HAVE_GC" else: "") & ", __ntc_slots_" & m & "};"
+  e.bodies.add L.join("\n")
+
+proc classInit(e: var Emitter; c: ClassInfo): seq[string] =
+  ## Makes the type, as the module starts.
+  let T = c.tyVar
+  result.add "  " & T & " = PyType_FromModuleAndSpec(__ntc_m, &__ntc_spec_" &
+    c.mang & ", " & (if c.base != nil: c.base.tyVar else: "NULL") & ");"
+  result.add "  if (!" & T & ") return -1;"
+  result.add "  __ntc_off_" & c.mang & " = __ntc_data_offset(" & T & ");"
+  result.add "  if (__ntc_off_" & c.mang & " < 0) return -1;"
+  result.add "  if (PyDict_SetItem(__ntc_d, " & e.konst('n', c.name) & ", " & T &
+    ") < 0) return -1;"

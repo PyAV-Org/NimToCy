@@ -1472,6 +1472,11 @@ macro f*(format: string{lit}): string = fstring(format)
 
 proc pyAnswer(): bool = discard   # (not a constant: both branches are checked)
 
+proc pyIsInstance*[X; S](x: X; cls: typedesc[S]): bool = discard
+  ## `x of C`, Python's `isinstance(x, C)` of any `x`, which the checker
+  ## writes `x =?= C`. (Nim's `of` is of related types only, and it takes
+  ## one that cannot be for `false`.)
+template `=?=`*(x: typed; cls: typedesc): bool = pyIsInstance(x, cls)
 template isinstance*(x: typed; cls: untyped): bool = pyAnswer()
   ## `cls` is a class or a tuple of classes
 template issubclass*(cls, base: untyped): bool = pyAnswer()
@@ -1525,10 +1530,30 @@ proc pyEnter(ctx: auto): PyObject {.discardable.} = discard
 proc pyWithEnd(ctx: auto) = discard
   ## (where the body of a `with` of `ctx` ends, for a back end)
 
+proc leaves(n: NimNode): bool =
+  ## Whether code surely ends by leaving (`return`, `raise`, `break`,
+  ## `continue`), as Nim sees it: what follows it is unreachable. (Where
+  ## unsure, no.)
+  case n.kind
+  of nnkReturnStmt, nnkRaiseStmt, nnkBreakStmt, nnkContinueStmt: true
+  of nnkStmtList, nnkStmtListExpr: n.len > 0 and leaves(n[^1])
+  of nnkIfStmt:
+    if n.len == 0 or n[^1].kind != nnkElse: return false
+    for b in n:
+      if not leaves(b[^1]): return false
+    true
+  of nnkTryStmt:
+    for b in n:
+      if b.kind != nnkFinally and not leaves(b[^1]): return false
+    true
+  else: false
+
 macro with*(args: varargs[untyped]): untyped =
   ## `with ctx:` and `with ctx as name:`. The body stays in the statements
   ## around it, as Python's does (its names are theirs), between the
-  ## manager's `pyEnter` and `pyWithEnd`.
+  ## manager's `pyEnter` and `pyWithEnd`. (A body that ends by leaving has
+  ## no `pyWithEnd`, which Nim would say is unreachable: it goes on to the
+  ## end of the statements, where nothing else is reached.)
   result = newStmtList()
   var managers: seq[NimNode]
   for i in 0 ..< args.len - 1:
@@ -1543,8 +1568,9 @@ macro with*(args: varargs[untyped]): untyped =
     if name != nil: result.add newVarStmt(name, newCall(bindSym"pyEnter", m))
     else: result.add newCall(bindSym"pyEnter", m)
   result.add args[^1]
-  for i in countdown(managers.high, 0):
-    result.add newCall(bindSym"pyWithEnd", managers[i])
+  if not leaves(args[^1]):
+    for i in countdown(managers.high, 0):
+      result.add newCall(bindSym"pyWithEnd", managers[i])
 
 template global*(names: varargs[untyped]) = discard
   ## `global name`: the proc assigns to the module's variable

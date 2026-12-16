@@ -114,3 +114,11 @@ def firstHeld(lock: object, xs: list):
         for x in xs:
             return x
     return None
+
+
+def heldValue(lock: object, x: object):
+    with lock:
+        if x is None:
+            raise ValueError("none")
+        else:
+            return x

@@ -66,4 +66,11 @@ assert r.layered(log, {"k": 1}) == 1 and log == ["inner"], log
 lock = threading.Lock()
 assert r.firstHeld(lock, [4, 5]) == 4 and not lock.locked()
 assert r.firstHeld(lock, []) is None and not lock.locked()
+assert r.heldValue(lock, 3) == 3 and not lock.locked()
+try:
+    r.heldValue(lock, None)
+except ValueError:
+    assert not lock.locked()
+else:
+    raise AssertionError("no ValueError")
 print("raising: all checks passed")

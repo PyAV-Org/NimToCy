@@ -47,6 +47,16 @@ type
     loops: int
     loopScopes: seq[int]    ## how many statements were open as each loop began
 
+  ClassInfo = ref object
+    ## One of the module's classes (see classes.nim).
+    t, obj: PType               ## its `ref` type, and its object
+    name, mang, tyVar: string   ## its name, as C names it, and its type's
+    base: ClassInfo
+    fields: seq[PSym]           ## its own fields
+    vis: seq[seq[string]]       ## each field's pragmas (`readonly`, `public`)
+    cinit, init, destroy: PSym  ## `=cinit`, `=init`, `=destroy`
+    mdefs: seq[string]          ## its methods' `PyMethodDef`s
+
   Emitter = object
     conf: ConfigRef
     module: PSym
@@ -66,6 +76,8 @@ type
     globals: seq[string]            ## the module's variables
     procNameSet: HashSet[string]
     fallible: HashSet[int]          ## the procs that may raise, by id
+    classes: seq[ClassInfo]         ## each after its base
+    classByObj: Table[int, ClassInfo]   ## by its object type's id
     lines: Table[string, seq[(string, int)]]
       ## where each line of a file Nim read is from (see `checkFiles`)
     sources: Table[string, seq[string]]   ## the text of those files
@@ -427,6 +439,7 @@ proc capture(e: var Emitter; body: proc (e: var Emitter): string):
 
 proc expr(e: var Emitter; n: PNode): string
 proc stmt(e: var Emitter; n: PNode)
+proc stored(e: var Emitter; value: PNode; dest: PType): string
 proc assignInto(e: var Emitter; dst: string; t: PType; src: PNode)
 
 proc box(e: var Emitter; t: PType; c: string; n: PNode): string
@@ -486,6 +499,10 @@ proc castTo(e: var Emitter; t: PType; c: string; n: PNode): string =
 proc isUnsigned(t: PType): bool =
   t.skipTypes(abstractRange).kind in {tyUInt .. tyUInt64, tyChar}
 
+proc excClass(e: Emitter; t: PType; n: PNode): string
+
+include classes
+
 proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
   template arg(i: int): string = e.expr(n[i])
   proc bin(e: var Emitter; op: string): string =
@@ -531,6 +548,9 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
     e.castTo(n.typ, "-" & arg(1), n)
   of mUnaryPlusI, mUnaryPlusF64: arg(1)
   of mBitnotI: e.castTo(n.typ, "~" & arg(1), n)
+  of mOf:
+    "PyObject_TypeCheck(" & e.obj(n[1]) & ", (PyTypeObject *)" &
+      e.classObj(n[2].typ, n) & ")"
   of mIsNil:
     if isPy(n[1].typ): "(" & arg(1) & " == Py_None)"
     else: "(" & arg(1) & " == NULL)"
@@ -671,7 +691,11 @@ proc made(e: var Emitter; n: PNode): string =
   of "dict": e.objTmp("PyDict_New()", n)
   of "set": e.objTmp("PySet_New(NULL)", n)
   of "tuple": e.objTmp("PyTuple_New(0)", n)
-  else: e.fail(n, "a new `" & typeToString(t) & "` is not done yet")
+  else:
+    let c = e.classOfType(t)
+    if c == nil: e.fail(n, "a new `" & typeToString(t) & "` is not done yet")
+    # (a class's: called, as Python makes one)
+    e.objTmp("PyObject_CallNoArgs(" & c.tyVar & ")", n)
 
 type DynArg = object
   kind: char      ## 'p' positional, 'k' keyword, '*' `*x`, '%' `**x`
@@ -852,6 +876,11 @@ proc format(e: var Emitter; n: PNode): string =
 
 proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
   template arg(i: int): string = e.expr(n[i])
+  if s.name.s == "add" and n.len == 3 and builtinOf(n[1].typ) == "list":
+    # (Nim's `add` takes its item over: a list, a copy, where Nim's is)
+    let item = if isPy(n[2].typ): e.stored(n[2], nil) else: e.obj(n[2])
+    e.chk("PyList_Append(" & e.obj(n[1]) & ", " & item & ") < 0", n)
+    return ""
   let pattern = pragmaArg(s, "capi")
   if pattern != nil and pattern.kind in {nkStrLit .. nkTripleStrLit}:
     return e.capiCall(n, s, pattern.strVal)
@@ -879,6 +908,9 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
       ", " & e.obj(n[3]) & ") < 0", n)
     ""
   of "pyLit": e.literal(n)
+  of "pyIsInstance":
+    "PyObject_TypeCheck(" & e.obj(n[1]) & ", (PyTypeObject *)" &
+      e.classObj(n[2].typ, n) & ")"
   of "+=", "-=", "*=", "/=":
     if not isPy(n[1].typ): e.fail(n, "cy.nim's `" & s.name.s & "` has no C yet")
     # (Python's in-place operator: its result is the variable's again)
@@ -918,9 +950,7 @@ proc convert(e: var Emitter; src: PNode; to: PType; n: PNode): string =
   let (fromPy, toPy) = (isPy(src.typ), isPy(to))
   if fromPy and toPy:
     let c = e.expr(src)
-    let b = builtinOf(to)
-    if b.len > 0 and b != builtinOf(src.typ):
-      e.chk("__ntc_exacttest(" & c & ", " & typeObj(b) & ") < 0", n)
+    if e.typeTest(to) != e.typeTest(src.typ): e.checked(c, to, n)
     c
   elif toPy: e.obj(src)
   elif fromPy: e.unboxed(to, e.expr(src), n)
@@ -1074,6 +1104,12 @@ proc expr(e: var Emitter; n: PNode): string =
   of nkDotExpr:
     if n[1].kind != nkSym or n[1].sym.kind != skField:
       e.fail(n, "a field of no symbol")
+    let cls = e.fieldClass(n[0].typ, n[1].sym)
+    if cls != nil:
+      # (a class's field: in its struct, through the object)
+      var o = n[0]
+      if o.kind in {nkHiddenDeref, nkDerefExpr}: o = o[0]
+      return e.fieldAccess(cls, e.expr(o), n[1].sym)
     e.expr(n[0]) & "." & memberName(n[0].typ, n[1].sym)
   of nkCheckedFieldExpr: e.fail(n, "a field of an object's case is not done yet")
   of nkIfExpr, nkIfStmt, nkCaseStmt, nkBlockExpr, nkBlockStmt:
@@ -1120,6 +1156,109 @@ proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
 
 proc branches(e: var Emitter; n: PNode; each: proc (e: var Emitter; b: PNode))
 
+# Copies. Nim's `seq` is a value, and so a `PyList` is, as the translator
+# has it (see `copied` in translate.nim): one read from a variable, a
+# field, an item or a `lent` call is copied where it is stored, unless Nim
+# would move it, the proc's own variable read for the last time.
+
+proc pathTo(n, target: PNode; path: var seq[PNode]): bool =
+  path.add n
+  if n == target: return true
+  for i in 0 ..< n.safeLen:
+    if n[i] != nil and pathTo(n[i], target, path): return true
+  discard path.pop()
+
+proc declaresSym(n: PNode; s: PSym): bool =
+  if n.kind in {nkIdentDefs, nkVarTuple, nkForStmt}:
+    for i in 0 ..< n.len - (if n.kind == nkForStmt: 2 else: 2):
+      if n[i].kind == nkSym and n[i].sym.id == s.id: return true
+  for i in 0 ..< n.safeLen:
+    if declaresSym(n[i], s): return true
+
+proc lastRead(e: Emitter; n: PNode; s: PSym): bool =
+  ## Whether `n`, a read of the proc's own variable `s`, is its last (not in
+  ## a loop that the variable outlives).
+  if e.fn.sym == nil: return false
+  let body = e.fn.sym.ast[bodyPos]
+  var path: seq[PNode]
+  if not pathTo(body, n, path): return false
+  for i in countdown(path.high - 1, 0):
+    if path[i].kind in {nkWhileStmt, nkForStmt}:
+      if not declaresSym(path[i][^1], s): return false
+      break
+  var seen = false
+  proc later(x: PNode): bool =
+    if x == n:
+      seen = true
+      return false
+    if x.kind == nkSym: return seen and x.sym.id == s.id
+    for i in 0 ..< x.safeLen:
+      if later(x[i]): return true
+  not later(body)
+
+proc fresh(n: PNode): bool =
+  ## A value nothing else holds, or a literal or variable.
+  case n.kind
+  of nkCharLit .. nkTripleStrLit, nkNilLit, nkSym: true
+  of nkHiddenStdConv, nkHiddenSubConv, nkConv: n.len == 2 and fresh(n[1])
+  of nkCallKinds:
+    n[0].kind == nkSym and n[0].sym.name.s in ["pyMade", "pyLit"]
+  else: false
+
+proc replacedNext(e: Emitter; value: PNode): bool =
+  ## `let b = self.xs` with `self.xs = PyList()` next: the location gets
+  ## another value before anything reads it, so no copy is seen.
+  if e.fn.sym == nil: return false
+  var path: seq[PNode]
+  if not pathTo(e.fn.sym.ast[bodyPos], value, path) or path.len < 3: return false
+  var stmt, list: PNode
+  if path[^2].kind == nkIdentDefs and path[^2][^1] == value and path.len >= 4 and
+      path[^3].kind in {nkVarSection, nkLetSection}:
+    (stmt, list) = (path[^3], path[^4])
+  elif path[^2].kind in {nkAsgn, nkFastAsgn} and path[^2][1] == value:
+    (stmt, list) = (path[^2], path[^3])
+  else: return false
+  if list.kind notin {nkStmtList, nkStmtListExpr}: return false
+  var i = 0
+  while i < list.len and list[i] != stmt: inc i
+  inc i
+  while i < list.len and list[i].kind == nkCommentStmt: inc i
+  if i >= list.len: return false
+  let next = list[i]
+  next.kind in {nkAsgn, nkFastAsgn} and renderTree(next[0]) == renderTree(value) and
+    fresh(next[1])
+
+proc needsCopy(e: Emitter; value: PNode; dest: PType): bool =
+  ## Whether storing `value` (as a `dest`; nil, as its own type) takes a
+  ## copy of it.
+  if dest != nil and builtinOf(dest) != "list": return false
+  var v = value
+  while v.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and v.len == 2:
+    v = v[1]
+  if builtinOf(v.typ) != "list": return false
+  case v.kind
+  of nkSym:
+    let s = v.sym
+    if s.kind notin {skVar, skLet, skParam, skForVar, skConst, skResult, skTemp}:
+      return false
+    if s.kind in {skVar, skLet, skResult, skTemp} and sfGlobal notin s.flags and
+        e.lastRead(v, s):
+      return false   # (moved)
+  of nkDotExpr, nkBracketExpr, nkCheckedFieldExpr: discard
+  of nkCallKinds:
+    if v[0].kind != nkSym or v[0].sym.typ == nil or
+        v[0].sym.typ.returnType == nil or
+        v[0].sym.typ.returnType.kind != tyLent:
+      return false
+  else: return false
+  not e.replacedNext(v)
+
+proc stored(e: var Emitter; value: PNode; dest: PType): string =
+  ## `value` as an object to store as a `dest`: a copy, where Nim's is.
+  let c = e.expr(value)
+  if e.needsCopy(value, dest): e.objTmp("PySequence_List(" & c & ")", value)
+  else: c
+
 proc assignInto(e: var Emitter; dst: string; t: PType; src: PNode) =
   ## `dst = src`, where `src` may be a value that statements make (an `if`
   ## or `case` of values): the assignment goes into each of its branches.
@@ -1141,7 +1280,7 @@ proc assignInto(e: var Emitter; dst: string; t: PType; src: PNode) =
       e.stmt(src)   # (a branch that leaves, or is no value)
     elif t.skipTypes({tyGenericInst, tyAlias, tySink}).kind == tyArray:
       e.ln "memcpy(" & dst & ", " & e.expr(src) & ", sizeof(" & dst & "));"
-    elif isPy(t): e.setObj(dst, e.expr(src))
+    elif isPy(t): e.setObj(dst, e.stored(src, t))
     else:
       e.ln dst & " = " & e.expr(src) & ";"
 
@@ -1254,7 +1393,8 @@ proc pyLoop(e: var Emitter; src: PNode; vars: seq[PSym]; body, n: PNode) =
     for i, h in holders: e.ln "  __NTC_SET(" & h & ", " & u & "[" & $i & "]);"
     e.ln "}"
   for i, v in vars:
-    if not isPy(v.typ):
+    if isPy(v.typ): e.checked(holders[i], v.typ, n)
+    else:
       e.ln e.decl(v.typ, e.localName(v), n) & ";"
       e.ln e.unbox(v.typ, holders[i], e.localName(v), e.failGoto(n), n)
   dec e.fn.ind
@@ -1685,7 +1825,7 @@ proc entered(n: PNode): (PNode, PSym) =
 
 proc stmtList(e: var Emitter; n: PNode) =
   ## Statements in turn; those between a `with`'s `pyEnter` and its
-  ## `pyWithEnd` are its body.
+  ## `pyWithEnd` (or the end) are its body.
   var i = 0
   while i < n.len:
     let (mgr, name) = entered(n[i])
@@ -1698,7 +1838,7 @@ proc stmtList(e: var Emitter; n: PNode) =
         n[j][1].kind == nkSym and mgr.kind == nkSym and
         n[j][1].sym.id == mgr.sym.id):
       inc j
-    if j == n.len: e.fail(n[i], "a `with` with no end")
+    # (none: the body leaves, and goes on to the end, unreachable after it)
     e.withStmt(mgr, name, n.sons[i + 1 ..< j], n[i])
     i = j + 1
 
@@ -2016,7 +2156,7 @@ proc unbox(e: var Emitter; t: PType; o, dst, fail: string; n: PNode): string =
       ") < 0) " & fail & ";"
   of kOther: e.fail(n, "a `" & typeToString(t) & "` from Python is not done yet")
 
-proc emitWrapper(e: var Emitter; s: PSym) =
+proc emitWrapper(e: var Emitter; s: PSym; register = true) =
   ## A def proc's Python function: its arguments parsed and converted as
   ## Cython's are, the C function called, its result boxed. A
   ## `varargs[PyObject]` is `*args` (what follows it is by keyword only, as
@@ -2030,9 +2170,14 @@ proc emitWrapper(e: var Emitter; s: PSym) =
   var nposonly, npos, nkwonly = 0
   var kwOnly = false
   var star, starKw = false
+  let cls = e.methodClass(s)   # (a method's `self` is the one it is called on)
   for i in 1 ..< t.n.len:
     let p = t.n[i].sym
     let v = "__ntc_v" & $i
+    if i == 1 and cls != nil:
+      L.add "  PyObject *" & v & " = __ntc_self;"
+      args.add v
+      continue
     if isMarker(p.typ):
       if typeToString(p.typ) == "KwOnly": kwOnly = true
       else: nposonly = npos
@@ -2058,8 +2203,8 @@ proc emitWrapper(e: var Emitter; s: PSym) =
     var c: string
     if isPy(p.typ):
       # (the caller's reference, checked as Cython checks it)
-      let b = builtinOf(p.typ)
-      c = (if b.len > 0: "if (__ntc_argtest(" & o & ", " & typeObj(b) &
+      let (tp, _) = e.typeTest(p.typ)
+      c = (if tp.len > 0: "if (__ntc_argtest(" & o & ", " & tp &
         ", 0, " & cstr(p.name.s) & ") < 0) goto __ntc_Lerr; " else: "") &
         v & " = " & o & ";"
     else:
@@ -2115,6 +2260,11 @@ proc emitWrapper(e: var Emitter; s: PSym) =
   body.add "  return __ntc_res;"
   body.add "}"
   e.bodies.add body.join("\n")
+  if not register: return
+  if cls != nil:
+    cls.mdefs.add "  {" & cstr(s.name.s) & ", (PyCFunction)(void (*)(void))" & w &
+      ", METH_FASTCALL | METH_KEYWORDS, NULL},"
+    return
   let qual = e.konst('s', s.name.s)
   e.defs.add "  { PyObject *f = __ntc_func_new(" & w & ", " & e.konst('n', s.name.s) &
     ", " & qual & ", NULL, NULL);"
@@ -2176,10 +2326,22 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
         s.magic == mNone and s.ast != nil and s.ast.len > bodyPos and
         not s.isGenericRoutine and s.ast[genericParamsPos].kind == nkEmpty:
       procs.add s
+  e.findClasses(symbols, source)
+  for s in procs:
+    let c = e.methodClass(s)
+    if c == nil: continue
+    case s.name.s
+    of "=cinit": c.cinit = s
+    of "=init": c.init = s
+    of "xdestroy", "=destroy": c.destroy = s
+    else: discard
   e.findFallible(procs)
   # (the module's start: an error leaves it, with -1)
   e.fn = Fn(ind: 1, scopes: @[@[]], errLabel: "__ntc_Lerr", full: true)
   e.fn.decls.add "int __ntc_ln = 0;"
+  for c in e.classes:
+    e.classStruct(c)
+    e.fn.lines.add e.classInit(c)
   for s in starts:
     if s.kind == skProc:
       if s.id in e.fallible:
@@ -2201,6 +2363,9 @@ proc emitModule*(conf: ConfigRef; module: PSym; symbols: seq[PSym];
       continue   # (made for each use)
     e.emitProc(s)
     if s.hasPragma(["def", "py", "cpdef"]): e.emitWrapper(s)
+    elif s.name.s in ["=cinit", "=init"] and e.methodClass(s) != nil:
+      e.emitWrapper(s, register = false)   # (what the type's slots call)
+  for c in e.classes: e.emitClass(c)
   var o: seq[string]
   o.add "/* Generated by nimc from " & file & "; do not edit. */"
   o.add runtimeH

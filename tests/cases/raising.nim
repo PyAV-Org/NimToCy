@@ -83,3 +83,10 @@ proc firstHeld*(lock: PyObject; xs: PyList): PyObject {.def.} =
     for x in xs:
       return x
   nil
+
+proc heldValue*(lock: PyObject; x: PyObject): PyObject {.def.} =
+  with lock:
+    if x == nil:
+      raise ValueError("none")
+    else:
+      return x

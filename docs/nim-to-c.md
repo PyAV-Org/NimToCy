@@ -216,7 +216,16 @@ Stage 0 lists them and picks one for each.
    operations of `bytes` and slices that cy.nim declares.
 3. **Classes.** Layout, fields, static-dispatch procs, methods
    (vtable/override), properties, special methods, GC, `=destroy`.
-   Immutable types.
+   Immutable types. Done so far (`nimc/classes.nim`, the `counters`
+   case): a heap type per class, its fields in a struct at an offset
+   known once the type is made (abi3t's opaque layout), each object
+   field None to start with and shown to the collector; `readonly` and
+   `public` fields; `=cinit`, `=init` and `=destroy`; `def` procs of
+   `self` as methods, and plain ones as functions that dispatch
+   statically; `x of C`, which the checker now writes `x =?= C`
+   (`pyIsInstance`) so that it is kept. A `PyList` is copied where it is
+   stored as the translator copies it. Still to do: `method` (the vtable)
+   and overrides, properties, special methods, Python classes.
 4. **Iterators and closures.** Generators; closures over locals; lambdas.
 5. **Modules.** Imports between modules: C functions and types, imported
    at module start as today. PyAV builds.

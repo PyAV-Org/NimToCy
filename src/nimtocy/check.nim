@@ -1390,10 +1390,11 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
     of nkInfix:
       let op = if n[0].kind == nkIdent: n[0].ident.s else: ""
       if op == "of" and not inType:
-        # `x of C` is `isinstance(x, C)`, of any `x`: to Nim, `x is C`.
+        # `x of C` is `isinstance(x, C)`, of any `x`: `x =?= C` (see
+        # `pyIsInstance` in cy.nim).
         let (l, c) = (lineOf(n[0]), colOf(n[0]) - 1)
         if l in 1 .. m.lines.len and m.lines[l - 1].continuesWith("of ", c):
-          edits.add (l, c, 2, "is")
+          edits.add (l, c, 2, "=?=")
       elif op in ["==", "!="] and n.len == 3 and textAt(n[0], op) and
           (n[1].kind == nkNilLit or n[2].kind == nkNilLit):
         # `x == None` of any `x`: a `str` too
