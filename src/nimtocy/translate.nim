@@ -8240,6 +8240,41 @@ proc inPxd(t: Translator; info: ProcInfo): bool =
 proc annotation(t: Translator; info: ProcInfo; ty: CyType): string =
   if t.inPxd(info): declaredAnn(ty) else: pyAnn(ty)
 
+proc evaluatedOnce(t: var Translator; n: PNode): PNode =
+  ## The part of a default value whose result Nim makes again at each call
+  ## and Python makes once, as the function is defined: a call (not a
+  ## conversion), or a mutable object (an object, list, dict, set or
+  ## bytearray). nil when there is none.
+  case n.kind
+  of nkCall, nkCommand, nkCallStrLit:
+    if n.len == 0 or not t.namesType(n[0]): return n
+    let ty = t.resolveType(n[0])
+    if ty != nil and (ty.kind == tkClass or ty.kind == tkPy and
+        ty.pyName in ["list", "dict", "set", "bytearray"]):
+      return n
+    for i in 1 ..< n.len:
+      let inner = t.evaluatedOnce(n[i])
+      if inner != nil: return inner
+  of nkObjConstr: return n
+  of nkDotExpr:
+    if t.dotConversion(n) != nil: return t.evaluatedOnce(n[0])
+  else:
+    for i in 0 ..< n.safeLen:
+      let inner = t.evaluatedOnce(n[i])
+      if inner != nil: return inner
+
+proc pySeqDefault(t: var Translator; n: PNode; ty: CyType): string =
+  ## A `seq` default of a `def` function, as the Python list its call
+  ## converts: `@[]` is `[]`, `@[1, 2]` is `[1, 2]`.
+  var lit = n
+  if lit.kind == nkPrefix and identText(lit[0]) == "@": lit = lit[1]
+  if lit.kind != nkBracket:
+    t.fail(n, "a `def` proc's default `seq` must be written `@[...]`")
+    return "[]"
+  var items: seq[string]
+  for item in lit: items.add t.ex(item, ty.elem)
+  "[" & items.join(", ") & "]"
+
 proc paramCode(t: var Translator; info: ProcInfo; p: Param; i: int): string =
   case p.kind
   of pkKwOnly: return "*"
@@ -8261,7 +8296,15 @@ proc paramCode(t: var Translator; info: ProcInfo; p: Param; i: int): string =
     else:
       result.add ": " & t.annotation(info, p.typ)
   if p.default.kind != nkEmpty:
-    result.add (if p.typ != nil: " = " else: "=") & t.ex(p.default, p.typ)
+    let once = t.evaluatedOnce(p.default)
+    if once != nil:
+      t.fail(once, "a default value that Python would make once, when the " &
+        "function is defined, not at each call as Nim does; give the " &
+        "parameter a constant default (or none) and make the value in the body")
+    if info.flavor == pfDef and isCSeq(p.typ):
+      result.add " = " & t.pySeqDefault(p.default, p.typ)
+    else:
+      result.add (if p.typ != nil: " = " else: "=") & t.ex(p.default, p.typ)
 
 proc emitProc(t: var Translator; info: ProcInfo; ind: int) =
   let n = info.node

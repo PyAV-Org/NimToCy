@@ -215,3 +215,10 @@ iterator marked*(n: int): PyObject {.def.} =
     seen[i] = i mod 2 == 0
     yield i
     if seen[i]: yield -i
+
+# a `seq` default, which the `def` function's call converts as it does an
+# argument's
+proc defaulted*(xs: seq[int] = @[]; ys: seq[int] = @[4, 5]): (int, int) {.def.} =
+  var zs = xs
+  zs.add 1
+  (zs.len, ys.len + ys[^1])

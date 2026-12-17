@@ -978,3 +978,17 @@ def marked(n: cython.Py_ssize_t):
         yield i
         if seen.data[i if cython.cast(cython.size_t, i) < cython.cast(cython.size_t, seen.n) else _ntc_ix_fail(seen.n, i)]:
             yield -i
+
+
+@cython.cfunc
+def _ntc_defaulted(
+    xs: _ntc_Seq_Py_ssize_t = _ntc_seq_new_Py_ssize_t(0),
+    ys: _ntc_Seq_Py_ssize_t = _ntc_seq_of_Py_ssize_t((4, 5)),
+) -> tuple[cython.Py_ssize_t, cython.Py_ssize_t]:
+    zs: _ntc_Seq_Py_ssize_t = _ntc_seq_copy_Py_ssize_t(xs)
+    _ntc_seq_add_Py_ssize_t(zs, 1)
+    return (zs.n, ys.n + ys.data[(ys.n - 1) if cython.cast(cython.size_t, (ys.n - 1)) < cython.cast(cython.size_t, ys.n) else _ntc_ix_fail(ys.n, (ys.n - 1))])
+
+
+def defaulted(xs = [], ys = [4, 5]):
+    return _ntc_defaulted(_ntc_seq_of_Py_ssize_t(xs), _ntc_seq_of_Py_ssize_t(ys))

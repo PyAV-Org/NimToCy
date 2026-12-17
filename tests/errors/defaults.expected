@@ -1,0 +1,2 @@
+defaults.nim(8, 28) Error: a default value that Python would make once, when the function is defined, not at each call as Nim does; give the parameter a constant default (or none) and make the value in the body
+defaults.nim(9, 33) Error: a default value that Python would make once, when the function is defined, not at each call as Nim does; give the parameter a constant default (or none) and make the value in the body

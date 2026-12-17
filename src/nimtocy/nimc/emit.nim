@@ -6762,6 +6762,28 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
               (if lit.sym.position != 0: "Py_True" else: "Py_False")
             else: ""
           else: ""
+      if d.len == 0 and isCSeq(p.typ):
+        # (`@[]`, `@[1, 2]`: a constant tuple, unboxed as an argument is)
+        var lit = p.ast
+        while lit.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and lit.len == 2:
+          lit = lit[1]
+        if lit.kind in nkCallKinds and lit.len == 2 and lit[0].kind == nkSym and
+            lit[0].sym.name.s == "@":
+          lit = lit[1]
+        while lit.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and lit.len == 2:
+          lit = lit[1]
+        if lit.kind == nkBracket:
+          var tup = ""
+          if lit.len == 0: tup = e.konst('t', "")
+          else:
+            let items = newNodeI(nkTupleConstr, lit.info)
+            for it in lit: items.add it
+            tup = e.constTuple(items)
+          if tup.len > 0:
+            c = "if (" & o & ") { " & c & " } else { " &
+              e.unbox(p.typ, tup, v, "{ goto __ntc_Lerr; }", t.n[i]) & " }"
+            conv.add "  " & c
+            continue
       if d.len == 0:
         let saved = e.fn
         let before = e.fn.decls.len

@@ -147,7 +147,7 @@ A class's fields are declared to Cython widest first (64-bit scalars, then point
 | ``proc `=del`(self: C)`` | An error on a cdef class: `__del__`, Python's finalizer, which Cython drops from limited-API builds for Python before 3.15, without a word. Free resources in `=destroy` instead (see **Destructors and the GC**). On a `{.pyclass.}` it is `def __del__(self)`; with a key, `` `=del`(self, key) `` is `__delitem__`. |
 | `result` | Declared with Nim's zero value (`0`, `NULL`, an empty list/dict/set/string, else `None`) and returned at the end. |
 | Trailing expression, also inside `if`/`case` | Returned |
-| Default arguments | `=*` in the `.pxd` |
+| Default arguments | `=*` in the `.pxd`. Python makes a default once, as the function is defined, and Nim at each call, so a default that calls a proc (`n = tick()`) or makes an object, list, dict, set or bytearray is an error: give the parameter a constant default and make the value in the body. A conversion (`cint(3)`) and a `seq` (`@[]`, `@[1, 2]`, a value no call can change) are fine. |
 
 ### Statements and Expressions
 

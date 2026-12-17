@@ -42,3 +42,5 @@ cdef class _ntc_Seq_char:
 cdef class _ntc_Seq_Tm__:
     cdef Py_ssize_t n, cap
     cdef Tm **data
+
+cdef tuple[Py_ssize_t, Py_ssize_t] _ntc_defaulted(_ntc_Seq_Py_ssize_t xs=*, _ntc_Seq_Py_ssize_t ys=*)
