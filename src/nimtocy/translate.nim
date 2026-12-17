@@ -32,6 +32,7 @@ type
     discardable: bool      ## procs: `{.discardable.}`, the result may be dropped
     owner: string          ## fields: the class declaring it
     immutable: string      ## "a `let`", "a loop variable"; "" if mutable
+    strChar: bool          ## a loop variable over a str: its character
     isIter: bool           ## procs: an iterator, whose `typ` is what it yields
     hasRaises: bool        ## procs: `{.raises: [...].}` given
     raises: seq[string]    ## procs: its exceptions, by Python name
@@ -258,6 +259,11 @@ type
       ## variables (`let T = Literal[...]`) and names imported from `py/`
     literalNames: HashSet[string]    ## those of `let T = Literal[...]`
     pyImports, cimportsPy, cimportsPxd: seq[string]
+    stdNames: HashSet[string]
+      ## normalized names of Nim's library this module imports, which the
+      ## translator gives Python (`toUpperAscii` of `std/strutils`)
+    helpers: OrderedTable[string, string]
+      ## module-level functions the translation calls, by name
     importedProcs: Table[string, (string, string, string)]
       ## from-imported proc -> (its line's start in cimportsPy, name, module)
     overloads: Table[string, seq[Sym]]
@@ -323,6 +329,10 @@ const
   augOps = {"+=": "+=", "-=": "-=", "*=": "*=", "/=": "/=", "&=": "+="}.toTable
 
   atomPrec = 100
+
+  stdProcs = {"strutils": @["toUpperAscii", "toLowerAscii"]}.toTable
+    ## the procs of Nim's library the translator gives Python, by module:
+    ## each only where its module is imported, as in Nim
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -835,6 +845,9 @@ proc anyMember(t: Translator; name: string): Sym =
 
 proc exprCode(t: var Translator; n: PNode): string
 proc typeOfExpr(t: var Translator; n: PNode): CyType
+proc stdProc(t: var Translator; fname: string; args: seq[PNode]): string
+proc stdType(t: var Translator; k: string; arg: PNode): CyType
+proc stdCall(t: var Translator; k: string; arg: PNode): (string, int)
 proc copied(t: var Translator; value: PNode; rhs: string;
             dest: CyType = nil): string
 
@@ -1229,7 +1242,11 @@ proc addImport(t: var Translator; n: PNode; path: seq[string]; alias: string) =
     t.moduleAliases.incl "cython"
     return
   if path[0] == "std" or path[0] == "nimtocy":
-    return   # Nim-side imports for the checker (std/..., nimtocy/cy)
+    # Nim-side imports for the checker (std/..., nimtocy/cy); of Nim's
+    # library, what the translator gives Python
+    if path.len == 2 and path[0] == "std" and alias.len == 0:
+      for name in stdProcs.getOrDefault(path[1]): t.stdNames.incl norm(name)
+    return
   let asPart = if alias.len > 0: " as " & alias else: ""
   let local = if alias.len > 0: alias else: path[^1]
   t.moduleAliases.incl local
@@ -1296,10 +1313,23 @@ proc collectImport(t: var Translator; n: PNode) =
       if it.kind == nkImportExceptStmt:
         t.fail(it, "`import ... except` is unsupported")
         continue
+      if it.kind == nkInfix and identText(it[0]) == "/" and
+          it[2].kind == nkBracket:
+        # `import std/[strutils, os]`: each of them
+        let dir = t.modulePath(it[1])
+        for m in it[2]:
+          let (path, alias) = t.splitAlias(m)
+          if path.len > 0: t.addImport(m, dir & path, alias)
+        continue
       let (path, alias) = t.splitAlias(it)
       t.addImport(it, path, alias)
   of nkFromStmt:
     let (path, alias) = t.splitAlias(n[0])
+    if path.len == 2 and path[0] == "std" and alias.len == 0:
+      let known = stdProcs.getOrDefault(path[1]).mapIt(norm(it))
+      for it in n.sons[1..^1]:
+        let (name, asName) = importName(it)
+        if asName.len == 0 and norm(name) in known: t.stdNames.incl norm(name)
     if path.len == 0 or path[0] in ["std", "nimtocy"]: return
     var names, spelled: seq[string]
     for it in n.sons[1..^1]:
@@ -2455,6 +2485,8 @@ proc typeOfExpr(t: var Translator; n: PNode): CyType =
       t.ufcsProc(recvType, identText(n[1]))[1].typ   # `x.f` calls `f(x)`
     elif m == nil and t.dotConversion(n) != nil:
       t.dotConversion(n)   # `x.cint`, a conversion
+    elif t.stdProc(identText(n[1]), @[n[0]]).len > 0:
+      t.stdType(t.stdProc(identText(n[1]), @[n[0]]), n[0])
     else:
       case norm(identText(n[1]))
       of "len", "high": intType
@@ -2498,6 +2530,8 @@ proc typeOfExpr(t: var Translator; n: PNode): CyType =
           norm(identText(callee[1])))
         if ti != nil: return t.resolveType(callee)
         return nil
+      if n.len == 1 and t.stdProc(identText(callee[1]), @[callee[0]]).len > 0:
+        return t.stdType(t.stdProc(identText(callee[1]), @[callee[0]]), callee[0])
       let ti = t.typeInfoOf(t.typeOfExpr(callee[0]))
       let m = if ti != nil: t.memberOf(ti, identText(callee[1])) else: nil
       if m != nil and m.kind == syMethod: return m.typ
@@ -2505,6 +2539,8 @@ proc typeOfExpr(t: var Translator; n: PNode): CyType =
       if g != nil: return g.typ
       return nil
     let name = norm(identText(callee))
+    if t.stdProc(identText(callee), n.sons[1..^1]).len > 0:
+      return t.stdType(name, n[1])
     if name in t.ctProcs:
       let ret = t.ctProcs[name][3][0]
       return if ret.kind == nkEmpty: nil else: t.resolveType(ret)
@@ -4134,6 +4170,9 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
         return t.expr(n[0])
       return (conv & t.ex(n[0]) & ")", atomPrec)
     else: discard
+    block:
+      let k = t.stdProc(field, @[n[0]])
+      if k.len > 0: return t.stdCall(k, n[0])
     # UFCS without parens: `x.foo` where `foo` is a module proc.
     if n[0].kind in {nkIdent, nkAccQuoted} and
         identText(n[0]) in t.moduleAliases:
@@ -4389,6 +4428,68 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
     t.fail(n, "unsupported expression: " & $n.kind)
     ("None", atomPrec)
 
+let ucs4Type = CyType(kind: tkPrim, cName: "Py_UCS4", pyName: "cython.Py_UCS4", isInt: true)
+  ## a str's character, as Cython reads it
+
+proc stdProc(t: var Translator; fname: string; args: seq[PNode]): string =
+  ## The proc of Nim's library, normalized, that `fname(args)` calls: one
+  ## of `stdProcs`, of a module this one imports and of no name of its own
+  ## (nor a method of the first argument's class); else "".
+  let k = norm(fname)
+  if k notin t.stdNames or t.lookup(fname) != nil or k in t.pyValues or
+      args.len != 1 or args[0].kind == nkExprEqExpr:
+    return ""
+  let ti = t.typeInfoOf(t.typeOfExpr(args[0]))
+  if ti != nil and t.memberOf(ti, fname) != nil: return ""
+  k
+
+proc isChar(t: var Translator; n: PNode): bool =
+  ## Whether `n` is a character, Nim's `char`, rather than a str: a literal,
+  ## a C integer, an item of a str, or a loop variable over one.
+  case n.kind
+  of nkCharLit: return true
+  of nkPar: return n.len == 1 and t.isChar(n[0])
+  of nkIdent, nkAccQuoted:
+    let s = t.lookup(identText(n))
+    if s != nil and s.strChar: return true
+  of nkBracketExpr:
+    if n.len == 2 and isPyKind(t.typeOfExpr(n[0]), "str") and
+        not (n[1].kind == nkInfix and identText(n[1][0]) in
+             ["..", "..<", "..^", "..<^"]):
+      return true
+  else: discard
+  let ty = stripConst(t.typeOfExpr(n))
+  ty != nil and ty.kind in {tkPrim, tkNamed} and ty.isInt
+
+proc stdType(t: var Translator; k: string; arg: PNode): CyType =
+  ## What the proc `k` of Nim's library gives of `arg` (see `stdProc`).
+  case k
+  of "toupperascii", "tolowerascii":
+    if t.isChar(arg): ucs4Type else: strType
+  else: nil
+
+proc stdCall(t: var Translator; k: string; arg: PNode): (string, int) =
+  ## The call of the proc `k` of Nim's library (see `stdProc`), in Python.
+  case k
+  of "toupperascii", "tolowerascii":
+    # Only the ASCII letters change, as Nim's do of a string's UTF-8 bytes:
+    # a str's are a `bytes`'s, whose `upper` and `lower` are ASCII's.
+    let upper = k == "toupperascii"
+    if t.isChar(arg):
+      let name = if upper: "_ntc_toUpperAscii" else: "_ntc_toLowerAscii"
+      if name notin t.helpers:
+        t.helpers[name] = "@cython.cfunc\n@cython.inline\n@cython.nogil\n" &
+          "@cython.exceptval(check=False)\n" &
+          "def " & name & "(c: cython.Py_UCS4) -> cython.Py_UCS4:\n" &
+          "    u: cython.uint = c   # (a Py_UCS4's arithmetic is Python's)\n" &
+          "    return cython.cast(cython.Py_UCS4, u ^ 32 if u - " &
+          (if upper: "97" else: "65") & " < 26 else u)"
+      return (name & "(" & t.ex(arg) & ")", atomPrec)
+    return (t.exPrec(arg, atomPrec) & ".encode(\"utf-8\", \"surrogatepass\")." &
+      (if upper: "upper" else: "lower") &
+      "().decode(\"utf-8\", \"surrogatepass\")", atomPrec)
+  else: return ("None", atomPrec)
+
 proc callExpr(t: var Translator; n: PNode): (string, int) =
   let callee = n[0]
   let args = n.sons[1..^1]
@@ -4425,6 +4526,9 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
       return (identText(recv) & "." & fname & "(" &
         t.argList(args, params, target) &
         ")", atomPrec)
+    if args.len == 0:
+      let k = t.stdProc(fname, @[recv])
+      if k.len > 0: return t.stdCall(k, recv)
     case norm(fname)
     of "len":
       if args.len == 0: return ("len(" & t.ex(recv) & ")", atomPrec)
@@ -4486,6 +4590,9 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
     # (Python's own builtin, which a Nim file has only when it says so)
     t.fail(callee, "`print` is not declared: write `echo`, or import " &
       "Python's with `from py/builtins import print`")
+  block:
+    let k = t.stdProc(fname, args)
+    if k.len > 0: return t.stdCall(k, args[0])
   case norm(fname)
   of "bitand", "bitor", "bitxor":
     if args.len == 2:
@@ -5238,6 +5345,8 @@ proc forStmt(t: var Translator; n: PNode; ind: int) =
         let i = t.loopVar(vars[0], intType)
         let x = t.loopVar(vars[1], t.loopItemType(
           if srcType != nil and srcType.kind == tkPy: srcType.elem else: nil))
+        if isPyKind(srcType, "str"):
+          t.lookup(identText(vars[1])).strChar = true
         header = "for " & i & ", " & x & " in enumerate(" & seqCode & "):"
       else:
         # Nothing says what `x` is: its items are unpacked, as Python does.
@@ -5303,6 +5412,8 @@ proc forStmt(t: var Translator; n: PNode; ind: int) =
         names.add t.tupleTarget(v, true)
       else:
         names.add t.loopVar(v, itemType)
+        if vars.len == 1 and mode in ["", "items"] and isPyKind(srcType, "str"):
+          t.lookup(identText(v)).strChar = true
     let source =
       case mode
       of "keys": seqCode & ".keys()"
@@ -7216,6 +7327,10 @@ proc translate*(module: PNode; filename = "input.nim"; dir = "";
   py.add "import cython"
   py.add t.pyImports
   py.add t.cimportsPy
+  for code in t.helpers.values:
+    py.add ""
+    py.add ""
+    py.add code.splitLines
   if t.lines.len > 0:
     py.add ""
     py.add ""

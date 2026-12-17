@@ -191,3 +191,38 @@ proc tile(side: cdouble): Tile {.def.} =
   result.side = side
 
 proc areaOf(p: Plane): cdouble {.def.} = p.area()
+
+# `max` and `min` of two objects: Python's, the first of two equal ones
+proc maxMin(a, b: PyObject): PyTuple {.def.} = (max(a, b), min(a, b))
+
+# slices of a str and bytes by C bounds; of None, Python's TypeError
+proc strCut(s: OrNone[PyStr]; a, b: int): PyStr {.def.} = s[a ..< b]
+proc bytesCut(s: PyBytes; a, b: int): PyBytes {.def.} = s[a ..< b]
+proc strRest(s: PyStr): PyStr {.def.} = s[1 .. ^1]
+
+# getattr with a default: the default only of an AttributeError
+proc attrOr(o: PyObject; name: PyStr; d: PyObject): PyObject {.def.} =
+  getattr(o, $name, d)
+
+# a call that leaves defaults out
+proc withDefaults(a: int; b: int = 2; c: PyObject = nil): PyTuple {.def.} = (a, b, c)
+
+# `s[i]` of a str, wanted as an object: its str of one character, as
+# Python's (a comparison with a character stays C's)
+proc charUpper(s: PyStr): PyStr {.def.} = s[0].upper()
+proc charFmt(s: PyStr; b: bool): PyStr {.def.} = &"{s[0]}{\".D\"[b]}{s[^1]}"
+proc charList(s: PyStr): PyList {.def.} =
+  result = PyList()
+  result.add s[1]
+proc charIs(s: PyStr; o: PyObject): bool {.def.} = o == s[0]
+proc charA(s: PyStr): bool {.def.} = s[0] == 'a' and s[^1] == 'c'
+
+# an object's bits with a C enum's member: as `cint`s
+type Bits* {.anonymous.} = enum
+  BIT_ONE = 1
+  BIT_TWO = 2
+proc bitsOf(xs: PyList): PyList {.def.} =
+  result = PyList()
+  for x in xs:
+    result.add PyBool(cint(x) and cint(BIT_TWO))
+    result.add cint(x) or cint(BIT_ONE)

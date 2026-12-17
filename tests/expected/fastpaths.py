@@ -358,3 +358,57 @@ def tile(side: cython.double):
 
 def areaOf(p: Plane) -> cython.double:
     return p.area()
+
+
+def maxMin(a: object, b: object):
+    return (max(a, b), min(a, b))
+
+
+def strCut(s: str | None, a: cython.Py_ssize_t, b: cython.Py_ssize_t):
+    return s[a:b]
+
+
+def bytesCut(s: bytes, a: cython.Py_ssize_t, b: cython.Py_ssize_t):
+    return s[a:b]
+
+
+def strRest(s: str):
+    return s[1:]
+
+
+def attrOr(o: object, name: str, d: object):
+    return getattr(o, str(name), d)
+
+
+def withDefaults(a: cython.Py_ssize_t, b: cython.Py_ssize_t = 2, c: object = None):
+    return (a, b, c)
+
+
+def charUpper(s: str):
+    return s[0].upper()
+
+
+def charFmt(s: str, b: c_bool):
+    return f'{s[0]}{".D"[b]}{s[-1]}'
+
+
+def charList(s: str):
+    result: list = list()
+    result.append(s[1])
+    return result
+
+
+def charIs(s: str, o: object) -> c_bool:
+    return o == s[0]
+
+
+def charA(s: str) -> c_bool:
+    return s[0] == ord('a') and s[-1] == ord('c')
+
+
+def bitsOf(xs: list):
+    result: list = list()
+    for x in xs:
+        result.append(bool(cython.cast(cython.int, x) & cython.cast(cython.int, BIT_TWO)))
+        result.append(cython.cast(cython.int, x) | cython.cast(cython.int, BIT_ONE))
+    return result

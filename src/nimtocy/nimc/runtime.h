@@ -698,6 +698,15 @@ static PyObject *__ntc_call_star(PyObject *f, PyObject *args, PyObject *kwargs) 
 
 /* ---- items ----------------------------------------------------------- */
 
+/* getattr(o, name, d): o's attribute, or d where it has none (an
+   AttributeError's, as Python's, not another error's) */
+static PyObject *__ntc_getattr3(PyObject *o, PyObject *name, PyObject *d) {
+  PyObject *r;
+  int found = PyObject_GetOptionalAttr(o, name, &r);
+  if (found < 0) return NULL;
+  return found ? r : Py_NewRef(d);
+}
+
 /* `k in o` of what is declared a dict, set or str: an exact one's own
    test, called straight (anything else, a subclass or None, as Python asks
    it) */
@@ -715,6 +724,48 @@ static int __ntc_set_contains(PyObject *o, PyObject *k) {
 static int __ntc_str_contains(PyObject *o, PyObject *k) {
   if (__ntc_likely(o != Py_None)) return PyUnicode_Contains(o, k);
   return PySequence_Contains(o, k);
+}
+
+/* toUpperAscii(s) and toLowerAscii(s) of strutils, of a str: only its
+   ASCII letters change, as Nim's do of a string's UTF-8 bytes; of none to
+   change, s itself (of an exact str). A lone surrogate, which UTF-8 has
+   not, is kept as "surrogatepass" encodes it. */
+static PyObject *__ntc_str_ascii_case(PyObject *s, int upper) {
+  Py_ssize_t n, i = 0;
+  PyObject *b = NULL, *r;
+  const char *p = PyUnicode_AsUTF8AndSize(s, &n);
+  char *q;
+  const unsigned char from = upper ? 'a' : 'A';
+  if (__ntc_unlikely(p == NULL)) {
+    if (!PyUnicode_Check(s) || !PyErr_ExceptionMatches(PyExc_UnicodeEncodeError))
+      return NULL;
+    PyErr_Clear();
+    b = PyUnicode_AsEncodedString(s, "utf-8", "surrogatepass");
+    if (b == NULL) return NULL;
+    p = PyBytes_AsString(b);
+    n = PyBytes_Size(b);
+  }
+  while (i < n && (unsigned char)(p[i] - from) >= 26) i++;
+  if (i == n && PyUnicode_CheckExact(s)) {
+    Py_XDECREF(b);
+    return Py_NewRef(s);
+  }
+  q = (char *)PyMem_Malloc(n > 0 ? (size_t)n : 1);
+  if (q == NULL) {
+    Py_XDECREF(b);
+    return PyErr_NoMemory();
+  }
+  memcpy(q, p, (size_t)n);
+  for (; i < n; i++)
+    if ((unsigned char)(q[i] - from) < 26) q[i] ^= 0x20;
+  r = PyUnicode_DecodeUTF8(q, n, b != NULL ? "surrogatepass" : NULL);
+  PyMem_Free(q);
+  Py_XDECREF(b);
+  return r;
+}
+/* ... of a character (a C char, or a str's Py_UCS4) */
+static inline Py_UCS4 __ntc_char_ascii_case(Py_UCS4 c, int upper) {
+  return c - (upper ? 'a' : 'A') < 26 ? c ^ 0x20 : c;
 }
 
 /* o[k] of a dict, as Python gives it (KeyError(k), a tuple key in one) */

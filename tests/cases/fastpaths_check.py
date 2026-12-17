@@ -227,4 +227,31 @@ class Tile2(m.Tile):
     def area(self):
         return 7.0
 assert m.areaOf(Tile2()) == 7.0
+x1, x2 = 1.0, 1
+assert m.maxMin(2, 5) == (5, 2) and m.maxMin("b", "a") == ("b", "a")
+mx, mn = m.maxMin(x1, x2)
+assert mx is x1 and mn is x1   # (the first of two equal ones, as Python's)
+raises(TypeError, m.maxMin, 1, "a")
+assert m.strCut("hello", 1, 4) == "ell" and m.strCut("hello", -3, 99) == "llo"
+assert m.strCut("hello", 4, 1) == "" and m.strCut("héllo", -4, -1) == "éll"
+raises(TypeError, m.strCut, None, 0, 1)
+assert m.bytesCut(b"hello", 1, 4) == b"ell" and m.bytesCut(b"hello", -2, 10) == b"lo"
+assert m.strRest("hello") == "ello"
+class Attrs:
+    a = 1
+    @property
+    def bad(self):
+        raise KeyError("bad")
+assert m.attrOr(Attrs(), "a", 0) == 1 and m.attrOr(Attrs(), "zz", 7) == 7
+assert m.attrOr(Attrs(), "zz", None) is None
+raises(KeyError, m.attrOr, Attrs(), "bad", 0)
+assert m.withDefaults(1) == (1, 2, None) and m.withDefaults(1, 5) == (1, 5, None)
+assert m.withDefaults(1, 5, "c") == (1, 5, "c") and m.withDefaults(1, c=3) == (1, 2, 3)
+raises(TypeError, m.withDefaults)
+raises(TypeError, m.withDefaults, 1, 2, 3, 4)
+assert m.charUpper("abc") == "A" and m.charFmt("xyz", True) == "xDz"
+assert m.charFmt("éy", False) == "é.y" and m.charList("abc") == ["b"]
+assert m.charIs("abc", "a") and not m.charIs("abc", 97)
+assert m.charA("abc") and not m.charA("bc") and not m.charA("abd")
+assert m.bitsOf([0, 2, 3, 4]) == [False, 1, True, 3, True, 3, False, 5]
 print("fastpaths ok")

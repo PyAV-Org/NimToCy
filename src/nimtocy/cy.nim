@@ -1341,6 +1341,21 @@ proc `or`*[A, B](a: A; b: B): B = discard
   ## Python's `a or b` of two unlike values: one of them. (Of two `bool`s
   ## or two integers it is Nim's.)
 proc `and`*[A, B](a: A; b: B): B = discard
+# (a Python object with one of C's enums: an error, as Nim has no `and` of
+# an enum; the translator took it for `&` and nimc for Python's `and`. A
+# `PyDyn` has its own, else the generic `and` above takes it.)
+proc `and`*[T: enum](a: PyObject; b: T): PyObject {.error: "type mismatch: `and` of a Python object and an enum; write `cint(a) and cint(b)` for its bits".}
+proc `and`*[T: enum](a: PyDyn; b: T): PyDyn {.error: "type mismatch: `and` of a Python object and an enum; write `cint(a) and cint(b)` for its bits".}
+proc `and`*[T: enum](a: T; b: PyObject): PyObject {.error: "type mismatch: `and` of an enum and a Python object; write `cint(a) and cint(b)` for its bits".}
+proc `and`*[T: enum](a: T; b: PyDyn): PyDyn {.error: "type mismatch: `and` of an enum and a Python object; write `cint(a) and cint(b)` for its bits".}
+proc `or`*[T: enum](a: PyObject; b: T): PyObject {.error: "type mismatch: `or` of a Python object and an enum; write `cint(a) or cint(b)` for its bits".}
+proc `or`*[T: enum](a: PyDyn; b: T): PyDyn {.error: "type mismatch: `or` of a Python object and an enum; write `cint(a) or cint(b)` for its bits".}
+proc `or`*[T: enum](a: T; b: PyObject): PyObject {.error: "type mismatch: `or` of an enum and a Python object; write `cint(a) or cint(b)` for its bits".}
+proc `or`*[T: enum](a: T; b: PyDyn): PyDyn {.error: "type mismatch: `or` of an enum and a Python object; write `cint(a) or cint(b)` for its bits".}
+proc `xor`*[T: enum](a: PyObject; b: T): PyObject {.error: "type mismatch: `xor` of a Python object and an enum; write `cint(a) xor cint(b)` for its bits".}
+proc `xor`*[T: enum](a: PyDyn; b: T): PyDyn {.error: "type mismatch: `xor` of a Python object and an enum; write `cint(a) xor cint(b)` for its bits".}
+proc `xor`*[T: enum](a: T; b: PyObject): PyObject {.error: "type mismatch: `xor` of an enum and a Python object; write `cint(a) xor cint(b)` for its bits".}
+proc `xor`*[T: enum](a: T; b: PyDyn): PyDyn {.error: "type mismatch: `xor` of an enum and a Python object; write `cint(a) xor cint(b)` for its bits".}
 
 proc `+`*(a: PyObject; b: auto): PyDyn {.capi: "PyNumber_Add(#1, #2)".} = discard
 proc `-`*(a: PyObject; b: auto): PyDyn {.capi: "PyNumber_Subtract(#1, #2)".} = discard
@@ -1613,7 +1628,7 @@ macro isinstance*(x: typed; cls: untyped): untyped =
   if result.kind == nnkEmpty: result = newCall(bindSym"pyAnswer")
 template issubclass*(cls, base: untyped): bool = pyAnswer()
 proc getattr*(o: auto; name: string): PyDyn {.capi: "PyObject_GetAttr(#1, #2)".} = discard
-proc getattr*(o: auto; name: string; default: auto): PyDyn {.capiBuiltin: "getattr".} = discard
+proc getattr*(o: auto; name: string; default: auto): PyDyn {.capi: "__ntc_getattr3(#1, #2, #3)".} = discard
 proc setattr*(o: auto; name: string; value: auto) {.capi: "PyObject_SetAttr(#1, #2, #3)".} = discard
 proc hasattr*(o: auto; name: string): bool {.capi: "PyObject_HasAttrWithError(#1, #2)".} = discard
 proc delattr*(o: auto; name: string) {.capi: "PyObject_DelAttr(#1, #2)".} = discard

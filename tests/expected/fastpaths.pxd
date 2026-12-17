@@ -24,6 +24,10 @@ cdef class Tile(Plane):
     cdef double side
     cpdef double area(self)
 
+cdef enum:
+    BIT_ONE = 1
+    BIT_TWO = 2
+
 cdef Py_ssize_t _Pt_sum(Pt self)
 cdef Py_ssize_t _Pt3_zOf(Pt3 self)
 cdef Py_ssize_t _Bare_nOf(Bare self)

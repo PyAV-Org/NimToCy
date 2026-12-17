@@ -875,6 +875,49 @@ proc pyArith(n: PNode): string =
     if n[i].kind == nkHiddenCallConv and n[i].len == 2 and isPy(n[i][1].typ): return op
   ""
 
+proc isAsciiCase(s: PSym): bool
+proc fromCy(s: PSym): bool
+
+proc ucs4(e: Emitter; x: PNode): bool =
+  ## Whether `x`, a character, is a str's `Py_UCS4`: a variable that holds
+  ## one, `s[i]` of a str, or strutils' `toUpperAscii` of one.
+  if x.kind == nkSym: return x.sym.id in e.fn.ucs4
+  if x.kind == nkBracketExpr:
+    return x.len == 2 and isPy(x[0].typ) and builtinOf(x[0].typ) == "str"
+  x.kind in nkCallKinds and x.len == 2 and x[0].kind == nkSym and
+    isAsciiCase(x[0].sym) and e.ucs4(x[1])
+
+proc strChar(n: PNode): PNode =
+  ## `s[i]` of a str or a Nim string (Python's str, as the translator
+  ## writes one), where Nim boxes the character as an object: Python's
+  ## str of one character, as `s[i]` is; else nil.
+  var n = n
+  while n.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and n.len == 2: n = n[1]
+  if n.kind == nkHiddenCallConv and n.len == 2 and n[0].kind == nkSym and
+      n[0].sym.name.s == "toPy" and fromCy(n[0].sym):
+    n = n[1]   # (cy.nim's `toPy` of a character)
+  let src = if n.kind == nkBracketExpr and n.len == 2: n[0]
+            elif n.kind in nkCallKinds and n.len == 3 and n[0].kind == nkSym and
+                n[0].sym.name.s == "[]": n[1]   # (`s[^k]`, system's call)
+            else: nil
+  if src != nil and n.typ != nil and n.typ.skipTypes(abstractRange).kind == tyChar and
+      (isPy(src.typ) and builtinOf(src.typ) == "str" or
+       src.typ.skipTypes(abstractVarRange).kind == tyString):
+    return n
+  nil
+
+proc itemIndex(e: var Emitter; n: PNode): string
+
+proc strAt(e: var Emitter; src, key, n: PNode): string =
+  ## `s[i]` of a str by a C index (`^k` from its end): the character, a
+  ## `Py_UCS4`, as Cython reads it.
+  let i = e.itemIndex(key)
+  if i.len == 0: e.fail(n, "a str's character by no C index")
+  let c = e.cVar("Py_UCS4")
+  e.ln c & " = __ntc_str_at(" & e.obj(src) & ", " & i & ");"
+  e.chk(c & " == (Py_UCS4)-1 && PyErr_Occurred()", n)
+  c
+
 proc obj(e: var Emitter; n: PNode): string =
   ## `n` as a Python object, a C value boxed. (An object that Nim converts
   ## to C for a parameter, wanted as an object, is the object: Python passes
@@ -885,6 +928,14 @@ proc obj(e: var Emitter; n: PNode): string =
   if n.kind == nkSym and n.sym.id in e.fn.ucs4:
     # (a str's character, as an object: Cython's str of it)
     return e.objTmp("PyUnicode_FromOrdinal(" & e.localName(n.sym) & ")", n)
+  let sc = strChar(n)
+  if sc != nil:
+    # (`s[i]` of a str, as an object: its str of the character, as Python's
+    # and Cython's; of a Nim string, its byte's)
+    let src = if sc.kind == nkBracketExpr: sc[0] else: sc[1]
+    let c = e.expr(sc)
+    return e.objTmp("PyUnicode_FromOrdinal(" & (if isPy(src.typ): c
+      else: "(unsigned char)(" & c & ")") & ")", n)
   if pyArith(n).len > 0:
     return e.objTmp(pyArith(n) & "(" & e.obj(n[1]) & ", " & e.obj(n[2]) & ")", n)
   if n.kind == nkBracket and n.typ != nil and n.typ.skipTypes(abstractInst).kind == tyArray:
@@ -1098,6 +1149,12 @@ proc instanceCheck(e: var Emitter; n: PNode): string =
   e.ln r & " = PyObject_IsInstance(" & o & ", " & c & ");"
   e.chk(r & " < 0", n)
   r
+
+proc isAsciiCase(s: PSym): bool =
+  ## strutils' `toUpperAscii` or `toLowerAscii`, which the translator gives
+  ## Python where `std/strutils` is imported.
+  s.name.s in ["toUpperAscii", "toLowerAscii"] and s.owner != nil and
+    s.owner.kind == skModule and s.owner.name.s == "strutils"
 
 proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
   template arg(i: int): string = e.expr(n[i])
@@ -1314,8 +1371,9 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
   of mStrToStr: arg(1)
   of mCharToStr:
     # (a character's str: of a str's `Py_UCS4`, or of a C `char`)
+    # (and of strutils' `toUpperAscii` or `toLowerAscii` of either, its kind)
     let c = e.expr(n[1])
-    e.objTmp("PyUnicode_FromOrdinal(" & (if n[1].kind == nkSym and n[1].sym.id in e.fn.ucs4:
+    e.objTmp("PyUnicode_FromOrdinal(" & (if e.ucs4(n[1]):
       c else: "(unsigned char)(" & c & ")") & ")", n)
   of mBoolToStr:
     e.objTmp("PyObject_Str(" & e.obj(n[1]) & ")", n)
@@ -1934,7 +1992,9 @@ proc cSlice(e: var Emitter; src, key: PNode): string =
              of "bytes": 4
              else: 0
   var n = key
-  while n.kind in {nkHiddenStdConv, nkHiddenSubConv} and n.len == 2: n = n[1]
+  while n.kind in {nkHiddenStdConv, nkHiddenSubConv} and n.len == 2 or
+      n.kind == nkStmtListExpr and n.len == 2 and n[0].kind == nkEmpty:
+    n = n[^1]   # (and the checker's `(; a ..< b)`)
   if kind == 0 or n.kind notin nkCallKinds or n.len != 3 or n[0].kind != nkSym or
       n[0].sym.name.s notin ["..", "..<"]:
     return ""
@@ -2782,6 +2842,10 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
     if s.name.s == "[]" and n.len == 3 and isPy(n[1].typ) and isPy(n.typ):
       let r = e.cSlice(n[1], n[2])
       if r.len > 0: return r
+    if s.name.s == "[]" and n.len == 3 and isPy(n[1].typ) and not isPy(n.typ) and
+        builtinOf(n[1].typ) == "str" and n.typ.skipTypes(abstractRange).kind == tyChar:
+      # (`s[^k]` of a str: its character, as `s[i]`'s)
+      return e.strAt(n[1], n[2], n)
     if s.name.s == "[]" and n.len == 3 and isPy(n[1].typ):
       # (of a `def` proc's `*args`, a tuple: Python's)
       let r = e.objTmp("PyObject_GetItem(" & e.obj(n[1]) & ", " & e.indexKey(n[2]) & ")", n)
@@ -2805,12 +2869,28 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
       let (a, b) = (e.cVar(e.cType(n.typ, n)), e.cVar(e.cType(n.typ, n)))
       e.ln a & " = " & e.expr(n[1]) & "; " & b & " = " & e.expr(n[2]) & ";"
       return "(" & a & (if s.name.s == "min": " < " else: " > ") & b & " ? " & a & " : " & b & ")"
+    if s.name.s in ["min", "max"] and n.len == 3 and isPy(n.typ):
+      # (of two objects: Python's, `a` unless `b` is past it, as Cython's)
+      let (a, b) = (e.obj(n[1]), e.obj(n[2]))
+      let r = e.cVar("int")
+      e.ln r & " = __ntc_cmp_bool(" & b & ", " & a & ", " &
+        (if s.name.s == "min": "Py_LT" else: "Py_GT") & ");"
+      e.chk(r & " < 0", n)
+      return e.objTmp("Py_NewRef(" & r & " ? " & b & " : " & a & ")", n)
     if s.name.s == "abs" and n.len == 2 and not isPy(n.typ):
       # (of a C number: C's, as Cython's; an int's wraps, as its `-` does)
       if cNumber(n.typ) == 2: return "fabs(" & e.expr(n[1]) & ")"
       let x = e.cVar(e.cType(n.typ, n))
       e.ln x & " = " & e.expr(n[1]) & ";"
       return e.castTo(n.typ, "(" & x & " < 0 ? -" & x & " : " & x & ")", n)
+    if isAsciiCase(s) and n.len == 2:
+      # (only the ASCII letters change, as Nim's do of a string's UTF-8
+      # bytes: of a str, a new one, or itself of none to change; of a
+      # character, C's)
+      let upper = if s.name.s == "toUpperAscii": "1" else: "0"
+      if isPy(n.typ):
+        return e.objTmp("__ntc_str_ascii_case(" & e.obj(n[1]) & ", " & upper & ")", n)
+      return "__ntc_char_ascii_case(" & e.expr(n[1]) & ", " & upper & ")"
     e.fail(n, "Nim's `" & s.name.s & "` (of " & m.name.s & ") has no C yet")
   var args = e.callArgs(n)
   if s.id in e.nestedOf:
@@ -3061,9 +3141,10 @@ proc expr(e: var Emitter; n: PNode): string =
         return ""
       return e.specialCall(n, s, pyMethodName(s))
     if e.dotCalled(n) and n.len >= 2 and isPy(n[1].typ) and
-        not isClass(n[1].typ):
+        not isClass(n[1].typ) and not isAsciiCase(s):
       # (`x.f()` of a Python object is its method, as the translator writes
-      # it, though Nim takes the module's `f`)
+      # it, though Nim takes the module's `f`; not of the procs of Nim's
+      # library it gives Python, which `callProc` has)
       # (with the arguments the source writes: not the defaults Nim fills
       # in, nor an empty `**kwargs`; varargs written one by one are so)
       var args: seq[DynArg]
@@ -3145,12 +3226,7 @@ proc expr(e: var Emitter; n: PNode): string =
     if isPy(n[0].typ) and not isPy(n.typ) and builtinOf(n[0].typ) == "str" and
         n.typ.skipTypes(abstractRange).kind == tyChar:
       # (`s[i]` of a str: the character, a `Py_UCS4`, as Cython reads it)
-      let i = e.itemIndex(n[1])
-      if i.len == 0: e.fail(n, "a str's character by no C index")
-      let c = e.cVar("Py_UCS4")
-      e.ln c & " = __ntc_str_at(" & e.obj(n[0]) & ", " & i & ");"
-      e.chk(c & " == (Py_UCS4)-1 && PyErr_Occurred()", n)
-      return c
+      return e.strAt(n[0], n[1], n)
     if isPy(n[0].typ):
       # (`args[i]` of `*args`)
       return e.objTmp("PySequence_GetItem(" & e.expr(n[0]) & ", " &
@@ -5473,8 +5549,17 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
   elif n == 0:
     body.add "  if (__ntc_unlikely((__ntc_kwnames || __ntc_nargs != 0) && " & parse & ")) goto __ntc_Lerr;"
   else:
-    body.add "  if (__ntc_likely(!__ntc_kwnames && __ntc_nargs == " & $n & ")) {"
-    for i in 0 ..< n: body.add "    __ntc_a[" & $i & "] = __ntc_args[" & $i & "];"
+    # (positional arguments only, a default's missing: at once, as Cython
+    # takes them)
+    let req = required.join
+    var nreq = req.find('0')
+    if nreq < 0 or '1' in req[nreq .. ^1]: nreq = n   # (a default before none)
+    body.add "  if (__ntc_likely(!__ntc_kwnames && " &
+      (if nreq == n: "__ntc_nargs == " & $n
+       else: "__ntc_nargs >= " & $nreq & " && __ntc_nargs <= " & $n) & ")) {"
+    for i in 0 ..< nreq: body.add "    __ntc_a[" & $i & "] = __ntc_args[" & $i & "];"
+    for i in nreq ..< n:
+      body.add "    __ntc_a[" & $i & "] = __ntc_nargs > " & $i & " ? __ntc_args[" & $i & "] : NULL;"
     body.add "  } else if (__ntc_unlikely(" & parse & ")) goto __ntc_Lerr;"
   body.add conv
   if e.run.isCpdef(s): args.add "1"
