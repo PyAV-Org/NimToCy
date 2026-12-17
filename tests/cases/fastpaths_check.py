@@ -221,4 +221,10 @@ class S(str):
         return True
     __hash__ = str.__hash__
 assert m.modeOf(S("q")) == 1
+t = m.tile(3.0)
+assert t.area() == 9.0 and m.areaOf(t) == 9.0 and m.Plane().area() == 0.0
+class Tile2(m.Tile):
+    def area(self):
+        return 7.0
+assert m.areaOf(Tile2()) == 7.0
 print("fastpaths ok")

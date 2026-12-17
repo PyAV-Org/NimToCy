@@ -109,6 +109,7 @@ type
     classes: seq[ClassInfo]             ## (each after its base, once linked)
     slotOf: Table[int, (ClassInfo, int)]  ## a method's class's slot, by id
     quiet*: HashSet[int]   ## methods that never raise, as their slot's one says
+    cpdefs: HashSet[int]   ## methods Python calls too: a cpdef one's overrides
     deps: Table[string, seq[string]]   ## the run's modules each one imports
     methodProcs: seq[PSym]              ## their procs that may be methods
 
@@ -1650,7 +1651,7 @@ proc classMethodCall(e: var Emitter; n: PNode; c: ClassInfo): string =
     let t = params[j + 1].typ
     if isPy(t) or isPy(a.typ) == false: args.add e.expr(a)
     else: args.add e.unboxed(t, e.obj(a), n)
-  if isCpdef(impl): args.add "0"
+  if e.run.isCpdef(impl): args.add "0"
   let home = e.homeFile(impl)
   let f = if home == e.ownFile: e.procName(impl) else: e.importedProc(impl, home)
   let r = e.resultOf(f & "(" & args.join(", ") & ")", impl, n)
@@ -2648,7 +2649,7 @@ proc methodCall(e: var Emitter; n: PNode; s: PSym): string =
   var args = @[self]
   for j in 2 ..< n.len:
     if not isMarker(n[j].typ): args.add e.expr(n[j])
-  if isCpdef(s): args.add "0"
+  if e.run.isCpdef(s): args.add "0"
   e.resultOf("((struct __ntc_vt_" & intro.mang & " *)" & vtab(intro, self) &
     ")->" & slotName(intro.slots[i]) & "(" & args.join(", ") & ")", s, n)
 
@@ -4773,7 +4774,7 @@ proc signature(e: var Emitter; s: PSym; name: string; names = true): string =
     params.add e.decl(p.typ, pn, t.n[i]).strip
   if s.id in e.nestedOf:
     params.add(if names: "PyObject *__ntc_env" else: "PyObject *")   # (closures.nim)
-  if isCpdef(s):
+  if e.run.isCpdef(s):
     # (1 where it is called as Python's: no subclass's is looked for)
     params.add(if names: "int __ntc_skip" else: "int")
   let ret = t.returnType
@@ -4818,7 +4819,7 @@ proc findFallible(e: var Emitter; procs: seq[PSym]; groups: seq[seq[PSym]]) =
       calls.mgetOrPut(s.id, @[]).add g
   for s in procs:
     if noRaise(s): continue
-    if touchesPython(s.ast[bodyPos]) or isCpdef(s): e.fallible.incl s.id
+    if touchesPython(s.ast[bodyPos]) or e.run.isCpdef(s): e.fallible.incl s.id
     var acc: seq[PSym]
     callees(s.ast[bodyPos], acc)
     calls.mgetOrPut(s.id, @[]).add acc
@@ -5106,7 +5107,7 @@ proc emitProc(e: var Emitter; s: PSym) =
       e.pop
   elif not e.fn.ret.isVoid:
     e.declareLocal(e.fn.resultSym, nil, s.ast)
-  if isCpdef(s):
+  if e.run.isCpdef(s):
     e.protos.add "static PyObject *" & name.replace("__ntc_f_", "__ntc_w_") &
       "(PyObject *, PyObject *const *, Py_ssize_t, PyObject *);"
     e.overrideCheck(s)
@@ -5476,7 +5477,7 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
     for i in 0 ..< n: body.add "    __ntc_a[" & $i & "] = __ntc_args[" & $i & "];"
     body.add "  } else if (__ntc_unlikely(" & parse & ")) goto __ntc_Lerr;"
   body.add conv
-  if isCpdef(s): args.add "1"
+  if e.run.isCpdef(s): args.add "1"
   let call = name & "(" & args.join(", ") & ")"
   let fallible = s.id in e.fallible
   # (an error of the body has its traceback already)
@@ -5729,7 +5730,7 @@ proc finish*(e: var Emitter): string =
     elif e.staticOf(s)[0] != nil and (s.hasPragma(["def", "py", "cpdef"]) or
         specialName(s).len > 0):
       e.emitWrapper(s)   # (a static or class method of its class's)
-    elif s.hasPragma(["def", "py", "cpdef"]): e.emitWrapper(s)
+    elif s.hasPragma(["def", "py", "cpdef"]) or e.run.isCpdef(s): e.emitWrapper(s)
     elif s.name.s in ["=cinit", "=init"] and e.methodClass(s) != nil:
       e.emitWrapper(s, register = false)   # (what the type's slots call)
   for c in e.classes: e.emitClass(c)

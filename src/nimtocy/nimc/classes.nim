@@ -532,9 +532,10 @@ proc vtab(c: ClassInfo; o: string): string =
 
 proc slotName(s: PSym): string = "m_" & mangle(s.name.s)
 
-proc isCpdef(s: PSym): bool =
-  ## A `method` that Python calls too, and a subclass of Python's overrides.
-  s.kind == skMethod and s.hasPragma(["cpdef"])
+proc isCpdef(run: Run; s: PSym): bool =
+  ## A `method` that Python calls too, and a subclass of Python's overrides:
+  ## one said cpdef, or an override of one (as Cython's must be).
+  s.id in run.cpdefs
 
 proc findMethods*(run: Run) =
   ## Each class's vtable (of the run's, each after its base): its base's,
@@ -563,6 +564,8 @@ proc findMethods*(run: Run) =
       run.slotOf[s.id] = (intro, i)
       groups.mgetOrPut(c.slots[i].id, @[]).add s
   for g in groups.values:
+    if g.anyIt(it.hasPragma(["cpdef"])):
+      for s in g: run.cpdefs.incl s.id
     if g.anyIt(noRaise(it)):
       # (a slot that one says raises nothing: none of its methods does, as
       # Cython's `noexcept`; what one raises is unraisable)

@@ -334,3 +334,27 @@ def modeOf(mode: object = "r") -> cython.Py_ssize_t:
         return 2
     else:
         return 0
+
+
+@cython.cclass
+class Plane:
+    @cython.ccall
+    def area(self) -> cython.double:
+        return 0.0
+
+
+@cython.cclass
+class Tile(Plane):
+    @cython.ccall
+    def area(self) -> cython.double:
+        return self.side * self.side
+
+
+def tile(side: cython.double):
+    result: Tile = Tile()
+    result.side = side
+    return result
+
+
+def areaOf(p: Plane) -> cython.double:
+    return p.area()

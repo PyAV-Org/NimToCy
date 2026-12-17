@@ -175,3 +175,19 @@ proc keyedOf(f: PyObject): PyObject {.def.} =
   d["zz"]
 proc modeOf(mode: PyObject = "r"): int {.def.} =
   if mode == "w": 1 elif mode == "r": 2 else: 0
+
+# an override of a cpdef method: cpdef too, as Cython requires (a Python
+# call of it finds its own, and Nim's call a Python subclass's)
+type
+  Plane* = ref object of RootObj
+  Tile* = ref object of Plane
+    side: cdouble
+
+method area(self: Plane): cdouble {.cpdef, base.} = 0.0
+method area(self: Tile): cdouble = self.side * self.side
+
+proc tile(side: cdouble): Tile {.def.} =
+  result = Tile()
+  result.side = side
+
+proc areaOf(p: Plane): cdouble {.def.} = p.area()

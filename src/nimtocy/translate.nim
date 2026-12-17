@@ -1823,6 +1823,19 @@ proc collectProc(t: var Translator; n: PNode; pushed: Table[string, PNode];
   if info.isProperty or info.isSetter or info.isIter:
     if info.flavor == pfCdef and "cpdef" notin pr and owner != nil:
       info.flavor = pfDef
+  if owner != nil and n.kind == nkMethodDef and "base" notin pr and
+      info.flavor == pfCdef:
+    # (an override of a cpdef method is one too, as Cython requires)
+    var base = owner.base
+    while base.len > 0:
+      let ti = if base in t.types: t.types[base]
+               else: t.foreignTypes.getOrDefault(base)
+      if ti == nil: break
+      if ti.methods.anyIt(norm(it.nimName) == norm(info.nimName) and
+          it.flavor == pfCpdef and not it.isSetter):
+        info.flavor = pfCpdef
+        break
+      base = ti.base
   var asFunction = false
   if owner != nil and n.kind != nkMethodDef and info.extern == nil and
       not (info.isStatic or info.isClassMethod):

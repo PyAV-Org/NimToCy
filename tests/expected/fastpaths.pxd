@@ -17,6 +17,13 @@ cdef class Sized:
 cdef class Sized2(Sized):
     cdef Py_ssize_t m
 
+cdef class Plane:
+    cpdef double area(self)
+
+cdef class Tile(Plane):
+    cdef double side
+    cpdef double area(self)
+
 cdef Py_ssize_t _Pt_sum(Pt self)
 cdef Py_ssize_t _Pt3_zOf(Pt3 self)
 cdef Py_ssize_t _Bare_nOf(Bare self)
