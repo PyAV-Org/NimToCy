@@ -1180,6 +1180,79 @@ static PyObject *__ntc_divmod_ll(PyObject *o, long long c, int mod) {
   return r;
 }
 
+/* std/algorithm's procs of a Python object (see cyalgorithm.nim); an order
+   is Nim's SortOrder, 0 for Descending */
+/* a.sort(reverse=True) as Python sorts it: reversed, sorted and reversed
+   again, so that equal items keep their order */
+static int __ntc_list_sort(PyObject *l, int ascending) {
+  if (ascending) return PyList_Sort(l);
+  if (PyList_Reverse(l) < 0 || PyList_Sort(l) < 0) return -1;
+  return PyList_Reverse(l);
+}
+
+static PyObject *__ntc_sorted(PyObject *o, int ascending) {
+  PyObject *l = PySequence_List(o);
+  if (l && __ntc_list_sort(l, ascending) < 0) Py_CLEAR(l);
+  return l;
+}
+
+static PyObject *__ntc_reversed(PyObject *o) {
+  PyObject *l = PySequence_List(o);
+  if (l && PyList_Reverse(l) < 0) Py_CLEAR(l);
+  return l;
+}
+
+/* each item <= the next (>= of Descending): 1, 0, or -1 */
+static int __ntc_is_sorted(PyObject *a, int ascending) {
+  Py_ssize_t n = PySequence_Size(a), i;
+  PyObject *x, *y;
+  int r = 1;
+  if (n < 0) return -1;
+  if (n < 2) return 1;
+  if (!(x = PySequence_GetItem(a, 0))) return -1;
+  for (i = 1; i < n && r == 1; i++) {
+    if (!(y = PySequence_GetItem(a, i))) { r = -1; break; }
+    r = PyObject_RichCompareBool(x, y, ascending ? Py_LE : Py_GE);
+    Py_DECREF(x);
+    x = y;
+  }
+  Py_DECREF(x);
+  return r;
+}
+
+/* the first index whose item is not < key (not <= key, upper), as Nim's
+   lowerBound and upperBound; -1 if it raised */
+static Py_ssize_t __ntc_bound(PyObject *a, PyObject *key, int upper) {
+  Py_ssize_t lo = 0, hi = PySequence_Size(a);
+  if (hi < 0) return -1;
+  while (lo < hi) {
+    Py_ssize_t mid = lo + (hi - lo) / 2;
+    PyObject *x = PySequence_GetItem(a, mid);
+    int r;
+    if (!x) return -1;
+    r = PyObject_RichCompareBool(x, key, upper ? Py_LE : Py_LT);
+    Py_DECREF(x);
+    if (r < 0) return -1;
+    if (r) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/* the first index whose item == key, or -1 (with no exception) */
+static Py_ssize_t __ntc_binary_search(PyObject *a, PyObject *key) {
+  Py_ssize_t i = __ntc_bound(a, key, 0), n;
+  PyObject *x;
+  int r;
+  if (i < 0) return -1;
+  n = PySequence_Size(a);
+  if (n < 0 || i >= n) return -1;
+  if (!(x = PySequence_GetItem(a, i))) return -1;
+  r = PyObject_RichCompareBool(x, key, Py_EQ);
+  Py_DECREF(x);
+  return r < 0 ? -1 : r ? i : -1;
+}
+
 static int __ntc_cmp(PyObject *a, PyObject *b, int op);
 
 /* o op c (or c op o, c_first) of an object and a C integer: an exact int

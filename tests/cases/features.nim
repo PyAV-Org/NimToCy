@@ -2,6 +2,7 @@
 ## compiled module and checks behaviour.
 
 import py/math
+import std/algorithm
 
 type
   Count = cint

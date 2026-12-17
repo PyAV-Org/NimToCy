@@ -330,7 +330,9 @@ const
 
   atomPrec = 100
 
-  stdProcs = {"strutils": @["toUpperAscii", "toLowerAscii"]}.toTable
+  stdProcs = {"strutils": @["toUpperAscii", "toLowerAscii"],
+    "algorithm": @["sorted", "reversed", "sort", "reverse", "isSorted",
+      "lowerBound", "upperBound", "binarySearch"]}.toTable
     ## the procs of Nim's library the translator gives Python, by module:
     ## each only where its module is imported, as in Nim
 
@@ -846,8 +848,8 @@ proc anyMember(t: Translator; name: string): Sym =
 proc exprCode(t: var Translator; n: PNode): string
 proc typeOfExpr(t: var Translator; n: PNode): CyType
 proc stdProc(t: var Translator; fname: string; args: seq[PNode]): string
-proc stdType(t: var Translator; k: string; arg: PNode): CyType
-proc stdCall(t: var Translator; k: string; arg: PNode): (string, int)
+proc stdType(t: var Translator; k: string; args: seq[PNode]): CyType
+proc stdCall(t: var Translator; k: string; args: seq[PNode]): (string, int)
 proc copied(t: var Translator; value: PNode; rhs: string;
             dest: CyType = nil): string
 
@@ -2534,7 +2536,7 @@ proc typeOfExpr(t: var Translator; n: PNode): CyType =
     elif m == nil and t.dotConversion(n) != nil:
       t.dotConversion(n)   # `x.cint`, a conversion
     elif t.stdProc(identText(n[1]), @[n[0]]).len > 0:
-      t.stdType(t.stdProc(identText(n[1]), @[n[0]]), n[0])
+      t.stdType(t.stdProc(identText(n[1]), @[n[0]]), @[n[0]])
     else:
       case norm(identText(n[1]))
       of "len", "high": intType
@@ -2578,8 +2580,9 @@ proc typeOfExpr(t: var Translator; n: PNode): CyType =
           norm(identText(callee[1])))
         if ti != nil: return t.resolveType(callee)
         return nil
-      if n.len == 1 and t.stdProc(identText(callee[1]), @[callee[0]]).len > 0:
-        return t.stdType(t.stdProc(identText(callee[1]), @[callee[0]]), callee[0])
+      if t.stdProc(identText(callee[1]), @[callee[0]] & n.sons[1..^1]).len > 0:
+        return t.stdType(t.stdProc(identText(callee[1]), @[callee[0]] & n.sons[1..^1]),
+          @[callee[0]] & n.sons[1..^1])
       let ti = t.typeInfoOf(t.typeOfExpr(callee[0]))
       let m = if ti != nil: t.memberOf(ti, identText(callee[1])) else: nil
       if m != nil and m.kind == syMethod: return m.typ
@@ -2588,7 +2591,7 @@ proc typeOfExpr(t: var Translator; n: PNode): CyType =
       return nil
     let name = norm(identText(callee))
     if t.stdProc(identText(callee), n.sons[1..^1]).len > 0:
-      return t.stdType(name, n[1])
+      return t.stdType(name, n.sons[1..^1])
     if name in t.ctProcs:
       let ret = t.ctProcs[name][3][0]
       return if ret.kind == nkEmpty: nil else: t.resolveType(ret)
@@ -4222,7 +4225,7 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
     else: discard
     block:
       let k = t.stdProc(field, @[n[0]])
-      if k.len > 0: return t.stdCall(k, n[0])
+      if k.len > 0: return t.stdCall(k, @[n[0]])
     # UFCS without parens: `x.foo` where `foo` is a module proc.
     if n[0].kind in {nkIdent, nkAccQuoted} and
         identText(n[0]) in t.moduleAliases:
@@ -4500,9 +4503,22 @@ proc stdProc(t: var Translator; fname: string; args: seq[PNode]): string =
   ## (nor a method of the first argument's class); else "".
   let k = norm(fname)
   if k notin t.stdNames or t.lookup(fname) != nil or k in t.pyValues or
-      args.len != 1 or args[0].kind == nkExprEqExpr:
+      args.len == 0 or args[0].kind == nkExprEqExpr:
     return ""
-  let ti = t.typeInfoOf(t.typeOfExpr(args[0]))
+  # (how many arguments it takes; an `order` may be named)
+  let counts = case k
+               of "sorted", "sort", "issorted": 1 .. 2
+               of "lowerbound", "upperbound", "binarysearch": 2 .. 2
+               else: 1 .. 1
+  if args.len notin counts: return ""
+  for i in 1 ..< args.len:
+    if args[i].kind == nkExprEqExpr and
+        not (counts.b == 2 and counts.a == 1 and norm(identText(args[i][0])) == "order"):
+      return ""
+  let ty = t.typeOfExpr(args[0])
+  if k notin ["toupperascii", "tolowerascii"] and ty != nil and ty.kind != tkPy:
+    return ""   # (std/algorithm's of an `openArray`, which Python has not)
+  let ti = t.typeInfoOf(ty)
   if ti != nil and t.memberOf(ti, fname) != nil: return ""
   k
 
@@ -4524,15 +4540,37 @@ proc isChar(t: var Translator; n: PNode): bool =
   let ty = stripConst(t.typeOfExpr(n))
   ty != nil and ty.kind in {tkPrim, tkNamed} and ty.isInt
 
-proc stdType(t: var Translator; k: string; arg: PNode): CyType =
-  ## What the proc `k` of Nim's library gives of `arg` (see `stdProc`).
+proc stdType(t: var Translator; k: string; args: seq[PNode]): CyType =
+  ## What the proc `k` of Nim's library gives of `args` (see `stdProc`).
   case k
   of "toupperascii", "tolowerascii":
-    if t.isChar(arg): ucs4Type else: strType
+    if t.isChar(args[0]): ucs4Type else: strType
+  of "sorted", "reversed": listType
+  of "issorted": boolType
+  of "lowerbound", "upperbound", "binarysearch": intType
   else: nil
 
-proc stdCall(t: var Translator; k: string; arg: PNode): (string, int) =
+proc descending(t: var Translator; args: seq[PNode]): bool =
+  ## Whether the `order` of std/algorithm's call is `Descending`: written
+  ## out, as `Ascending` or `Descending` (the default `Ascending`).
+  if args.len < 2: return false
+  var o = args[1]
+  if o.kind == nkExprEqExpr: o = o[1]
+  if o.kind == nkDotExpr and identText(o[0]) == "SortOrder": o = o[1]
+  if norm(identText(o)) == norm("Descending"): true
+  elif norm(identText(o)) == norm("Ascending"): false
+  else:
+    t.fail(o, "an `order` of std/algorithm other than `Ascending` or " &
+      "`Descending`, written out, is not done yet")
+    false
+
+proc stdHelper(t: var Translator; name, code: string) =
+  ## The module-level function `name` of the translation, once.
+  if name notin t.helpers: t.helpers[name] = code
+
+proc stdCall(t: var Translator; k: string; args: seq[PNode]): (string, int) =
   ## The call of the proc `k` of Nim's library (see `stdProc`), in Python.
+  let arg = args[0]
   case k
   of "toupperascii", "tolowerascii":
     # Only the ASCII letters change, as Nim's do of a string's UTF-8 bytes:
@@ -4551,6 +4589,57 @@ proc stdCall(t: var Translator; k: string; arg: PNode): (string, int) =
     return (t.exPrec(arg, atomPrec) & ".encode(\"utf-8\", \"surrogatepass\")." &
       (if upper: "upper" else: "lower") &
       "().decode(\"utf-8\", \"surrogatepass\")", atomPrec)
+  # std/algorithm's of a Python object, as Python has them (see
+  # cyalgorithm.nim, which nimc follows)
+  of "sorted":
+    let rev = if t.descending(args): ", reverse=True" else: ""
+    return ("sorted(" & t.ex(arg) & rev & ")", atomPrec)
+  of "reversed":
+    if isPyKind(t.typeOfExpr(arg), "list"):
+      return (t.exPrec(arg, atomPrec) & "[::-1]", atomPrec)
+    return ("list(reversed(" & t.ex(arg) & "))", atomPrec)
+  of "sort":
+    t.checkAssignable(arg)   # (as in Nim, a parameter's or a `let`'s is not changed)
+    let rev = if t.descending(args): "reverse=True" else: ""
+    return (t.exPrec(arg, atomPrec) & ".sort(" & rev & ")", atomPrec)
+  of "reverse":
+    t.checkAssignable(arg)
+    return (t.exPrec(arg, atomPrec) & ".reverse()", atomPrec)
+  of "issorted":
+    t.stdHelper("_ntc_isSorted", "@cython.cfunc\n" &
+      "def _ntc_isSorted(a: object, descending: cython.bint) -> cython.bint:\n" &
+      "    # (each item <= the next, or >= of Descending, as std/algorithm's)\n" &
+      "    i: cython.Py_ssize_t\n" &
+      "    for i in range(1, len(a)):\n" &
+      "        if not (a[i - 1] >= a[i] if descending else a[i - 1] <= a[i]):\n" &
+      "            return False\n" &
+      "    return True")
+    return ("_ntc_isSorted(" & t.ex(arg) & ", " &
+      (if t.descending(args): "True" else: "False") & ")", atomPrec)
+  of "lowerbound", "upperbound", "binarysearch":
+    t.stdHelper("_ntc_bound", "@cython.cfunc\n" &
+      "def _ntc_bound(a: object, key: object, upper: cython.bint) -> cython.Py_ssize_t:\n" &
+      "    # (the first index whose item is not < key, or not <= key of upper,\n" &
+      "    # as std/algorithm's lowerBound and upperBound)\n" &
+      "    lo: cython.Py_ssize_t = 0\n" &
+      "    hi: cython.Py_ssize_t = len(a)\n" &
+      "    mid: cython.Py_ssize_t\n" &
+      "    while lo < hi:\n" &
+      "        mid = lo + (hi - lo) // 2\n" &
+      "        if a[mid] <= key if upper else a[mid] < key:\n" &
+      "            lo = mid + 1\n" &
+      "        else:\n" &
+      "            hi = mid\n" &
+      "    return lo")
+    if k == "binarysearch":
+      t.stdHelper("_ntc_binarySearch", "@cython.cfunc\n" &
+        "def _ntc_binarySearch(a: object, key: object) -> cython.Py_ssize_t:\n" &
+        "    # (the first index whose item == key, or -1)\n" &
+        "    i: cython.Py_ssize_t = _ntc_bound(a, key, False)\n" &
+        "    return i if i < len(a) and a[i] == key else -1")
+      return ("_ntc_binarySearch(" & t.ex(arg) & ", " & t.ex(args[1]) & ")", atomPrec)
+    return ("_ntc_bound(" & t.ex(arg) & ", " & t.ex(args[1]) & ", " &
+      (if k == "upperbound": "True" else: "False") & ")", atomPrec)
   else: return ("None", atomPrec)
 
 proc callExpr(t: var Translator; n: PNode): (string, int) =
@@ -4589,9 +4678,9 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
       return (identText(recv) & "." & fname & "(" &
         t.argList(args, params, target) &
         ")", atomPrec)
-    if args.len == 0:
-      let k = t.stdProc(fname, @[recv])
-      if k.len > 0: return t.stdCall(k, recv)
+    block:
+      let k = t.stdProc(fname, @[recv] & args)
+      if k.len > 0: return t.stdCall(k, @[recv] & args)
     case norm(fname)
     of "len":
       if args.len == 0: return ("len(" & t.ex(recv) & ")", atomPrec)
@@ -4653,9 +4742,15 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
     # (Python's own builtin, which a Nim file has only when it says so)
     t.fail(callee, "`print` is not declared: write `echo`, or import " &
       "Python's with `from py/builtins import print`")
+  if norm(fname) in ["sorted", "reversed"] and t.lookup(fname) == nil and
+      norm(fname) notin t.pyValues and norm(fname) notin t.stdNames:
+    # (std/algorithm's, which a Nim file has only when it imports it, or
+    # Python's builtin, only when it says so)
+    t.fail(callee, "`" & fname & "` is not declared: import std/algorithm, or " &
+      "Python's with `from py/builtins import " & fname & "`")
   block:
     let k = t.stdProc(fname, args)
-    if k.len > 0: return t.stdCall(k, args[0])
+    if k.len > 0: return t.stdCall(k, args)
   case norm(fname)
   of "bitand", "bitor", "bitxor":
     if args.len == 2:

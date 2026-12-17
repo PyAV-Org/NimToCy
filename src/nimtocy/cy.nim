@@ -1642,8 +1642,11 @@ proc id*(x: auto): int {.capiBuiltin: "id".} = discard
 proc iter*(x: auto): PyObject {.capi: "PyObject_GetIter(#1)".} = discard
 proc next*(it: PyObject): PyDyn {.capiBuiltin: "next".} = discard
 proc next*(it: PyObject; default: auto): PyDyn {.capiBuiltin: "next".} = discard
-proc sorted*(x: auto): PyList {.capiBuiltin: "sorted".} = discard
-proc reversed*(x: auto): PyObject {.capiBuiltin: "reversed".} = discard
+proc pyBuiltinSorted*(x: auto): PyList {.capiBuiltin: "sorted".} = discard
+  ## Python's `sorted`, which `from py/builtins import sorted` names (a
+  ## Nim module has `std/algorithm`'s otherwise)
+proc pyBuiltinReversed*(x: auto): PyObject {.capiBuiltin: "reversed".} = discard
+  ## Python's `reversed`, as `pyBuiltinSorted`
 proc zip*(a: auto; rest: varargs[PyObject, toPy]): PyObject {.capiBuiltin: "zip".} = discard
 proc sum*(x: PyObject): PyDyn {.capiBuiltin: "sum".} = discard
 proc `**`*[T: SomeNumber](a: T; b: SomeNumber): T = discard

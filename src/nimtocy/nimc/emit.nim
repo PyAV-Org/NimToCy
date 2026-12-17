@@ -1451,7 +1451,7 @@ proc fromCy(s: PSym): bool =
   ## and C, which have no body: each has its C here.
   var o = s.owner
   while o != nil and o.kind != skModule: o = o.owner
-  o != nil and o.name.s == "cy"
+  o != nil and o.name.s in ["cy", "cyalgorithm"]
 
 proc pragmaArg(s: PSym; name: string): PNode =
   ## The value of the pragma `name: value` that `s` has, or nil.

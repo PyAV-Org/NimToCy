@@ -12,6 +12,7 @@ import ./parse
 
 const cySource = staticRead("cy.nim")
 const cytypesSource = staticRead("cytypes.nim")
+const cyalgorithmSource = staticRead("cyalgorithm.nim")
 
 const stubNames* = ["cpython", "cpython/buffer", "cpython/bytes", "cpython/exc",
   "cpython/memoryview", "cpython/pycapsule", "cpython/pyref", "cpython/unicode",
@@ -33,10 +34,11 @@ proc fnv1a(s: string): uint32 =
 
 proc supportDir(): string =
   ## Writes the embedded `cy.nim` and stub modules to a private temp dir.
-  var content = cySource & cytypesSource
+  var content = cySource & cytypesSource & cyalgorithmSource
   for (_, source) in stubs: content.add source
   result = getTempDir() / ("nimtocy-check-" & toHex(fnv1a(content)))
-  for (name, source) in @[("nimtocy/cy", cySource), ("nimtocy/cytypes", cytypesSource)] & @stubs:
+  for (name, source) in @[("nimtocy/cy", cySource), ("nimtocy/cytypes", cytypesSource),
+                          ("nimtocy/cyalgorithm", cyalgorithmSource)] & @stubs:
     let file = result / name & ".nim"
     if not fileExists(file) or readFile(file) != source:
       createDir(file.parentDir)
@@ -48,6 +50,31 @@ proc validModule(m: string): bool =
 const knownPyClasses = {"decimal.Decimal": "PyStdDecimal"}.toTable
   ## Python's classes whose methods cy.nim declares, by where they are
   ## imported from.
+
+const knownPyBuiltins = {"sorted": "pyBuiltinSorted",
+  "reversed": "pyBuiltinReversed"}.toTable
+  ## Python's builtins that a Nim module has of `std/algorithm` instead,
+  ## and imports with `from py/builtins import sorted`: cy.nim's, by name.
+
+proc importsAlgorithm(stmt: string): bool =
+  ## Whether the `import` or `from` statement `stmt` imports `std/algorithm`.
+  var s = stmt.multiReplace(("\n", " "), ("\t", " "))
+  let words = s.strip.splitWhitespace
+  if words.len < 2 or words[0] notin ["import", "from"]: return false
+  var at = s.find("std/")
+  while at >= 0:
+    var rest = s[at + 4 .. ^1].strip(trailing = false)
+    if rest.startsWith("["):
+      let close = rest.find(']')
+      if close > 0:
+        for m in rest[1 ..< close].split(','):
+          if m.strip.splitWhitespace.len > 0 and m.strip.splitWhitespace[0] == "algorithm":
+            return true
+    elif rest.startsWith("algorithm") and
+        (rest.len == 9 or rest[9] notin IdentChars):
+      return true
+    at = s.find("std/", at + 4)
+  false
 
 proc rewritePyImports*(source: string): (string, bool) =
   ## Python modules have no Nim declarations: for the checker,
@@ -90,12 +117,39 @@ proc rewritePyImports*(source: string): (string, bool) =
         # A class, to use as a type and (as `NamePyClass`) as a value.
         # (One of Python's own that cy.nim declares has its methods and no
         # others; any other class is a Python object.)
+        if rest[0..<at].strip == "builtins" and words[0] in knownPyBuiltins:
+          # (Python's builtin, as cy.nim declares it)
+          lets.add "template " & words[^1] & "(x: untyped): untyped = " &
+            knownPyBuiltins[words[0]] & "(x)"
+          continue
         let known = knownPyClasses.getOrDefault(
           rest[0..<at].strip.replace("/", ".") & "." & words[0], "PyObject")
         lets.add "type " & words[^1] & " = " & known & "; let " & words[^1] &
           "PyClass = PyClassOf[" & known & "]()"
       line = indent & lets.join("; ")
       changed = true
+  # `import std/algorithm`: Nim's, and cyalgorithm.nim's procs of a Python
+  # object besides, on the statement's last line.
+  var i = 0
+  while i < lines.len:
+    let body = lines[i].strip
+    if not (body.startsWith("import ") or body.startsWith("from ")):
+      inc i
+      continue
+    var stop = i
+    var stmt = lines[i]
+    while stmt.count('[') > stmt.count(']') and stop + 1 < lines.len:
+      inc stop
+      stmt.add "\n" & lines[stop]
+    if importsAlgorithm(stmt):
+      var code = lines[stop]
+      let hashPos = code.find('#')
+      let comment = if hashPos >= 0: code[hashPos .. ^1] else: ""
+      if hashPos >= 0: code = code[0 ..< hashPos]
+      lines[stop] = code.strip(leading = false) & "; import nimtocy/cyalgorithm" &
+        (if comment.len > 0: " " & comment else: "")
+      changed = true
+    i = stop + 1
   # `raise ValueError("...")`: see `pyRaised` in cy.nim. (Not a bare
   # `raise`, nor Nim's own `raise newException(...)`.)
   for line in lines.mitems:
