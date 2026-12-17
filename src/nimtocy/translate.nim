@@ -306,6 +306,9 @@ type
       ## alias of a cimported module without a Nim interface -> its root
     floatsUsed: HashSet[string]   ## `INFINITY`, `NAN`, as translated
     cpuEndianUsed: bool   ## `cpuEndian`: needs `PY_BIG_ENDIAN` (Python.h)
+    pyPaths: Table[string, string]
+      ## the names `import py/m` and `from py/m import f` give, normalized:
+      ## `m` and `m.f`, which `fastCall` knows
     fnPtrChecks: seq[(PNode, Sym, seq[string])]
       ## a proc taken as a function pointer whose type lists these raises
       ## names cimported from a module without a Nim interface (`libc`,
@@ -1431,6 +1434,7 @@ proc addImport(t: var Translator; n: PNode; path: seq[string]; alias: string) =
       t.fail(n, "missing module after py/")
       return
     t.pyImports.add "import " & mods.join(".") & asPart
+    t.pyPaths[norm(local)] = mods.join(".")
     return
   let file = t.findModule(path)
   if file.len > 0:
@@ -1520,8 +1524,17 @@ proc collectImport(t: var Translator; n: PNode) =
       t.addImport(n, path, alias)
       for name in names: t.qualified[norm(name)] = alias & "." & name
     elif path[0] == "py":
-      t.pyImports.add "from " & path[1..^1].join(".") & " import " &
-        spelled.join(", ")
+      # (a builtin by its own name is Python's without the import, which
+      # Cython then knows: its `sorted`, its `bytearray`)
+      let kept = if path.len == 2 and path[1] == "builtins":
+                   spelled.filterIt(" as " in it) else: spelled
+      if kept.len > 0:
+        t.pyImports.add "from " & path[1..^1].join(".") & " import " &
+          kept.join(", ")
+      for it in n.sons[1..^1]:
+        let (name, asName) = importName(it)
+        t.pyPaths[norm(if asName.len > 0: asName else: name)] =
+          path[1..^1].join(".") & "." & name
       for name in names: t.moduleAliases.incl name
       for it in n.sons[1..^1]:
         let (name, asName) = importName(it)
@@ -5962,12 +5975,71 @@ proc stdCall(t: var Translator; k: string; args: seq[PNode]): (string, int) =
       (if k == "upperbound": "True" else: "False") & ")", atomPrec)
   else: return ("None", atomPrec)
 
+proc fastCall(t: var Translator; n: PNode): string =
+  ## A function of Python's library that C has the same of, called with its
+  ## arguments by position (`os.fspath(x)`, `get_ident()` of `from
+  ## py/threading import get_ident`, `bytearray(n)` of a C count): C's
+  ## call, as Python's makes it. "" for any other.
+  let callee = n[0]
+  var path = ""
+  if callee.kind == nkDotExpr and callee[0].kind in {nkIdent, nkAccQuoted} and
+      t.lookup(identText(callee[0])) == nil and
+      norm(identText(callee[0])) in t.pyPaths:
+    path = t.pyPaths[norm(identText(callee[0]))] & "." & identText(callee[1])
+  elif callee.kind in {nkIdent, nkAccQuoted} and t.lookup(identText(callee)) == nil:
+    path = t.pyPaths.getOrDefault(norm(identText(callee)))
+    if path.len == 0 and identText(callee) == "bytearray": path = "builtins.bytearray"
+  if path.len == 0: return ""
+  let args = n.sons[1..^1]
+  if args.anyIt(it.kind in {nkExprEqExpr, nkExprColonExpr, nkPrefix} and
+      (it.kind != nkPrefix or identText(it[0]) in ["*", "**"])):
+    return ""
+  case path
+  of "os.fspath":
+    if args.len == 1: return "_ntc_PyOS_FSPath(" & t.ex(args[0]) & ")"
+  of "os.fsencode":
+    if args.len == 1:
+      t.helpers["_ntc_fsencode"] = "@cython.cfunc\n" &
+        "def _ntc_fsencode(x: object) -> object:\n" &
+        "    p: object = _ntc_PyOS_FSPath(x)\n" &
+        "    if isinstance(p, str):\n" &
+        "        return _ntc_PyUnicode_EncodeFSDefault(p)\n" &
+        "    return p"
+      return "_ntc_fsencode(" & t.ex(args[0]) & ")"
+  of "threading.get_ident":
+    if args.len == 0: return "_ntc_PyThread_get_thread_ident()"
+  of "weakref.ref":
+    if args.len in 1 .. 2:
+      return "_ntc_PyWeakref_NewRef(" & t.ex(args[0]) & ", " &
+        (if args.len == 2: t.ex(args[1]) else: "None") & ")"
+  of "builtins.bytearray":
+    # (of a C count, which no conversion changes: n zero bytes)
+    if args.len == 1:
+      let ty = stripConst(t.typeOfExpr(args[0]))
+      if ty != nil and ty.isInt and not isCChar(ty) and ty.kind != tkPy:
+        let (signed, _, hi) = intRange(ty)
+        if signed and hi in 1 .. 8:
+          t.helpers["_ntc_bytearray_n"] = "@cython.cfunc\n" &
+            "def _ntc_bytearray_n(n: cython.Py_ssize_t) -> bytearray:\n" &
+            "    if n < 0:\n" &
+            "        raise ValueError(\"negative count\")\n" &
+            "    r: bytearray = _ntc_PyByteArray_FromStringAndSize(cython.NULL, n)\n" &
+            "    if n > 0:\n" &
+            "        _ntc_memset(_ntc_PyByteArray_AsString(r), 0, n)\n" &
+            "    return r"
+          return "_ntc_bytearray_n(" & t.ex(args[0]) & ")"
+  else: discard
+  ""
+
 proc callExpr(t: var Translator; n: PNode): (string, int) =
   let callee = n[0]
   let args = n.sons[1..^1]
   block:
     let sc = t.seqCall(n)
     if sc[0].len > 0: return sc
+  block:
+    let fast = t.fastCall(n)
+    if fast.len > 0: return (fast, atomPrec)
   if args.len == 2 and t.systemCmp(callee) and
       args.allIt(it.kind notin {nkExprEqExpr, nkExprColonExpr}):
     return (t.nimCmp(args[0], args[1]), atomPrec)
@@ -9339,6 +9411,28 @@ proc translate*(module: PNode; filename = "input.nim"; dir = "";
     elif c.split(" as ")[^1].split(".")[^1].strip in words:
       used.add c
   var top = used
+  # (C's functions that `fastCall` writes, under names of the translator's)
+  const capi = [
+    ("PyOS_FSPath", "object _ntc_PyOS_FSPath \"PyOS_FSPath\"(object)"),
+    ("PyUnicode_EncodeFSDefault", "object _ntc_PyUnicode_EncodeFSDefault " &
+      "\"PyUnicode_EncodeFSDefault\"(object)"),
+    ("PyThread_get_thread_ident", "unsigned long _ntc_PyThread_get_thread_ident " &
+      "\"PyThread_get_thread_ident\"()"),
+    ("PyWeakref_NewRef", "object _ntc_PyWeakref_NewRef \"PyWeakref_NewRef\"(object, object)"),
+    ("PyByteArray_FromStringAndSize", "bytearray _ntc_PyByteArray_FromStringAndSize " &
+      "\"PyByteArray_FromStringAndSize\"(const char *, Py_ssize_t)"),
+    ("PyByteArray_AsString", "char *_ntc_PyByteArray_AsString " &
+      "\"PyByteArray_AsString\"(object) except NULL"),
+    ("memset", "void *_ntc_memset \"memset\"(void *, int, size_t)")]
+  var capiDecls: seq[string]
+  for (name, decl) in capi:
+    if usesWord(t.lines, "_ntc_" & name) or
+        toSeq(t.helpers.values).anyIt(("_ntc_" & name) in it.split(wordSeps)):
+      capiDecls.add "    " & decl
+  if capiDecls.len > 0:
+    if top.len > 0: top.add ""
+    top.add "cdef extern from \"Python.h\":"
+    top.add capiDecls
   if t.cpuEndianUsed:
     # `PY_BIG_ENDIAN`: Python's own macro for the build host's byte order
     # (see `nameRef`'s `cpuEndian`)

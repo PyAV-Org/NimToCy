@@ -314,4 +314,35 @@ except IndexError:
 else:
     raise AssertionError
 assert m.highChar() == [True, False, 200, 201], m.highChar()
+import os, pathlib, threading, weakref
+assert m.fsPath("a/b") == "a/b" and m.fsPath(b"a") == b"a"
+assert m.fsPath(pathlib.Path("p")) == "p"
+assert m.fsEncode("\udcff") == os.fsencode("\udcff") and m.fsEncode(b"r") == b"r"
+assert m.fsEncode(pathlib.Path("q")) == b"q"
+for f in (m.fsPath, m.fsEncode):
+    try:
+        f(3)
+    except TypeError as e:
+        assert "os.PathLike" in str(e)
+    else:
+        raise AssertionError
+assert m.threadId() == threading.get_ident()
+class Held:
+    pass
+held, log = Held(), []
+assert m.weakTo(held)() is held and m.weakTo(held) is weakref.ref(held)
+r = m.weakCalling(held, log.append)
+assert r() is held and r is not weakref.ref(held)
+del held
+assert log == [r]
+assert m.zeros(3) == bytearray(3) and m.zeros(0) == bytearray()
+assert m.zerosWide(2) == bytearray(2)
+try:
+    m.zeros(-1)
+except ValueError as e:
+    assert str(e) == "negative count"
+else:
+    raise AssertionError
+assert m.viewOf(b"ab").tobytes() == b"ab"
+assert m.sortedItems("cab") == ["a", "b", "c"] and m.sortedItems((2, 1)) == [1, 2]
 print("fastpaths ok")

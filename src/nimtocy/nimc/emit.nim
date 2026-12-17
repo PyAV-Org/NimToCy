@@ -153,6 +153,8 @@ type
       ## the classes of the run's other modules that it uses, by object id
     pyClasses: seq[PyClassInfo]       ## each after its base
     pyImports: Table[string, (string, string)]
+    pyModuleVars: Table[string, string]
+      ## the C globals of `import py/m`, each its module's name: see `fastCall`
     localPyImports: Table[string, (string, string)]   ## those in a proc: see `findPyImports`
     importedIn: HashSet[(int, string)]   ## those, by their proc's line
     autoTests: seq[string]   ## what fills `__test__`: see `autoTest`
@@ -2254,9 +2256,42 @@ proc dynArgs(e: var Emitter; n: PNode): seq[DynArg] =
     of "pyStarKwArg": result.add DynArg(kind: '%', value: e.obj(c[1]))
     else: e.fail(a, "a dynamic call's argument of no carrier")
 
+proc fastCall(e: var Emitter; f, self, name: string; args: seq[DynArg];
+              n: PNode): string =
+  ## A function of Python's library that C has the same of, called with its
+  ## arguments by position (`os.fspath(x)`, `get_ident()` of `from
+  ## py/threading import get_ident`): C's call, as Python's makes it. ""
+  ## for any other.
+  var path = ""
+  if f.len == 0 and self in e.pyModuleVars: path = e.pyModuleVars[self] & "." & name
+  elif f.startsWith("__ntc_py_"):
+    for local, (module, member) in e.pyImports:
+      if "__ntc_py_" & mangle(local) == f: path = module & "." & member
+  if path.len == 0: return ""
+  var vals: seq[string]
+  for a in args:
+    if a.kind != 'p': return ""
+    vals.add a.value
+  case path
+  of "os.fspath":
+    if vals.len == 1: return e.objTmp("PyOS_FSPath(" & vals[0] & ")", n)
+  of "os.fsencode":
+    if vals.len == 1: return e.objTmp("__ntc_fsencode(" & vals[0] & ")", n)
+  of "threading.get_ident":
+    if vals.len == 0:
+      return e.objTmp("PyLong_FromUnsignedLong(PyThread_get_thread_ident())", n)
+  of "weakref.ref":
+    if vals.len in 1 .. 2:
+      return e.objTmp("PyWeakref_NewRef(" & vals[0] & ", " &
+        (if vals.len == 2: vals[1] else: "NULL") & ")", n)
+  else: discard
+  ""
+
 proc dynCall(e: var Emitter; f, self, name: string; args: seq[DynArg];
              n: PNode): string =
   ## A call of the object `f`, or of `self`'s method `name` (`f` empty).
+  let fast = e.fastCall(f, self, name, args, n)
+  if fast.len > 0: return fast
   var plain = true
   for a in args:
     if a.kind in {'*', '%'}: plain = false
@@ -2902,9 +2937,26 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
   let builtin = pragmaArg(s, "capiBuiltin")
   if builtin != nil and builtin.kind in {nkStrLit .. nkTripleStrLit}:
     # (one of Python's builtins, called with its arguments as objects)
-    var args: seq[DynArg]
+    var items: seq[PNode]
     for i in 1 ..< n.len:
-      for a in bracketItems(n[i]): args.add DynArg(kind: 'p', value: e.pyValue(a))
+      for a in bracketItems(n[i]): items.add a
+    if items.len == 1:
+      # (of those C has the same of, its call, as Python makes it)
+      let x = unwrapArg(items[0])
+      case builtin.strVal
+      of "bytearray":
+        # (of a C count, which no conversion changes: n zero bytes)
+        if x.typ != nil and not isPy(x.typ) and
+            x.typ.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind in
+              {tyInt, tyInt8 .. tyInt64}:
+          return e.objTmp("__ntc_bytearray_n((Py_ssize_t)(" & e.expr(x) & "))", n)
+      of "memoryview":
+        return e.objTmp("PyMemoryView_FromObject(" & e.pyValue(items[0]) & ")", n)
+      of "sorted":
+        return e.objTmp("__ntc_sorted(" & e.pyValue(items[0]) & ", 1)", n)
+      else: discard
+    var args: seq[DynArg]
+    for a in items: args.add DynArg(kind: 'p', value: e.pyValue(a))
     let f = e.builtinObj(builtin.strVal, n)
     let r = e.dynCall(f, "", "", args, n)
     let ret = s.typ.returnType
@@ -6983,6 +7035,11 @@ proc emitGlobal(e: var Emitter; s: PSym) =
     e.exports.add "  if (__ntc_export(" & cstr("var " & s.name.s) & ", (void *)&" & name &
       ", " & cstr(e.cType(s.typ, s.ast)) & ") < 0) return -1;"
   e.push
+  if s.ast != nil and s.ast.kind == nkIdentDefs and s.kind == skLet and
+      s.ast[^1].kind in nkCallKinds and s.ast[^1].len == 2 and
+      s.ast[^1][0].kind == nkSym and s.ast[^1][0].sym.name.s == "pyImport" and
+      fromCy(s.ast[^1][0].sym) and s.ast[^1][1].kind in {nkStrLit .. nkTripleStrLit}:
+    e.pyModuleVars[name] = s.ast[^1][1].strVal   # (`import py/m`'s module)
   if s.ast != nil and s.ast.kind == nkIdentDefs and s.ast[^1].kind != nkEmpty:
     e.assignInto(name, s.typ, s.ast[^1])
   elif isPy(s.typ): e.setObj(name, "Py_None")

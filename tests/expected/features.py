@@ -5,7 +5,6 @@ compiled module and checks behaviour.
 
 import cython
 import math
-from builtins import print
 from typing import TypeAlias
 from cython.cimports.cpython.memoryview import PyMemoryView_FromObject, PyMemoryView_Check
 from cython.cimports.libc.string import memset

@@ -5,6 +5,9 @@ same, at its edges.
 
 import cython
 import builtins
+import os
+import weakref
+from threading import get_ident
 from cython.cimports.libc.stdbool import bool as c_bool
 from cython.cimports.libc.stdint import uint8_t, int64_t, uint64_t
 
@@ -14,6 +17,24 @@ from cython.cimports.libc.stdint import uint8_t, int64_t, uint64_t
 @cython.exceptval(check=False)
 def _ntc_abs_cython_Py_ssize_t(x: cython.Py_ssize_t) -> cython.Py_ssize_t:
     return x if x >= 0 else -x
+
+
+@cython.cfunc
+def _ntc_bytearray_n(n: cython.Py_ssize_t) -> bytearray:
+    if n < 0:
+        raise ValueError("negative count")
+    r: bytearray = _ntc_PyByteArray_FromStringAndSize(cython.NULL, n)
+    if n > 0:
+        _ntc_memset(_ntc_PyByteArray_AsString(r), 0, n)
+    return r
+
+
+@cython.cfunc
+def _ntc_fsencode(x: object) -> object:
+    p: object = _ntc_PyOS_FSPath(x)
+    if isinstance(p, str):
+        return _ntc_PyUnicode_EncodeFSDefault(p)
+    return p
 
 
 def counted(xs: list) -> cython.Py_ssize_t:
@@ -544,14 +565,14 @@ def byteLen(b: bytes) -> cython.Py_ssize_t:
 
 
 def arrAt(i: cython.Py_ssize_t) -> cython.Py_ssize_t:
-    a = bytearray(4)
+    a = _ntc_bytearray_n(4)
     a[1] = 200
     a[3] = 9
     return cython.cast(cython.Py_ssize_t, a[i])
 
 
 def arrSet(i: cython.Py_ssize_t, v: uint8_t):
-    a = bytearray(3)
+    a = _ntc_bytearray_n(3)
     a[i] = v
     a[0] += 1
     return a
@@ -565,3 +586,39 @@ def highChar():
     result.append(cython.cast(cython.Py_ssize_t, cython.cast(cython.uchar, a)))
     result.append(cython.cast(cython.Py_ssize_t, cython.cast(cython.uchar, a)) + 1)
     return result
+
+
+def fsPath(x: object):
+    return _ntc_PyOS_FSPath(x)
+
+
+def fsEncode(x: object):
+    return _ntc_fsencode(x)
+
+
+def threadId():
+    return _ntc_PyThread_get_thread_ident()
+
+
+def weakTo(x: object):
+    return _ntc_PyWeakref_NewRef(x, None)
+
+
+def weakCalling(x: object, f: object):
+    return _ntc_PyWeakref_NewRef(x, f)
+
+
+def zeros(n: cython.Py_ssize_t):
+    return _ntc_bytearray_n(n)
+
+
+def zerosWide(n: uint64_t):
+    return bytearray(n)
+
+
+def viewOf(o: object):
+    return memoryview(o)
+
+
+def sortedItems(o: object):
+    return sorted(o)

@@ -314,3 +314,19 @@ proc highChar(): PyList {.def.} =
   result.add(a <= 'a')
   result.add(ord(a))
   result.add(int(a) + 1)
+
+# Python's library where C has the same, called by position: C's call
+import py/os
+import py/weakref
+from py/builtins import sorted
+from py/threading import get_ident
+proc fsPath(x: PyObject): PyObject {.def.} = os.fspath(x)
+proc fsEncode(x: PyObject): PyObject {.def.} = os.fsencode(x)
+proc threadId(): PyObject {.def.} = get_ident()
+proc weakTo(x: PyObject): PyObject {.def.} = weakref.ref(x)
+proc weakCalling(x, f: PyObject): PyObject {.def.} = weakref.ref(x, f)
+proc zeros(n: int): PyObject {.def.} = bytearray(n)
+proc zerosWide(n: uint64): PyObject {.def.} = bytearray(n)   # (Python's)
+proc viewOf(o: PyObject): PyObject {.def.} = memoryview(o)
+proc sortedItems(o: PyObject): PyList {.def.} = sorted(o)
+

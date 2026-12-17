@@ -753,6 +753,25 @@ static PyObject *__ntc_enum_str(long long k, PyObject *const *names, long long n
 
 /* getattr(o, name, d): o's attribute, or d where it has none (an
    AttributeError's, as Python's, not another error's) */
+/* os.fsencode(x), as Python's: its path (os.fspath's), a str's encoded as
+   the file system's names are */
+static PyObject *__ntc_fsencode(PyObject *x) {
+  PyObject *p = PyOS_FSPath(x), *r;
+  if (!p || !PyUnicode_Check(p)) return p;
+  r = PyUnicode_EncodeFSDefault(p);
+  Py_DECREF(p);
+  return r;
+}
+
+/* bytearray(n) of a C count: n zero bytes, as Python's */
+static PyObject *__ntc_bytearray_n(Py_ssize_t n) {
+  PyObject *r;
+  if (n < 0) { PyErr_SetString(PyExc_ValueError, "negative count"); return NULL; }
+  r = PyByteArray_FromStringAndSize(NULL, n);
+  if (r && n > 0) memset(PyByteArray_AsString(r), 0, (size_t)n);
+  return r;
+}
+
 static PyObject *__ntc_getattr3(PyObject *o, PyObject *name, PyObject *d) {
   PyObject *r;
   int found = PyObject_GetOptionalAttr(o, name, &r);
