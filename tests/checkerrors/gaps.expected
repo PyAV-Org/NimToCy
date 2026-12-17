@@ -1,5 +1,5 @@
 gaps.nim(20, 3) Error: type mismatch: got 'cint' for 'upto' but expected 'Item = ref Item:ObjectType'
-gaps.nim(27, 32) Error: undeclared identifier: 'absent'
-gaps.nim(28, 31) Error: undeclared identifier: 'nowhere'
-gaps.nim(29, 15) Error: type mismatch
-gaps.nim(29, 26) Error: type mismatch
+gaps.nim(30, 32) Error: undeclared identifier: 'absent'
+gaps.nim(31, 31) Error: undeclared identifier: 'nowhere'
+gaps.nim(32, 15) Error: type mismatch
+gaps.nim(32, 26) Error: type mismatch

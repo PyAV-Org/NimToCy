@@ -889,42 +889,6 @@ const neverNil = ["PyStr", "PyList", "PyDict", "PyTuple", "PyListOf",
   "PyDictOf", "PyTupleOf", "PyInt", "PyFloat", "int", "float", "float64",
   "PyBytes", "PySet", "PySetOf", "PyBool", "bool", "PyKwargs"]   ## (see `pyNilOf` in cy.nim)
 
-proc scopeEdits(m: var Module) =
-  ## A name that `(a, b) = value` declares is the whole proc's, as Python's
-  ## is, where Nim's ends with the block. So a later `name = value` of such
-  ## a name is written `pyAssignOne name, value`, which declares it again
-  ## where the first is out of reach: see cy.nim.
-  let lines = m.lines
-  var edits: seq[Edit]
-  proc targets(n: PNode; names: var HashSet[string]) =
-    if n.kind == nkAsgn and n[0].kind in {nkPar, nkTupleConstr} and
-        n[0].len > 1:
-      for t in n[0]:
-        if t.kind == nkIdent: names.incl t.ident.s
-    for i in 0 ..< n.safeLen: targets(n[i], names)
-  proc assigns(n: PNode; names: HashSet[string]) =
-    if n.kind == nkAsgn and n[0].kind == nkIdent and n[0].ident.s in names:
-      let (l, c) = (lineOf(n[0]), colOf(n[0]) - 1)
-      if l in 1 .. lines.len:
-        let line = lines[l - 1]
-        var eq = c + n[0].ident.s.len
-        while eq < line.len and line[eq] == ' ': inc eq
-        if line.continuesWith(n[0].ident.s, c) and eq < line.len and
-            line[eq] == '=' and (eq + 1 >= line.len or line[eq + 1] != '='):
-          edits.add (l, c, 0, "pyAssignOne ")
-          edits.add (l, eq, 1, ",")
-    for i in 0 ..< n.safeLen: assigns(n[i], names)
-  proc routines(n: PNode) =
-    if n.kind in {nkProcDef, nkFuncDef, nkMethodDef, nkIteratorDef} and
-        n[bodyPos].kind != nkEmpty:
-      var names: HashSet[string]
-      targets(n[bodyPos], names)
-      if names.len > 0: assigns(n[bodyPos], names)
-    else:
-      for i in 0 ..< n.safeLen: routines(n[i])
-  routines(m.tree)
-  m.edits.add edits
-
 proc callbackEdits(mods: var seq[Module]) =
   ## A proc that is handed on as a value (`ctx.callback = interrupt_cb`,
   ## `avio_alloc_context(..., pyio_read, ...)`) is a C function, as each is
@@ -2571,7 +2535,6 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
     fstringEdits(mods[^1])
     unpackEdits(mods[^1])
     genericDotEdits(mods[^1])
-    scopeEdits(mods[^1])
   block:
     # (`type T = object`, with no base: a struct of C)
     var structs: HashSet[string]

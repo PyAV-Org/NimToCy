@@ -7203,7 +7203,13 @@ proc checkAssignable(t: var Translator; target: PNode) =
       if n.len != 1: return
       n = n[0]
     of nkTupleConstr:
-      for it in n: t.checkAssignable(it)
+      for it in n:
+        if it.kind in {nkIdent, nkAccQuoted} and identText(it) != "_" and
+            t.fn.active and t.lookup(identText(it)) == nil:
+          # (Python's would declare it; Nim's must be declared already)
+          t.fail(it, "`" & identText(it) & "` is no variable to assign: " &
+            "declare it first, as Nim needs (`var " & identText(it) & ": PyObject`)")
+        else: t.checkAssignable(it)
       return
     else: return
 

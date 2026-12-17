@@ -61,8 +61,11 @@ proc pair(): (cint, PyStr) =
   return (cint(1), "a")
 
 proc spread(d: PyDict; n: csize_t; word: PyStr): PyTuple {.def.} =
-  ## `(a, b) = value` declares the names that are new.
+  ## `(a, b) = value` assigns each, as Nim's does: each is declared first.
   var size: cint = 0
+  var kind: PyObject
+  var count: cint
+  var name: PyStr
   (size, kind) = d["key"]
   (count, name) = pair()
   let order = (2, 0, 1, *range(3, n))
@@ -122,8 +125,9 @@ proc sized(n: cuint, kind: PyStr): PyObject =
   return kind
 
 proc scoped*(name: PyStr, table: PyDictOf[PyStr, (cuint, PyStr)]): PyObject =
-  # a name `(a, b) = value` declares is the whole proc's, as Python's is
+  # (each of `(a, b) = value` declared first, as Nim needs)
   var width: cuint
+  var kind: PyObject
   if name in table:
     (width, kind) = table[name]
     return sized(width, kind)

@@ -1100,9 +1100,9 @@ proc pyUnpackedOf*(x: PyObject; n: static int): PyTuple = discard
 
 macro pyAssignEach*(targets, value: untyped): untyped =
   ## `(a, b) = value`, which the checker writes as `pyAssignEach (a, b), value`:
-  ## a name that cannot be assigned (one not declared yet, a parameter) is
-  ## declared by it, as Python's is. Of a
-  ## tuple, each takes its item; of any other object, what it gives.
+  ## of a tuple, each takes its item; of any other object, what it gives.
+  ## Each name must be a variable already, as in Nim (Python's would
+  ## declare a new one).
   result = newStmtList()
   let whole = genSym(nskLet, "unpacked")
   # (of an object: a tuple of exactly as many items, which each target reads)
@@ -1117,30 +1117,18 @@ macro pyAssignEach*(targets, value: untyped): untyped =
     # (`whole[i]` made here, not by `quote`, which binds `[]` to this
     # module's: a Nim tuple's item is then Nim's, a C value)
     let item = nnkBracketExpr.newTree(whole, newLit(i))
-    if t.kind == nnkIdent:
-      let fresh = quote do:
-        when not compiles((`t` = default(typeof(`t`)))):
-          when `whole` is tuple:
-            var `t` = `item`
-          else:
-            var `t`: PyDyn
-      result.add fresh
-    result.add nnkAsgn.newTree(t, item)
-
-macro pyAssignOne*(target, value: untyped): untyped =
-  ## `name = value`, which the checker writes as `pyAssignOne name, value`
-  ## for a name that `(a, b) = value` declares elsewhere in the proc: where
-  ## that one is out of reach (Nim's ends with its block, Python's with the
-  ## proc), the name is declared here, of its value's type.
-  let fresh = nnkVarSection.newTree(
-    nnkIdentDefs.newTree(target, newEmptyNode(), value))
-  fresh.copyLineInfo(value)
-  fresh[0].copyLineInfo(value)
-  let plain = nnkAsgn.newTree(target, value)
-  plain.copyLineInfo(target)
-  result = quote do:
-    when compiles((`target` = default(typeof(`target`)))): `plain`
-    else: `fresh`
+    if t.kind == nnkIdent and not t.eqIdent("_"):
+      let msg = "`" & $t & "` is no variable to assign: declare it first, " &
+        "as Nim needs (`var " & $t & ": PyObject`)"
+      let err = nnkPragma.newTree(nnkExprColonExpr.newTree(ident"error", newLit(msg)))
+      err.copyLineInfo(t)
+      let asgn = nnkAsgn.newTree(t, item)
+      let check = quote do:
+        when compiles((`t` = default(typeof(`t`)))): `asgn`
+        else: `err`
+      result.add check
+    elif t.kind == nnkIdent: discard   # (`_`: the item is not kept)
+    else: result.add nnkAsgn.newTree(t, item)
 
 # --- Python classes ---------------------------------------------------------
 

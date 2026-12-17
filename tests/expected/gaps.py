@@ -131,8 +131,11 @@ def pair() -> tuple[cython.int, str]:
 
 
 def spread(d: dict, n: cython.size_t, word: str):
-    """`(a, b) = value` declares the names that are new."""
+    """`(a, b) = value` assigns each, as Nim's does: each is declared first."""
     size: cython.int = 0
+    kind: object = None
+    count: cython.int = 0
+    name: str = ""
     (size, kind) = d["key"]
     (count, name) = pair()
     order = (2, 0, 1, *range(3, n))
@@ -194,6 +197,7 @@ def sized(n: cython.uint, kind: str) -> object:
 @cython.cfunc
 def scoped(name: str, table: dict[str, tuple[cython.uint, str]]) -> object:
     width: cython.uint = 0
+    kind: object = None
     if name in table:
         (width, kind) = table[name]
         return sized(width, kind)

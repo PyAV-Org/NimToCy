@@ -1,0 +1,1 @@
+tuple_targets.nim(6, 9) Error: `b` is no variable to assign: declare it first, as Nim needs (`var b: PyObject`)

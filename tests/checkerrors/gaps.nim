@@ -23,6 +23,9 @@ proc pair(): (cint, PyStr) =
   return (cint(1), "a")
 
 proc wrong(o: Other; os: PyListOf[Other]; d: PyDict): cint {.def.} =
+  var count: cint
+  var name: PyStr
+  var size, kind: PyObject
   (count, name) = pair()
   let order = (2, 0, *absent)
   (size, kind) = nowhere
