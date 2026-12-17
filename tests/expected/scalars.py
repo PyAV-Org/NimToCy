@@ -2,10 +2,75 @@
 """Procs of C's numbers, called from Python."""
 
 import cython
+from cython.cimports.cpython.mem import PyMem_Free, PyMem_Calloc, PyMem_Realloc
 from cython.cimports.libc.string import memset
 from cython.cimports.libc.stdbool import bool as c_bool
 from cython.cimports.libc.stdint import int8_t, uint8_t, int16_t, uint16_t, int32_t, uint32_t, int64_t, uint64_t, PTRDIFF_MIN, PTRDIFF_MAX
 from cython.cimports.libc.math import hypot as _ntc_hypot, log as _ntc_log, pow as _ntc_pow, sqrt as _ntc_sqrt, sqrtf as _ntc_sqrtf, atan2 as _ntc_atan2, round as _ntc_round, roundf as _ntc_roundf, sinf as _ntc_sinf
+
+
+@cython.cclass
+class _ntc_Seq_char:
+    """Nim's `seq[cython.uchar]`: a length, a capacity and the items."""
+
+    def __dealloc__(self):
+        PyMem_Free(self.data)
+
+
+@cython.cfunc
+def _ntc_seq_new_char(n: cython.Py_ssize_t) -> _ntc_Seq_char:
+    s: _ntc_Seq_char = _ntc_Seq_char.__new__(_ntc_Seq_char)
+    if n < 0:
+        raise ValueError("a seq's length is " + str(n))
+    s.data = cython.cast(cython.pointer[cython.uchar], PyMem_Calloc(n if n > 0 else 1, cython.sizeof(cython.uchar)))
+    if s.data == cython.NULL:
+        raise MemoryError()
+    s.n = n
+    s.cap = n if n > 0 else 1
+    return s
+
+
+@cython.cfunc
+@cython.exceptval(-1, check=False)
+def _ntc_seq_reserve_char(s: _ntc_Seq_char, need: cython.Py_ssize_t) -> cython.int:
+    cap: cython.Py_ssize_t = s.cap * 2
+    p: cython.p_void
+    if need <= s.cap:
+        return 0
+    if cap < need:
+        cap = need
+    p = PyMem_Realloc(s.data, cap * cython.sizeof(cython.uchar))
+    if p == cython.NULL:
+        raise MemoryError()
+    s.data = cython.cast(cython.pointer[cython.uchar], p)
+    s.cap = cap
+    return 0
+
+
+@cython.cfunc
+@cython.inline
+@cython.exceptval(-1, check=False)
+def _ntc_seq_add_char(s: _ntc_Seq_char, v: cython.uchar) -> cython.int:
+    if s.n == s.cap:
+        _ntc_seq_reserve_char(s, s.n + 1)
+    s.data[s.n] = v
+    s.n += 1
+    return 0
+
+
+@cython.cfunc
+def _ntc_seq_of_char(o: object) -> _ntc_Seq_char:
+    s: _ntc_Seq_char = _ntc_seq_new_char(0)
+    x: cython.uchar
+    for x in o:
+        _ntc_seq_add_char(s, x)
+    return s
+
+
+@cython.cfunc
+def _ntc_seq_list_char(s: _ntc_Seq_char) -> list:
+    i: cython.Py_ssize_t
+    return [s.data[i] for i in range(s.n)]
 
 
 @cython.cfunc
@@ -179,8 +244,36 @@ def rounded(x: cython.double):
     return (_ntc_round(x), cython.cdiv(_ntc_round(x * 100.0), 100.0))
 
 
-def chars(n: cython.Py_ssize_t, c: cython.char):
+def chars(n: cython.Py_ssize_t, c: cython.uchar):
     s = chr(cython.cast(cython.uchar, n)) + chr(cython.cast(cython.uchar, c))
     s += chr(cython.cast(cython.uchar, n + 1))
     s += "z"
-    return (cython.cast(cython.char, n), cython.cast(cython.char, n) == ord('A'), s + chr(cython.cast(cython.uchar, c)))
+    return (cython.cast(cython.uchar, n), cython.cast(cython.uchar, n) == ord('A'), s + chr(cython.cast(cython.uchar, c)))
+
+
+@cython.cclass
+class Glyph:
+    pass
+
+
+def glyph(n: cython.Py_ssize_t):
+    result: Glyph = Glyph()
+    result.c = cython.cast(cython.uchar, n)
+    return result
+
+
+def charOrd(c: cython.uchar = cython.cast(cython.uchar, 250)) -> cython.Py_ssize_t:
+    return cython.cast(cython.Py_ssize_t, cython.cast(cython.uchar, c))
+
+
+@cython.cfunc
+def _ntc_charSeq() -> _ntc_Seq_char:
+    return _ntc_seq_of_char((ord('a'), 200))
+
+
+def charSeq():
+    return _ntc_seq_list_char(_ntc_charSeq())
+
+
+def highChar(c: cython.uchar) -> c_bool:
+    return cython.cast(cython.uchar, c) > cython.cast(cython.uchar, ord('z'))

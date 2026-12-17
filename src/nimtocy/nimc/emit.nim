@@ -6718,8 +6718,11 @@ proc unbox(e: var Emitter; t: PType; o, dst, fail: string; n: PNode): string =
   let ct = e.cType(t, n)
   case kindOf(t)
   of kInt:
-    "__NTC_AS_INT(" & (if ct.startsWith("enum "): "long long" else: ct) & ", " & o & ", " &
-      dst & ", " & fail & ");"
+    let it = if ct.startsWith("enum "): "long long"
+             elif t.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind == tyChar:
+               "unsigned char"   # (0 .. 255, as Nim's, and as `box` makes it)
+             else: ct
+    "__NTC_AS_INT(" & it & ", " & o & ", " & dst & ", " & fail & ");"
   of kFloat:
     "{ double __ntc_d = PyFloat_AsDouble(" & o & "); if (__ntc_d == -1 && " &
       "PyErr_Occurred()) " & fail & "; " & dst & " = (" & ct & ")__ntc_d; }"

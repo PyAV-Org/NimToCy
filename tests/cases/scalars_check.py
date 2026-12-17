@@ -62,6 +62,16 @@ assert r[3] == -2.0 + 2.0 and abs(r[4] - 2.0) < 1e-6
 assert s.rounded(2.5) == (3.0, 2.5) and s.rounded(-2.5) == (-3.0, -2.5)
 assert s.rounded(2.675) == (3.0, 2.68) and s.rounded(0.5)[0] == 1.0
 assert s.chars(65, 66) == (65, True, "ABBzB")
-assert s.chars(200, 66) == (-56 if s.chars(200, 66)[0] < 0 else 200, False,
-                            "\xc8B\xc9zB")
+assert s.chars(200, 66) == (200, False, "\xc8B\xc9zB")
+g = s.glyph(200)
+assert g.c == 200
+g.c = 255
+assert g.c == 255 and s.charOrd(g.c) == 255 and s.charOrd() == 250
+for bad in (-1, 256):
+    try:
+        s.charOrd(bad)
+        raise AssertionError(bad)
+    except OverflowError:
+        pass
+assert s.charSeq() == [97, 200] and s.highChar(200) and not s.highChar(65)
 print("scalars: all checks passed")

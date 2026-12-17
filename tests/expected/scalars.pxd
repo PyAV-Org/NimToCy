@@ -6,3 +6,12 @@ cdef extern from "Python.h":
 cdef struct Pair:
     Py_ssize_t a
     double b
+
+cdef class Glyph:
+    cdef public unsigned char c
+
+cdef class _ntc_Seq_char:
+    cdef Py_ssize_t n, cap
+    cdef unsigned char *data
+
+cdef _ntc_Seq_char _ntc_charSeq()

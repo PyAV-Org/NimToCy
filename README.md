@@ -170,7 +170,8 @@ Not supported yet: `mitems` and `mpairs`, a `seq` field or a module's `seq`, a `
 | `int` / `uint` | `Py_ssize_t` / `size_t` | `cython.Py_ssize_t` / `cython.size_t` |
 | `cint`, `cuint`, `clong`, `clonglong`, `cuchar`, ... | the C type | `cython.int`, `cython.longlong`, ... |
 | `int8`, `uint8`, `int16`, ... `uint64` | `int8_t`, `uint8_t`, `int16_t`, ... `uint64_t` (cimported from `libc.stdint` automatically) | the same |
-| `float`/`float64`, `float32`, `char` | `double`, `float`, `char` | `cython.double`, ... |
+| `float`/`float64`, `float32` | `double`, `float` | `cython.double`, `cython.float` |
+| `char` | `unsigned char`: `0 .. 255` to Python, as Nim's `ord` has it; C's `char` where a pointer or array holds it (a `cstring`'s) | `cython.uchar` |
 | `bool` | C99 `bool`, as `c_bool` (cimported from `libc.stdbool` automatically) | `c_bool` |
 | `bint` | `bint` (a C `int`) | `cython.bint` |
 | `ptr T`, `pointer`, `cstring` | `T *`, `void *`, `char *` | `cython.pointer[T]` |

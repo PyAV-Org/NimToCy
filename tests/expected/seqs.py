@@ -385,7 +385,7 @@ def _ntc_seq_str_double(s: _ntc_Seq_double) -> str:
 
 @cython.cclass
 class _ntc_Seq_char:
-    """Nim's `seq[cython.char]`: a length, a capacity and the items."""
+    """Nim's `seq[cython.uchar]`: a length, a capacity and the items."""
 
     def __dealloc__(self):
         PyMem_Free(self.data)
@@ -396,7 +396,7 @@ def _ntc_seq_new_char(n: cython.Py_ssize_t) -> _ntc_Seq_char:
     s: _ntc_Seq_char = _ntc_Seq_char.__new__(_ntc_Seq_char)
     if n < 0:
         raise ValueError("a seq's length is " + str(n))
-    s.data = cython.cast(cython.pointer[cython.char], PyMem_Calloc(n if n > 0 else 1, cython.sizeof(cython.char)))
+    s.data = cython.cast(cython.pointer[cython.uchar], PyMem_Calloc(n if n > 0 else 1, cython.sizeof(cython.uchar)))
     if s.data == cython.NULL:
         raise MemoryError()
     s.n = n
@@ -419,10 +419,10 @@ def _ntc_seq_reserve_char(s: _ntc_Seq_char, need: cython.Py_ssize_t) -> cython.i
         return 0
     if cap < need:
         cap = need
-    p = PyMem_Realloc(s.data, cap * cython.sizeof(cython.char))
+    p = PyMem_Realloc(s.data, cap * cython.sizeof(cython.uchar))
     if p == cython.NULL:
         raise MemoryError()
-    s.data = cython.cast(cython.pointer[cython.char], p)
+    s.data = cython.cast(cython.pointer[cython.uchar], p)
     s.cap = cap
     return 0
 
@@ -430,7 +430,7 @@ def _ntc_seq_reserve_char(s: _ntc_Seq_char, need: cython.Py_ssize_t) -> cython.i
 @cython.cfunc
 @cython.inline
 @cython.exceptval(-1, check=False)
-def _ntc_seq_add_char(s: _ntc_Seq_char, v: cython.char) -> cython.int:
+def _ntc_seq_add_char(s: _ntc_Seq_char, v: cython.uchar) -> cython.int:
     if s.n == s.cap:
         _ntc_seq_reserve_char(s, s.n + 1)
     s.data[s.n] = v
@@ -441,7 +441,7 @@ def _ntc_seq_add_char(s: _ntc_Seq_char, v: cython.char) -> cython.int:
 @cython.cfunc
 def _ntc_seq_of_char(o: object) -> _ntc_Seq_char:
     s: _ntc_Seq_char = _ntc_seq_new_char(0)
-    x: cython.char
+    x: cython.uchar
     for x in o:
         _ntc_seq_add_char(s, x)
     return s

@@ -167,7 +167,7 @@ proc isIntLike*(t: CyType): bool =
 proc isPyObject*(t: CyType): bool =
   t != nil and t.kind in {tkPy, tkClass}
 
-proc cDecl*(t: CyType; name = ""): string
+proc cDecl*(t: CyType; name = ""; held = false): string
 
 const cythonBuiltins = ["object", "list", "dict", "set", "frozenset", "tuple",
   "str", "bytes", "bytearray", "complex", "slice", "type"]
@@ -192,17 +192,23 @@ proc cSpelling(t: CyType): string =
   elif head == "float" and not t.orNone: "double"
   else: "object"
 
-proc pyAnn*(t: CyType): string =
+proc isCharPrim*(t: CyType): bool =
+  ## Whether `t` is Nim's `char`.
+  t.kind == tkPrim and t.cName == "char" and not t.orNone
+
+proc pyAnn*(t: CyType; held = false): string =
   ## Pure-Python annotation, e.g. `cython.pointer[cython.const[lib.AVCodec]]`.
+  ## Nim's `char` is unsigned, `0 .. 255`, as Nim compares and converts it:
+  ## C's `unsigned char`, but C's `char` where memory `held` by a pointer
+  ## or an array is (a `cstring`'s, C's strings').
   result =
     case t.kind
-    of tkPtr:
-      if t.base.kind == tkFunc: "cython.pointer[" & pyAnn(t.base) & "]"
-      else: "cython.pointer[" & pyAnn(t.base) & "]"
-    of tkConst: "cython.const[" & pyAnn(t.base) & "]"
-    of tkArray: pyAnn(t.base) & "[" & t.size & "]"
-    of tkMemView: pyAnn(t.base) & (if t.contiguous: "[::1]" else: "[:]")
+    of tkPtr: "cython.pointer[" & pyAnn(t.base, true) & "]"
+    of tkConst: "cython.const[" & pyAnn(t.base, held) & "]"
+    of tkArray: pyAnn(t.base, true) & "[" & t.size & "]"
+    of tkMemView: pyAnn(t.base, true) & (if t.contiguous: "[::1]" else: "[:]")
     of tkFunc: "cython.typeof(" & cDecl(t) & ")"
+    elif not held and isCharPrim(t): "cython.uchar"
     else: t.pyName
   if t.orNone: result.add " | None"
 
@@ -214,22 +220,23 @@ proc declaredAnn*(t: CyType): string =
   if s != nil and s.kind == tkPy and cDecl(s) == "object": "object"
   else: pyAnn(t)
 
-proc cDecl*(t: CyType; name = ""): string =
-  ## C declarator for a .pxd file, e.g. `const lib.AVCodec *c_codec`.
+proc cDecl*(t: CyType; name = ""; held = false): string =
+  ## C declarator for a .pxd file, e.g. `const lib.AVCodec *c_codec`. (A
+  ## `char` as `pyAnn` has it.)
   case t.kind
   of tkPtr:
     let inner = if t.base.kind == tkArray: "(*" & name & ")" else: "*" & name
-    cDecl(t.base, inner)
+    cDecl(t.base, inner, true)
   of tkConst:
     if t.base.kind == tkPtr:
       # a const pointer: `T *const name`
       let inner = if t.base.base.kind == tkArray: "(*const " & name & ")"
                   else: "*const " & name
-      cDecl(t.base.base, inner)
-    else: "const " & cDecl(t.base, name)
-  of tkArray: cDecl(t.base, name & "[" & t.size & "]")
+      cDecl(t.base.base, inner, true)
+    else: "const " & cDecl(t.base, name, held)
+  of tkArray: cDecl(t.base, name & "[" & t.size & "]", true)
   of tkMemView:
-    let view = cDecl(t.base) & (if t.contiguous: "[::1]" else: "[:]")
+    let view = cDecl(t.base, "", true) & (if t.contiguous: "[::1]" else: "[:]")
     if name.len == 0: view else: view & " " & name
   of tkFunc:
     var ps: seq[string]
@@ -241,12 +248,13 @@ proc cDecl*(t: CyType; name = ""): string =
     cDecl(t.base, "(*" & name & ")(" & ps.join(", ") & ")") & t.size
   else:
     # (`T | None` is a Python annotation; C declarations spell `T`.)
-    let spelled = cSpelling(t)
+    let spelled = if not held and isCharPrim(t): "unsigned char"
+                  else: cSpelling(t)
     if name.len == 0: spelled else: spelled & " " & name
 
 proc `==`*(a, b: CyType): bool =
   if a.isNil or b.isNil: return a.isNil and b.isNil
-  pyAnn(a) == pyAnn(b)
+  pyAnn(a, true) == pyAnn(b, true)   # (`char` is not `unsigned char`)
 
 proc defaultValue*(t: CyType): string =
   ## Nim zero-initialises everything; this mirrors that for `result`.

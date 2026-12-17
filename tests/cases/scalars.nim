@@ -115,9 +115,22 @@ proc mathed*(x: float; y: float32): (float, float, float32, float, float32) {.de
 # int); with places, of `x * 10^p`, which makes 2.675 2.68
 proc rounded*(x: float): (float, float) {.def.} = (round(x), round(x, 2))
 
-# a `char` from `chr`, an int to Python; joined to a str, a character
+# a `char` from `chr`, an int to Python, 0 .. 255 as Nim's; joined to a
+# str, a character
 proc chars*(n: int; c: char): (char, bool, string) {.def.} =
   var s = $chr(n) & c
   s.add chr(n + 1)
   s &= 'z'
   (chr(n), chr(n) == 'A', s & c)
+
+# Nim's `char` is unsigned: Python's int of 0 .. 255 each way, in a seq, a
+# field and a default (a constant one, not one Python makes once); compared
+# as Nim compares it
+type Glyph* = ref object of RootObj
+  c* {.public.}: char
+proc glyph*(n: int): Glyph {.def.} =
+  result = Glyph()
+  result.c = chr(n)
+proc charOrd*(c: char = chr(250)): int {.def.} = ord(c)
+proc charSeq*(): seq[char] {.def.} = @['a', '\xC8']
+proc highChar*(c: char): bool {.def.} = c > 'z'

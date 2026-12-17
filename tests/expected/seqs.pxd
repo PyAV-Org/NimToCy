@@ -37,7 +37,7 @@ cdef class _ntc_Seq_c_bool:
 
 cdef class _ntc_Seq_char:
     cdef Py_ssize_t n, cap
-    cdef char *data
+    cdef unsigned char *data
 
 cdef class _ntc_Seq_Tm__:
     cdef Py_ssize_t n, cap

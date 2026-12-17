@@ -379,9 +379,9 @@ def cutAt(data: bytes, k: cython.Py_ssize_t):
 def charsAt(data: bytes, i: cython.Py_ssize_t):
     """`p[i]` of a `ptr cchar`: C's char, 0 .. 255 as Nim's"""
     p: cython.pointer[cython.char] = data
-    c: cython.char = 0
+    c: cython.uchar = 0
     c = p[i]
-    d: cython.char = ord('\x00') if i + 1 >= len(data) else p[i + 1]
+    d: cython.uchar = 0 if i + 1 >= len(data) else p[i + 1]
     result: str = f"{cython.cast(cython.Py_ssize_t, cython.cast(cython.uchar, c))},{cython.cast(cython.Py_ssize_t, cython.cast(cython.uchar, d))}"
     return result
 
@@ -578,7 +578,7 @@ def waitedFree(flag: object, spins: cython.Py_ssize_t) -> c_bool:
     p: cython.pointer[cython.char] = PyByteArray_AsString(flag)
     i: cython.Py_ssize_t = 0
     with cython.nogil:
-        while p[0] == ord('\x00') and i < spins:
+        while p[0] == 0 and i < spins:
             PyThread_get_thread_ident()
             i += 1
     return i < spins

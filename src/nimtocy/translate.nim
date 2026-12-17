@@ -2627,7 +2627,7 @@ proc intLimit(ty: CyType; high: bool): string =
         "uint32_t", "uint64_t": s.cName[0..^3].toUpperAscii
     of "Py_ssize_t", "ptrdiff_t": "PTRDIFF"
     of "size_t": "SIZE"
-    of "char": "CHAR"
+    of "char": "UCHAR"   # (Nim's, `'\0' .. '\xFF'`: see `pyAnn`)
     of "signed char": "SCHAR"
     of "unsigned char": "UCHAR"
     of "short": "SHRT"
@@ -3214,7 +3214,8 @@ proc seqType(t: var Translator; item: CyType): CyType =
   ## Nim's `seq[item]`: `_ntc_Seq_K`, a class of the module, which Python
   ## frees with its items.
   var key = ""
-  for c in cDecl(stripConst(item)):
+  # (`char`'s own: a `seq[char]` is not a `seq[byte]`, whose `$` differs)
+  for c in cDecl(stripConst(item), "", isCharPrim(stripConst(item))):
     key.add(if c in IdentChars: c else: '_')
   let name = "_ntc_Seq_" & key
   if name notin t.seqItems:
@@ -3753,8 +3754,8 @@ proc intRange(ty: CyType): (bool, int, int) =
     ty = stripConst(ty.base)
   if ty == nil or not ty.isInt: return (true, 0, 0)
   case ty.cName
-  of "char", "signed char": (true, 1, 1)
-  of "unsigned char": (false, 1, 1)
+  of "signed char": (true, 1, 1)
+  of "char", "unsigned char": (false, 1, 1)   # (Nim's `char`: see `pyAnn`)
   of "short": (true, 2, 2)
   of "unsigned short": (false, 2, 2)
   of "int": (true, 4, 4)
@@ -5172,7 +5173,10 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
   case n.kind
   of nkNilLit: (nilFor(expected), atomPrec)
   of nkCharLit:
-    ("ord(" & strLit($chr(n.intVal)).replace("\"", "'") & ")", atomPrec)
+    # (`ord('a')`, its value where it is no character Python's source shows)
+    if n.intVal in 32 .. 126:
+      ("ord(" & strLit($chr(n.intVal)).replace("\"", "'") & ")", atomPrec)
+    else: ($n.intVal, atomPrec)
   of nkUIntLit..nkUInt64Lit:
     # (an unsigned literal's value, which the parser keeps in an int64)
     ($cast[uint64](n.intVal), atomPrec)
@@ -6221,7 +6225,7 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
   of "contains": return (t.ex(args[1]) & " in " & t.exPrec(args[0], 5), 4)
   of "chr":
     # (Nim's: a `char`, which Python sees as an int, not a str)
-    return ("cython.cast(cython.char, " & t.ex(args[0]) & ")", atomPrec)
+    return ("cython.cast(cython.uchar, " & t.ex(args[0]) & ")", atomPrec)
   of "topy":
     if args.len == 1: return t.expr(args[0])
   of "inc", "dec":
@@ -8354,6 +8358,9 @@ proc evaluatedOnce(t: var Translator; n: PNode): PNode =
   ## bytearray). nil when there is none.
   case n.kind
   of nkCall, nkCommand, nkCallStrLit:
+    var called = false
+    if n.kind != nkCallStrLit and t.folded(n, called)[0]:
+      return nil   # (a constant: `chr(250)`, `ord('a') + 1`)
     if n.len == 0 or not t.namesType(n[0]): return n
     let ty = t.resolveType(n[0])
     if ty != nil and (ty.kind == tkClass or ty.kind == tkPy and
@@ -9256,7 +9263,9 @@ proc translate*(module: PNode; filename = "input.nim"; dir = "";
       decls.add ""
       decls.add "cdef class " & name & ":"
       decls.add "    cdef Py_ssize_t n, cap"
-      decls.add "    cdef " & cDecl(newPtr(item), "data")
+      # (a seq's items are Nim's, a `char` an `unsigned char`: see `pyAnn`)
+      decls.add "    cdef " & (if isCharPrim(item): "unsigned char *data"
+                               else: cDecl(newPtr(item), "data"))
     if seqAt == 0: decls.delete(0)
     if seqAt == 0 and pxd.len > 0: decls.add ""
     pxd.insert(decls, seqAt)

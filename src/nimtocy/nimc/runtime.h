@@ -103,9 +103,9 @@ typedef PyObject *(*__ntc_fastfn)(PyObject *, PyObject *const *, Py_ssize_t, PyO
    ints most, in 3.15) */
 #define __NTC_FROM_INT(T, x) \
   ((__NTC_SIGNED(T) ? sizeof(T) <= sizeof(Py_ssize_t) : sizeof(T) < sizeof(Py_ssize_t)) \
-   ? PyLong_FromSsize_t((Py_ssize_t)(x)) \
-   : __NTC_SIGNED(T) ? PyLong_FromLongLong((long long)(x)) \
-   : PyLong_FromUnsignedLongLong((unsigned long long)(x)))
+   ? PyLong_FromSsize_t((Py_ssize_t)(T)(x)) \
+   : __NTC_SIGNED(T) ? PyLong_FromLongLong((long long)(T)(x)) \
+   : PyLong_FromUnsignedLongLong((unsigned long long)(T)(x)))
 #define __NTC_FROM_LL(x) __NTC_FROM_INT(long long, x)
 #define __NTC_FROM_ULL(x) __NTC_FROM_INT(unsigned long long, x)
 
@@ -224,12 +224,23 @@ static int __ntc_as_ull(PyObject *o, size_t size, unsigned long long *out, const
   PyObject *idx;
   idx = PyNumber_Index(o);   /* (a float is refused here) */
   if (!idx) return -1;
+  {
+    /* (a negative value, as Cython words it, and not a large one) */
+    int ovf = 0;
+    long long s = PyLong_AsLongLongAndOverflow(idx, &ovf);
+    if (s == -1 && PyErr_Occurred()) { Py_DECREF(idx); return -1; }
+    if (ovf < 0 || (ovf == 0 && s < 0)) {
+      Py_DECREF(idx);
+      PyErr_Format(PyExc_OverflowError, "can't convert negative value to %s", tname);
+      return -1;
+    }
+  }
   v = PyLong_AsUnsignedLongLong(idx);
   Py_DECREF(idx);
   if (v == (unsigned long long)-1 && PyErr_Occurred()) {
     if (PyErr_ExceptionMatches(PyExc_OverflowError)) {
       PyErr_Clear();
-      PyErr_Format(PyExc_OverflowError, "can't convert negative value to %s, or value too large", tname);
+      PyErr_Format(PyExc_OverflowError, "value too large to convert to %s", tname);
     }
     return -1;
   }

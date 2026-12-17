@@ -558,7 +558,7 @@ def arrSet(i: cython.Py_ssize_t, v: uint8_t):
 
 
 def highChar():
-    a: cython.char = cython.cast(cython.char, 200)
+    a: cython.uchar = cython.cast(cython.uchar, 200)
     result: list = list()
     result.append(cython.cast(cython.uchar, a) > cython.cast(cython.uchar, ord('a')))
     result.append(cython.cast(cython.uchar, a) <= cython.cast(cython.uchar, ord('a')))
