@@ -3505,7 +3505,15 @@ proc resultOf(e: var Emitter; call: string; s: PSym; n: PNode): string =
 proc dotCalled(e: Emitter; n: PNode): bool =
   ## Whether the call was written `x.f(...)`: a `.` before its name, in the
   ## text Nim read. (Nim keeps no mark of it on the call it resolves.)
-  e.dotBefore(n[0])
+  # (and its first argument before it: `M.f(x)` names a module's `f`)
+  if not e.dotBefore(n[0]): return false
+  if n.len < 2: return true
+  var x = n[1]
+  while x.kind in {nkHiddenStdConv, nkHiddenSubConv, nkHiddenCallConv, nkConv,
+      nkHiddenAddr, nkHiddenDeref} and x.len > 0:
+    x = x[^1]
+  let (a, b) = (x.info, n[0].info)
+  a.fileIndex != b.fileIndex or a.line < b.line or a.line == b.line and a.col < b.col
 
 proc fmtFind(e: Emitter; n: PNode): int =
   ## Where the name `n` is in the f-string part being made, or -1.

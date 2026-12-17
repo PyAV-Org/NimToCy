@@ -5,6 +5,7 @@ fields and methods, and a subclass of one here.
 
 import cython
 from cython.cimports.mods_base import Counter, twice, label, mustBePositive, limit, registry
+from cython.cimports import mods_base as mb
 
 
 @cython.cclass
@@ -74,3 +75,7 @@ def summed(c: Counter, n: cython.int) -> cython.int:
     for i in c.upTo(n):
         result += i
     return result
+
+
+def labeled(o: object):
+    return mb.label(o)

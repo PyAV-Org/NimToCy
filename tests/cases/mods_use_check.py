@@ -33,4 +33,9 @@ gc.collect()
 assert mods_use.limited(100) == 8 and mods_use.limited(3) == 3
 assert mods_use.registered("a", 1) == {"a": 1}
 assert mods_use.summed(c, 4) == 6
+class HasLabel:
+    def label(self): return "its own"
+    def __str__(self): return "h"
+assert mods_use.labeled(HasLabel()) == "<h>"
+assert mods_use.labeled(3) == "<3>"
 print("mods_use: all checks passed")
