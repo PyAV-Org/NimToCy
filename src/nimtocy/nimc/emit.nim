@@ -1367,7 +1367,6 @@ proc seqVar(e: var Emitter): string =
   ## ends (or taken over by what stores it).
   inc e.fn.tmps
   result = "__ntc_q" & $e.fn.tmps
-  if e.fn.gen: e.fail(e.fn.sym.ast, "a seq in a generator is not done yet")
   e.fn.decls.add "__ntc_seq " & result & " = {0};"
   e.fn.seqVars.add result
   e.fn.seqTmps.incl result
@@ -4119,8 +4118,9 @@ proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
   if isCSeq(s.typ):
     # (declared first, as the function's objects are, and freed as it ends;
     # its result is returned)
-    if s.id in e.envField or e.fn.gen:
-      e.fail(n, "a seq that a closure or a generator shares is not done yet")
+    # (a generator's: its frame's, freed with it)
+    if s.id in e.envField:
+      e.fail(n, "a seq that a closure shares is not done yet")
     if name notin e.fn.seqDecl:
       e.fn.seqDecl.incl name
       e.fn.decls.add "__ntc_seq " & name & " = {0};"
@@ -6326,6 +6326,7 @@ proc emitGenerator(e: var Emitter; s: PSym; qual: string; pyclass = false;
   L.add "static void __ntc_cl_" & stem & "(void *__ntc_f) {"
   L.add "  " & fr & " *__ntc_F = (" & fr & " *)__ntc_f;"
   for o in e.fn.objVars: L.add "  Py_CLEAR(__ntc_F->" & o & ");"
+  for v in e.fn.seqVars: L.add "  __ntc_seq_free(&__ntc_F->" & v & ");"
   L.add "}"
   for v in names: L.add "#define " & v & " (__ntc_F->" & v & ")"
   let rsAt = L.len

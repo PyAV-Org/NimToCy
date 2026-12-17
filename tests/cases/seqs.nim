@@ -188,3 +188,30 @@ proc inferredSeqs*(c: bool; a: seq[PyObject]; xss: seq[seq[PyObject]]): PyTuple 
   p.add 5
   q.add 6
   (a, r, s, xss, firsts, both, p, q)
+
+# A seq of C pointers, and a generator's seq, which lives between yields
+type Tm {.importc: "struct tm", header: "<time.h>", incompleteStruct.} = object
+
+proc setAt(d: ptr ptr Tm; n: int) =
+  d[] = cast[ptr Tm](n)
+
+proc sumAt(p: ptr ptr Tm; n: int): int =
+  if p == nil: return -1
+  for i in 0 ..< n:
+    result += cast[int](cast[ptr UncheckedArray[ptr Tm]](p)[i])
+
+proc pointers*(n: int): int {.def.} =
+  var ps: seq[ptr Tm]
+  if n > 0:
+    ps = newSeq[ptr Tm](n)
+    for i in 0 ..< n:
+      setAt(addr ps[i], i + 1)
+  let p = (if ps.len > 0: addr ps[0] else: nil)
+  sumAt(p, ps.len)
+
+iterator marked*(n: int): PyObject {.def.} =
+  var seen = newSeq[bool](n)
+  for i in 0 ..< n:
+    seen[i] = i mod 2 == 0
+    yield i
+    if seen[i]: yield -i

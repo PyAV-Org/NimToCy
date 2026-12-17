@@ -579,6 +579,54 @@ def _ntc_seq_renew_Py_ssize_t(d: _ntc_Seq_Py_ssize_t | None, n: cython.Py_ssize_
     return d
 
 
+@cython.cclass
+class _ntc_Seq_Tm__:
+    """Nim's `seq[cython.pointer[Tm]]`: a length, a capacity and the items."""
+
+    def __dealloc__(self):
+        PyMem_Free(self.data)
+
+
+@cython.cfunc
+def _ntc_seq_new_Tm__(n: cython.Py_ssize_t) -> _ntc_Seq_Tm__:
+    s: _ntc_Seq_Tm__ = _ntc_Seq_Tm__.__new__(_ntc_Seq_Tm__)
+    if n < 0:
+        raise ValueError("a seq's length is " + str(n))
+    s.data = cython.cast(cython.pointer[cython.pointer[Tm]], PyMem_Calloc(n if n > 0 else 1, cython.sizeof(cython.pointer[Tm])))
+    if s.data == cython.NULL:
+        raise MemoryError()
+    s.n = n
+    s.cap = n if n > 0 else 1
+    return s
+
+
+@cython.cfunc
+@cython.exceptval(-1, check=False)
+def _ntc_seq_reserve_Tm__(s: _ntc_Seq_Tm__, need: cython.Py_ssize_t) -> cython.int:
+    cap: cython.Py_ssize_t = s.cap * 2
+    p: cython.p_void
+    if need <= s.cap:
+        return 0
+    if cap < need:
+        cap = need
+    p = PyMem_Realloc(s.data, cap * cython.sizeof(cython.pointer[Tm]))
+    if p == cython.NULL:
+        raise MemoryError()
+    s.data = cython.cast(cython.pointer[cython.pointer[Tm]], p)
+    s.cap = cap
+    return 0
+
+
+@cython.cfunc
+def _ntc_seq_renew_Tm__(d: _ntc_Seq_Tm__ | None, n: cython.Py_ssize_t) -> _ntc_Seq_Tm__:
+    if d is None or Py_REFCNT(d) != 1 or n < 0:
+        return _ntc_seq_new_Tm__(n)
+    _ntc_seq_reserve_Tm__(d, n)
+    memset(d.data, 0, n * cython.sizeof(cython.pointer[Tm]))
+    d.n = n
+    return d
+
+
 @cython.cfunc
 def squares(n: cython.Py_ssize_t) -> _ntc_Seq_Py_ssize_t:
     result: _ntc_Seq_Py_ssize_t = _ntc_seq_new_Py_ssize_t(n)
@@ -890,3 +938,43 @@ def inferredSeqs(c: c_bool, a: list, xss: list):
     p.append(5)
     q.append(6)
     return (list(a), r, s, list(xss), firsts, both, p, q)
+
+
+@cython.cfunc
+def setAt(d: cython.pointer[cython.pointer[Tm]], n: cython.Py_ssize_t) -> cython.void:
+    d[0] = cython.cast(cython.pointer[Tm], n)
+
+
+@cython.cfunc
+def sumAt(
+    p: cython.pointer[cython.pointer[Tm]],
+    n: cython.Py_ssize_t,
+) -> cython.Py_ssize_t:
+    result: cython.Py_ssize_t = 0
+    i: cython.Py_ssize_t
+    if p == cython.NULL:
+        return -1
+    for i in range(n):
+        result += cython.cast(cython.Py_ssize_t, cython.cast(cython.pointer[cython.pointer[Tm]], p)[i])
+    return result
+
+
+def pointers(n: cython.Py_ssize_t) -> cython.Py_ssize_t:
+    ps: _ntc_Seq_Tm__ = _ntc_seq_new_Tm__(0)
+    i: cython.Py_ssize_t
+    if n > 0:
+        ps = _ntc_seq_renew_Tm__(ps, n)
+        for i in range(n):
+            setAt(cython.address(ps.data[i if cython.cast(cython.size_t, i) < cython.cast(cython.size_t, ps.n) else _ntc_ix_fail(ps.n, i)]), i + 1)
+    p: cython.pointer[cython.pointer[Tm]] = cython.address(ps.data[0 if 0 < ps.n else _ntc_ix_fail(ps.n, 0)]) if ps.n > 0 else cython.NULL
+    return sumAt(p, ps.n)
+
+
+def marked(n: cython.Py_ssize_t):
+    seen: _ntc_Seq_c_bool = _ntc_seq_new_c_bool(n)
+    i: cython.Py_ssize_t
+    for i in range(n):
+        seen.data[i if cython.cast(cython.size_t, i) < cython.cast(cython.size_t, seen.n) else _ntc_ix_fail(seen.n, i)] = cython.cmod(i, 2) == 0
+        yield i
+        if seen.data[i if cython.cast(cython.size_t, i) < cython.cast(cython.size_t, seen.n) else _ntc_ix_fail(seen.n, i)]:
+            yield -i

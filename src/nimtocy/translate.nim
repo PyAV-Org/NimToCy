@@ -2732,6 +2732,22 @@ proc typeOfExpr(t: var Translator; n: PNode): CyType =
     if n.kind == nkIfStmt and (n.len == 0 or n[^1].kind notin {nkElse, nkElseExpr}):
       return nil
     var r: CyType = nil
+    # (a C pointer, which each branch gives or is `nil`)
+    var pt: CyType = nil
+    var ptrs = true
+    for b in n:
+      var v = b[^1]
+      while v.kind in {nkStmtList, nkStmtListExpr, nkPar} and v.len == 1: v = v[0]
+      if v.kind == nkNilLit: continue
+      let ty = stripConst(t.typeOfExpr(v))
+      if ty == nil or ty.kind != tkPtr or pt != nil and cDecl(pt) != cDecl(ty):
+        ptrs = false
+        break
+      pt = ty
+    # (not a `cstring`, which is Python's `str` or None)
+    if ptrs and pt != nil and stripConst(pt.base) != nil and
+        not (stripConst(pt.base).kind == tkPrim and "char" in stripConst(pt.base).cName):
+      return pt
     for b in n:
       var v = b[^1]
       while v.kind in {nkStmtList, nkStmtListExpr} and v.len == 1: v = v[0]
@@ -3149,12 +3165,13 @@ proc checkAssignable(t: var Translator; target: PNode)
 
 
 proc seqItemOk(t: Translator; item: CyType): bool =
-  ## Whether a `seq` of `item` holds C values: a number, `bool`, `char`
-  ## or an enum.
+  ## Whether a `seq` of `item` holds C values: a number, `bool`, `char`,
+  ## an enum or a C pointer.
   let s = stripConst(item)
   if s == nil or s.orNone: return false
   case s.kind
   of tkPrim: s.cName != "void"
+  of tkPtr: true
   of tkNamed:
     if s.isInt or s.isFloat: return true
     let ti = t.typeInfoOf(s)

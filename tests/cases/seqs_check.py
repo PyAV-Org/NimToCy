@@ -55,3 +55,6 @@ assert m.branchCopy(False, [1], [2]) == ([1], [2], [2, 0])
 assert m.tupleCopy([0]) == ([0], [0, 2])
 assert m.inferredSeqs(True, [0], [[7], [8]]) == (
     [0], [0, 1], [0, 2], [[7], [8]], [7, 8], [[0, 4], [0]], [0, 5], [0, 6])
+assert m.pointers(0) == -1 and m.pointers(3) == 6
+assert list(m.marked(3)) == [0, 0, 1, 2, -2]
+g = m.marked(1000); next(g); del g   # (dropped between yields: its seq freed)
