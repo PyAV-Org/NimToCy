@@ -173,3 +173,5 @@ proc keyedA(d: PyDict): PyObject {.def.} = d["a"]
 proc keyedOf(f: PyObject): PyObject {.def.} =
   let d: PyDict = f()   # (of a subclass: its `__missing__`)
   d["zz"]
+proc modeOf(mode: PyObject = "r"): int {.def.} =
+  if mode == "w": 1 elif mode == "r": 2 else: 0

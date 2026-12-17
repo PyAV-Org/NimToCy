@@ -212,4 +212,13 @@ try:   # (Cython refuses the subclass)
     assert m.keyedOf(lambda: Miss()) == "zzzz"
 except TypeError:
     assert not m.__file__.endswith(".abi3t.so")
+assert m.modeOf() == 2 and m.modeOf("w") == 1 and m.modeOf("".join(["r"])) == 2
+assert m.modeOf("x") == 0 and m.modeOf(1) == 0 and m.modeOf(None) == 0
+assert m.compared("a", "ab") == (False, True, True, False, False)
+assert m.compared("é", "é") == (True, False, True, False, True)
+class S(str):
+    def __eq__(self, o):
+        return True
+    __hash__ = str.__hash__
+assert m.modeOf(S("q")) == 1
 print("fastpaths ok")

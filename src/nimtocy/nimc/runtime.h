@@ -1116,13 +1116,18 @@ static int __ntc_cmp(PyObject *a, PyObject *b, int op) {
 }
 
 /* a op b of two objects, as Python's operator has it (no identity
-   shortcut, which only containers take): two exact ints, or two exact
-   floats, compared in C, as Cython compares them */
+   shortcut, which only containers take): two exact ints, two exact
+   floats or two exact strs compared in C, as Cython compares them */
 static inline int __ntc_cmp_bool(PyObject *a, PyObject *b, int op) {
   PyTypeObject *t = Py_TYPE(a);
   if (t == Py_TYPE(b)) {
     int s = 2;
-    if (t == &PyLong_Type) {
+    if (t == &PyUnicode_Type) {
+      if (op == Py_EQ || op == Py_NE)
+        return (a == b || PyUnicode_Equal(a, b) == 1) == (op == Py_EQ);
+      s = PyUnicode_Compare(a, b);
+      if (s == -1 && PyErr_Occurred()) return -1;
+    } else if (t == &PyLong_Type) {
       int o1, o2;
       long long x = PyLong_AsLongLongAndOverflow(a, &o1);
       long long y = PyLong_AsLongLongAndOverflow(b, &o2);
@@ -1149,7 +1154,8 @@ static inline int __ntc_cmp_bool(PyObject *a, PyObject *b, int op) {
       }
     }
   }
-  return __ntc_cmp(a, b, op);
+  /* (of two objects: Python's own, its identity shortcut never taken) */
+  return a != b ? PyObject_RichCompareBool(a, b, op) : __ntc_cmp(a, b, op);
 }
 
 /* ---- imports --------------------------------------------------------- */

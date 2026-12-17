@@ -325,3 +325,12 @@ def keyedA(d: dict):
 def keyedOf(f: object):
     d: dict = f()
     return d["zz"]
+
+
+def modeOf(mode: object = "r") -> cython.Py_ssize_t:
+    if mode == "w":
+        return 1
+    elif mode == "r":
+        return 2
+    else:
+        return 0
