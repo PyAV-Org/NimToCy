@@ -4505,15 +4505,15 @@ proc stdProc(t: var Translator; fname: string; args: seq[PNode]): string =
   if k notin t.stdNames or t.lookup(fname) != nil or k in t.pyValues or
       args.len == 0 or args[0].kind == nkExprEqExpr:
     return ""
-  # (how many arguments it takes; an `order` may be named)
+  # (how many arguments it takes, with a `cmp`; an `order` may be named)
   let counts = case k
-               of "sorted", "sort", "issorted": 1 .. 2
-               of "lowerbound", "upperbound", "binarysearch": 2 .. 2
+               of "sorted", "sort", "issorted": 1 .. 3
+               of "lowerbound", "upperbound", "binarysearch": 2 .. 3
                else: 1 .. 1
   if args.len notin counts: return ""
   for i in 1 ..< args.len:
-    if args[i].kind == nkExprEqExpr and
-        not (counts.b == 2 and counts.a == 1 and norm(identText(args[i][0])) == "order"):
+    if args[i].kind == nkExprEqExpr and not (counts.a == 1 and
+        norm(identText(args[i][0])) in ["order", "cmp"]):
       return ""
   let ty = t.typeOfExpr(args[0])
   if k notin ["toupperascii", "tolowerascii"] and ty != nil and ty.kind != tkPy:
@@ -4550,11 +4550,29 @@ proc stdType(t: var Translator; k: string; args: seq[PNode]): CyType =
   of "lowerbound", "upperbound", "binarysearch": intType
   else: nil
 
+proc isOrder(o: PNode): bool =
+  ## Whether `o`, an argument of std/algorithm's, is an `order`.
+  var o = o
+  if o.kind == nkExprEqExpr: return norm(identText(o[0])) == "order"
+  if o.kind == nkDotExpr and o[0].kind == nkIdent and identText(o[0]) == "SortOrder":
+    return true
+  o.kind == nkIdent and norm(identText(o)) in [norm("Ascending"), norm("Descending")]
+
+proc cmpArg(args: seq[PNode]; at: int): PNode =
+  ## The `cmp` of std/algorithm's call, from its argument `at`; else nil.
+  for i in at ..< args.len:
+    if args[i].kind == nkExprEqExpr:
+      if norm(identText(args[i][0])) == "cmp": return args[i][1]
+    elif not isOrder(args[i]): return args[i]
+  nil
+
 proc descending(t: var Translator; args: seq[PNode]): bool =
   ## Whether the `order` of std/algorithm's call is `Descending`: written
   ## out, as `Ascending` or `Descending` (the default `Ascending`).
-  if args.len < 2: return false
-  var o = args[1]
+  var o: PNode = nil
+  for i in 1 ..< args.len:
+    if isOrder(args[i]): o = args[i]
+  if o == nil: return false
   if o.kind == nkExprEqExpr: o = o[1]
   if o.kind == nkDotExpr and identText(o[0]) == "SortOrder": o = o[1]
   if norm(identText(o)) == norm("Descending"): true
@@ -4567,6 +4585,21 @@ proc descending(t: var Translator; args: seq[PNode]): bool =
 proc stdHelper(t: var Translator; name, code: string) =
   ## The module-level function `name` of the translation, once.
   if name notin t.helpers: t.helpers[name] = code
+
+proc cmpFunc(t: var Translator; c: PNode): string =
+  ## A `cmp` of std/algorithm's, as a Python function: a lambda's own, and
+  ## a proc of the module (a C function to Cython) called by one.
+  if c.kind in {nkIdent, nkAccQuoted, nkDotExpr}:
+    return "lambda x, y: " & t.exPrec(c, atomPrec) & "(x, y)"
+  t.exPrec(c, atomPrec)
+
+proc cmpKey(t: var Translator; c: PNode): string =
+  ## A `cmp` of std/algorithm's as the `key` of Python's sort.
+  t.stdHelper("_ntc_cmpKey", "@cython.cfunc\n" &
+    "def _ntc_cmpKey(cmp: object) -> object:\n" &
+    "    from functools import cmp_to_key\n" &
+    "    return cmp_to_key(cmp)")
+  "_ntc_cmpKey(" & t.cmpFunc(c) & ")"
 
 proc stdCall(t: var Translator; k: string; args: seq[PNode]): (string, int) =
   ## The call of the proc `k` of Nim's library (see `stdProc`), in Python.
@@ -4593,6 +4626,9 @@ proc stdCall(t: var Translator; k: string; args: seq[PNode]): (string, int) =
   # cyalgorithm.nim, which nimc follows)
   of "sorted":
     let rev = if t.descending(args): ", reverse=True" else: ""
+    let c = cmpArg(args, 1)
+    if c != nil:
+      return ("sorted(" & t.ex(arg) & ", key=" & t.cmpKey(c) & rev & ")", atomPrec)
     return ("sorted(" & t.ex(arg) & rev & ")", atomPrec)
   of "reversed":
     if isPyKind(t.typeOfExpr(arg), "list"):
@@ -4600,12 +4636,28 @@ proc stdCall(t: var Translator; k: string; args: seq[PNode]): (string, int) =
     return ("list(reversed(" & t.ex(arg) & "))", atomPrec)
   of "sort":
     t.checkAssignable(arg)   # (as in Nim, a parameter's or a `let`'s is not changed)
-    let rev = if t.descending(args): "reverse=True" else: ""
+    var rev = if t.descending(args): "reverse=True" else: ""
+    let c = cmpArg(args, 1)
+    if c != nil: rev = "key=" & t.cmpKey(c) & (if rev.len > 0: ", " & rev else: "")
     return (t.exPrec(arg, atomPrec) & ".sort(" & rev & ")", atomPrec)
   of "reverse":
     t.checkAssignable(arg)
     return (t.exPrec(arg, atomPrec) & ".reverse()", atomPrec)
   of "issorted":
+    let c = cmpArg(args, 1)
+    if c != nil:
+      t.stdHelper("_ntc_isSortedCmp", "@cython.cfunc\n" &
+        "def _ntc_isSortedCmp(a: object, cmp: object, descending: cython.bint) -> cython.bint:\n" &
+        "    # (cmp of each item and the next not above 0, or below of Descending)\n" &
+        "    i: cython.Py_ssize_t\n" &
+        "    c: cython.Py_ssize_t\n" &
+        "    for i in range(1, len(a)):\n" &
+        "        c = cmp(a[i - 1], a[i])\n" &
+        "        if c < 0 if descending else c > 0:\n" &
+        "            return False\n" &
+        "    return True")
+      return ("_ntc_isSortedCmp(" & t.ex(arg) & ", " & t.cmpFunc(c) & ", " &
+        (if t.descending(args): "True" else: "False") & ")", atomPrec)
     t.stdHelper("_ntc_isSorted", "@cython.cfunc\n" &
       "def _ntc_isSorted(a: object, descending: cython.bint) -> cython.bint:\n" &
       "    # (each item <= the next, or >= of Descending, as std/algorithm's)\n" &
@@ -4617,6 +4669,35 @@ proc stdCall(t: var Translator; k: string; args: seq[PNode]): (string, int) =
     return ("_ntc_isSorted(" & t.ex(arg) & ", " &
       (if t.descending(args): "True" else: "False") & ")", atomPrec)
   of "lowerbound", "upperbound", "binarysearch":
+    let c = cmpArg(args, 2)
+    if c != nil:
+      t.stdHelper("_ntc_boundCmp", "@cython.cfunc\n" &
+        "def _ntc_boundCmp(a: object, key: object, cmp: object, upper: cython.bint) -> cython.Py_ssize_t:\n" &
+        "    # (the first index whose item's cmp with key is not below 0, or\n" &
+        "    # above 0 of upper)\n" &
+        "    lo: cython.Py_ssize_t = 0\n" &
+        "    hi: cython.Py_ssize_t = len(a)\n" &
+        "    mid: cython.Py_ssize_t\n" &
+        "    c: cython.Py_ssize_t\n" &
+        "    while lo < hi:\n" &
+        "        mid = lo + (hi - lo) // 2\n" &
+        "        c = cmp(a[mid], key)\n" &
+        "        if c <= 0 if upper else c < 0:\n" &
+        "            lo = mid + 1\n" &
+        "        else:\n" &
+        "            hi = mid\n" &
+        "    return lo")
+      let f = t.cmpFunc(c)
+      if k == "binarysearch":
+        t.stdHelper("_ntc_binarySearchCmp", "@cython.cfunc\n" &
+          "def _ntc_binarySearchCmp(a: object, key: object, cmp: object) -> cython.Py_ssize_t:\n" &
+          "    # (the first index whose item's cmp with key is 0, or -1)\n" &
+          "    i: cython.Py_ssize_t = _ntc_boundCmp(a, key, cmp, False)\n" &
+          "    return i if i < len(a) and cmp(a[i], key) == 0 else -1")
+        return ("_ntc_binarySearchCmp(" & t.ex(arg) & ", " & t.ex(args[1]) & ", " & f & ")",
+          atomPrec)
+      return ("_ntc_boundCmp(" & t.ex(arg) & ", " & t.ex(args[1]) & ", " & f & ", " &
+        (if k == "upperbound": "True" else: "False") & ")", atomPrec)
     t.stdHelper("_ntc_bound", "@cython.cfunc\n" &
       "def _ntc_bound(a: object, key: object, upper: cython.bint) -> cython.Py_ssize_t:\n" &
       "    # (the first index whose item is not < key, or not <= key of upper,\n" &

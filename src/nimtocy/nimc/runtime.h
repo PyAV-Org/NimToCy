@@ -1730,6 +1730,144 @@ static PyObject *__ntc_nclo_new(void *fn, PyObject *env) {
   return o;
 }
 
+/* ---- std/algorithm's procs of a comparison (see cyalgorithm.nim) ------- */
+
+/* a `cmp(x, y)`: a C function of two objects (fn), or else an object, a
+   closure of nimc's or a Python callable (o); an int, -1 with an
+   exception if it raised */
+typedef struct { Py_ssize_t (*fn)(PyObject *, PyObject *); PyObject *o; } __ntc_cmpf;
+static Py_ssize_t __ntc_cmpf_call(const __ntc_cmpf *c, PyObject *x, PyObject *y) {
+  PyObject *args[2], *r;
+  Py_ssize_t v;
+  if (c->fn) return c->fn(x, y);
+  if (Py_IS_TYPE(c->o, (PyTypeObject *)__ntc_BoxType))
+    return ((Py_ssize_t (*)(PyObject *, PyObject *, PyObject *))__NTC_NCLO(c->o)->fn)(
+      x, y, __NTC_NCLO(c->o)->env);
+  args[0] = x; args[1] = y;
+  r = PyObject_Vectorcall(c->o, args, 2, NULL);
+  if (!r) return -1;
+  v = PyLong_AsSsize_t(r);
+  Py_DECREF(r);
+  return v;
+}
+
+/* (a comparison as a Python function, for Python's sort to call: in a box
+   of its own) */
+static int __ntc_cmpf_tr(void *d, visitproc visit, void *arg) {
+  Py_VISIT(((__ntc_cmpf *)d)->o);
+  return 0;
+}
+static void __ntc_cmpf_cl(void *d) { Py_CLEAR(((__ntc_cmpf *)d)->o); }
+static PyObject *__ntc_cmpf_tramp(PyObject *self, PyObject *const *args, Py_ssize_t n) {
+  Py_ssize_t v;
+  if (n != 2) {
+    PyErr_SetString(PyExc_TypeError, "a comparison takes 2 arguments");
+    return NULL;
+  }
+  v = __ntc_cmpf_call((__ntc_cmpf *)__NTC_BOX(self)->data, args[0], args[1]);
+  if (v == -1 && PyErr_Occurred()) return NULL;
+  return PyLong_FromSsize_t(v);
+}
+static PyMethodDef __ntc_cmpf_def = {"cmp", (PyCFunction)(void (*)(void))__ntc_cmpf_tramp,
+  METH_FASTCALL, NULL};
+
+/* list.sort(key=functools.cmp_to_key(cmp), reverse=...) */
+static int __ntc_sort_cmp(PyObject *l, void *fn, PyObject *o, int ascending) {
+  PyObject *f, *mod, *tokey, *key, *meth, *kw, *r;
+  if (!fn && !Py_IS_TYPE(o, (PyTypeObject *)__ntc_BoxType)) f = Py_NewRef(o);
+  else {
+    PyObject *box = __ntc_box_new(sizeof(__ntc_cmpf), __ntc_cmpf_tr, __ntc_cmpf_cl);
+    if (!box) return -1;
+    ((__ntc_cmpf *)__NTC_BOX(box)->data)->fn = (Py_ssize_t (*)(PyObject *, PyObject *))fn;
+    ((__ntc_cmpf *)__NTC_BOX(box)->data)->o = Py_XNewRef(o);
+    f = PyCFunction_New(&__ntc_cmpf_def, box);
+    Py_DECREF(box);
+    if (!f) return -1;
+  }
+  mod = PyImport_ImportModule("functools");
+  tokey = mod ? PyObject_GetAttrString(mod, "cmp_to_key") : NULL;
+  Py_XDECREF(mod);
+  key = tokey ? PyObject_CallFunctionObjArgs(tokey, f, NULL) : NULL;
+  Py_XDECREF(tokey);
+  Py_DECREF(f);
+  if (!key) return -1;
+  meth = PyObject_GetAttrString(l, "sort");
+  kw = meth ? PyDict_New() : NULL;
+  r = NULL;
+  if (kw && PyDict_SetItemString(kw, "key", key) == 0 &&
+      PyDict_SetItemString(kw, "reverse", ascending ? Py_False : Py_True) == 0)
+    r = PyObject_Call(meth, __ntc_empty_tuple, kw);
+  Py_XDECREF(meth); Py_XDECREF(kw); Py_DECREF(key);
+  if (!r) return -1;
+  Py_DECREF(r);
+  return 0;
+}
+
+static PyObject *__ntc_sorted_cmp(PyObject *a, void *fn, PyObject *o, int ascending) {
+  PyObject *l = PySequence_List(a);
+  if (l && __ntc_sort_cmp(l, fn, o, ascending) < 0) Py_CLEAR(l);
+  return l;
+}
+
+/* cmp of each item and the next not above 0 (below, of Descending): 1, 0,
+   or -1 */
+static int __ntc_is_sorted_cmp(PyObject *a, void *fn, PyObject *o, int ascending) {
+  __ntc_cmpf c;
+  Py_ssize_t n = PySequence_Size(a), i, v;
+  PyObject *x, *y;
+  int r = 1;
+  c.fn = (Py_ssize_t (*)(PyObject *, PyObject *))fn; c.o = o;
+  if (n < 0) return -1;
+  if (n < 2) return 1;
+  if (!(x = PySequence_GetItem(a, 0))) return -1;
+  for (i = 1; i < n && r == 1; i++) {
+    if (!(y = PySequence_GetItem(a, i))) { r = -1; break; }
+    v = __ntc_cmpf_call(&c, x, y);
+    if (v == -1 && PyErr_Occurred()) r = -1;
+    else if (ascending ? v > 0 : v < 0) r = 0;
+    Py_DECREF(x);
+    x = y;
+  }
+  Py_DECREF(x);
+  return r;
+}
+
+/* the first index whose item's cmp with key is not below 0 (above 0,
+   upper); -1 if it raised */
+static Py_ssize_t __ntc_bound_cmp(PyObject *a, PyObject *key, void *fn, PyObject *o, int upper) {
+  __ntc_cmpf c;
+  Py_ssize_t lo = 0, hi = PySequence_Size(a);
+  c.fn = (Py_ssize_t (*)(PyObject *, PyObject *))fn; c.o = o;
+  if (hi < 0) return -1;
+  while (lo < hi) {
+    Py_ssize_t mid = lo + (hi - lo) / 2, v;
+    PyObject *x = PySequence_GetItem(a, mid);
+    if (!x) return -1;
+    v = __ntc_cmpf_call(&c, x, key);
+    Py_DECREF(x);
+    if (v == -1 && PyErr_Occurred()) return -1;
+    if (upper ? v <= 0 : v < 0) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/* the first index whose item's cmp with key is 0, or -1 (with no
+   exception) */
+static Py_ssize_t __ntc_bsearch_cmp(PyObject *a, PyObject *key, void *fn, PyObject *o) {
+  __ntc_cmpf c;
+  Py_ssize_t i = __ntc_bound_cmp(a, key, fn, o, 0), n, v;
+  PyObject *x;
+  c.fn = (Py_ssize_t (*)(PyObject *, PyObject *))fn; c.o = o;
+  if (i < 0) return -1;
+  n = PySequence_Size(a);
+  if (n < 0 || i >= n) return -1;
+  if (!(x = PySequence_GetItem(a, i))) return -1;
+  v = __ntc_cmpf_call(&c, x, key);
+  Py_DECREF(x);
+  return v == 0 ? i : -1;
+}
+
 /* ---- functions that bind as methods ---------------------------------- */
 
 typedef struct {

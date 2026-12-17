@@ -43,4 +43,22 @@ except TypeError:
 else:
     raise AssertionError
 assert m.pyBackward([1, 2]) == [2, 1]
+words = ["ccc", "a", "bb", "dd", "e"]
+assert m.lenSorted(words) == ["a", "e", "bb", "dd", "ccc"]
+assert m.lenSortedDown(words) == ["ccc", "bb", "dd", "a", "e"]
+assert m.lambdaSorted(words) == ["ccc", "bb", "dd", "a", "e"]
+assert m.scaledSorted(words, -1) == ["ccc", "bb", "dd", "a", "e"]
+assert m.scaledSorted(iter(words), 1) == ["a", "e", "bb", "dd", "ccc"]
+assert m.lenSortedIn(words) == ["ccc", "bb", "dd", "a", "e"] and words[0] == "ccc"
+assert m.lenOrdered(["a", "bb", "cc"]) == (True, False)
+assert m.lenOrdered(["ccc", "a", "b"]) == (False, True)
+s = ["a", "bb", "cc", "ddd"]
+assert m.lenBounds(s, "xx") == (1, 3, 1) and m.lenBounds(s, "xxxx") == (4, 4, -1)
+for f, a in ((m.failSorted, ["a", "b"]), (m.failBound, ["a"])):
+    try:
+        f(a)
+    except ValueError as e:
+        assert str(e) == "no order"
+    else:
+        raise AssertionError
 print("algorithms ok")

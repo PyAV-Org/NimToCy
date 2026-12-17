@@ -42,6 +42,49 @@ def _ntc_binarySearch(a: object, key: object) -> cython.Py_ssize_t:
     return i if i < len(a) and a[i] == key else -1
 
 
+@cython.cfunc
+def _ntc_cmpKey(cmp: object) -> object:
+    from functools import cmp_to_key
+    return cmp_to_key(cmp)
+
+
+@cython.cfunc
+def _ntc_isSortedCmp(a: object, cmp: object, descending: cython.bint) -> cython.bint:
+    # (cmp of each item and the next not above 0, or below of Descending)
+    i: cython.Py_ssize_t
+    c: cython.Py_ssize_t
+    for i in range(1, len(a)):
+        c = cmp(a[i - 1], a[i])
+        if c < 0 if descending else c > 0:
+            return False
+    return True
+
+
+@cython.cfunc
+def _ntc_boundCmp(a: object, key: object, cmp: object, upper: cython.bint) -> cython.Py_ssize_t:
+    # (the first index whose item's cmp with key is not below 0, or
+    # above 0 of upper)
+    lo: cython.Py_ssize_t = 0
+    hi: cython.Py_ssize_t = len(a)
+    mid: cython.Py_ssize_t
+    c: cython.Py_ssize_t
+    while lo < hi:
+        mid = lo + (hi - lo) // 2
+        c = cmp(a[mid], key)
+        if c <= 0 if upper else c < 0:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+
+@cython.cfunc
+def _ntc_binarySearchCmp(a: object, key: object, cmp: object) -> cython.Py_ssize_t:
+    # (the first index whose item's cmp with key is 0, or -1)
+    i: cython.Py_ssize_t = _ntc_boundCmp(a, key, cmp, False)
+    return i if i < len(a) and cmp(a[i], key) == 0 else -1
+
+
 def ordered(xs: object):
     return sorted(xs)
 
@@ -101,3 +144,55 @@ def boundsOf(xs: list, key: cython.Py_ssize_t) -> cython.Py_ssize_t:
 def pyBackward(xs: object):
     result: list = [x for x in pyReversed(xs)]
     return result
+
+
+@cython.cfunc
+def byLen(a: object, b: object) -> cython.Py_ssize_t:
+    return len(a) - len(b)
+
+
+def byLenDef(a: object, b: object) -> cython.Py_ssize_t:
+    return len(a) - len(b)
+
+
+def lenSorted(xs: object):
+    return sorted(xs, key=_ntc_cmpKey(lambda x, y: byLen(x, y)))
+
+
+def lenSortedDown(xs: object):
+    return sorted(xs, key=_ntc_cmpKey(lambda x, y: byLenDef(x, y)), reverse=True)
+
+
+def lambdaSorted(xs: object):
+    return sorted(xs, key=_ntc_cmpKey((lambda a, b: len(b) - len(a))))
+
+
+def scaledSorted(xs: object, k: cython.Py_ssize_t):
+    return sorted(xs, key=_ntc_cmpKey((lambda a, b: (len(a) - len(b)) * k)))
+
+
+def lenSortedIn(xs: list):
+    ys = list(xs)
+    ys.sort(key=_ntc_cmpKey(lambda x, y: byLen(x, y)), reverse=True)
+    return ys
+
+
+def lenOrdered(xs: object):
+    return (_ntc_isSortedCmp(xs, lambda x, y: byLen(x, y), False), _ntc_isSortedCmp(xs, lambda x, y: byLen(x, y), True))
+
+
+def lenBounds(xs: object, key: object):
+    return (_ntc_boundCmp(xs, key, lambda x, y: byLen(x, y), False), _ntc_boundCmp(xs, key, lambda x, y: byLenDef(x, y), True), _ntc_binarySearchCmp(xs, key, (lambda a, b: len(a) - len(b))))
+
+
+@cython.cfunc
+def failing(a: object, b: object) -> cython.Py_ssize_t:
+    raise ValueError("no order")
+
+
+def failSorted(xs: object):
+    return sorted(xs, key=_ntc_cmpKey(lambda x, y: failing(x, y)))
+
+
+def failBound(xs: object) -> cython.Py_ssize_t:
+    return _ntc_boundCmp(xs, xs, lambda x, y: failing(x, y), False)

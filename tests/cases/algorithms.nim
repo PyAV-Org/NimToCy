@@ -31,3 +31,26 @@ proc boundsOf(xs: PyList; key: int): int {.def.} =
 proc pyBackward(xs: PyObject): PyList {.def.} =
   result = PyList()
   for x in pyReversed(xs): result.add x
+
+# Of a comparison: a proc of the module, a `def` one, a lambda, a closure
+proc byLen(a, b: PyObject): int = len(a) - len(b)
+proc byLenDef(a, b: PyObject): int {.def.} = len(a) - len(b)
+proc lenSorted(xs: PyObject): PyList {.def.} = sorted(xs, byLen)
+proc lenSortedDown(xs: PyObject): PyList {.def.} = xs.sorted(byLenDef, Descending)
+proc lambdaSorted(xs: PyObject): PyList {.def.} =
+  sorted(xs, proc (a, b: PyObject): int = len(b) - len(a))
+proc scaledSorted(xs: PyObject; k: int): PyList {.def.} =
+  sorted(xs, proc (a, b: PyObject): int = (len(a) - len(b)) * k)
+proc lenSortedIn(xs: PyList): PyList {.def.} =
+  var ys = xs
+  ys.sort(byLen, order = Descending)
+  ys
+proc lenOrdered(xs: PyObject): PyTuple {.def.} =
+  (isSorted(xs, byLen), xs.isSorted(byLen, Descending))
+proc lenBounds(xs: PyObject; key: PyObject): PyTuple {.def.} =
+  (lowerBound(xs, key, byLen), xs.upperBound(key, byLenDef),
+   binarySearch(xs, key, proc (a, b: PyObject): int = len(a) - len(b)))
+proc failing(a, b: PyObject): int =
+  raise newException(ValueError, "no order")
+proc failSorted(xs: PyObject): PyList {.def.} = sorted(xs, failing)
+proc failBound(xs: PyObject): int {.def.} = lowerBound(xs, xs, failing)
