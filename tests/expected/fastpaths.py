@@ -304,3 +304,24 @@ def compared(a: object, b: object):
 
 def sameEq(a: object) -> c_bool:
     return a == a
+
+
+def hasLo(s: str | None) -> c_bool:
+    return "lo" in s
+
+
+def hasAny(s: str, x: object) -> c_bool:
+    return x in s
+
+
+def keyed(d: dict | None, k: object):
+    return d[k]
+
+
+def keyedA(d: dict):
+    return d["a"]
+
+
+def keyedOf(f: object):
+    d: dict = f()
+    return d["zz"]

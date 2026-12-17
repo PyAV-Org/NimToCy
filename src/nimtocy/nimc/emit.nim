@@ -1484,11 +1484,18 @@ proc capiCall(e: var Emitter; n: PNode; s: PSym; pattern: string): string =
     # (`k in d` of a dict or set: its own, with no look at its type, as
     # Cython's of a typed one)
     var d = n[1]
-    while d.kind in {nkHiddenSubConv, nkHiddenStdConv, nkConv} and d.len == 2: d = d[1]
+    while d.kind in {nkHiddenSubConv, nkHiddenStdConv, nkConv, nkHiddenCallConv} and
+        d.len == 2: d = d[1]   # (and cy.nim's `toPy` of a `str`)
     case builtinOf(d.typ)
     of "dict": pattern = "PyDict_Contains(#1, #2)"
     of "set", "frozenset": pattern = "PySet_Contains(#1, #2)"
+    of "str": pattern = "__ntc_str_contains(#1, #2)"
     else: discard
+  if s.name.s == "[]" and n.len == 3 and pattern == "PyObject_GetItem(#1, #2)":
+    # (`d[k]` of a dict: its own lookup, as Cython's of a typed one)
+    var d = n[1]
+    while d.kind in {nkHiddenSubConv, nkHiddenStdConv, nkConv} and d.len == 2: d = d[1]
+    if builtinOf(d.typ) == "dict": pattern = "__ntc_dict_getitem(#1, #2)"
   var code = ""
   var i = 0
   while i < pattern.len:
@@ -2718,9 +2725,16 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
       s.typ.n.len == 3 and s.typ.n[1].sym.name.s == "a" and s.typ.n[2].sym.name.s == "b" and
       sfFromGeneric in s.flags:
     # (what the checker gives a class that Python's `in` asks, of no body:
-    # Python's `in`)
+    # Python's `in`; of a str, dict or set, its own, as `capiCall` has it)
+    var d = n[1]
+    while d.kind in {nkHiddenSubConv, nkHiddenStdConv, nkConv} and d.len == 2: d = d[1]
+    let f = case builtinOf(d.typ)
+            of "str": "__ntc_str_contains("
+            of "dict": "PyDict_Contains("
+            of "set", "frozenset": "PySet_Contains("
+            else: "PySequence_Contains("
     let r = e.cVar("int")
-    e.ln r & " = PySequence_Contains(" & e.obj(n[1]) & ", " & e.obj(n[2]) & ");"
+    e.ln r & " = " & f & e.obj(n[1]) & ", " & e.obj(n[2]) & ");"
     e.chk(r & " < 0", n)
     return r
   if sfImportc notin s.flags and home != e.ownFile and home in e.run.modules and

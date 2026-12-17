@@ -164,3 +164,12 @@ proc startsHe(s: OrNone[PyStr]): bool {.def.} = s.startswith("he")
 # ints or two floats in C
 proc compared(a, b: PyObject): PyTuple {.def.} = (a == b, a < b, a <= b, a > b, a >= b)
 proc sameEq(a: PyObject): bool {.def.} = a == a
+
+# `x in s` of a str, and `d[k]` of a dict: their own, with Python's errors
+proc hasLo(s: OrNone[PyStr]): bool {.def.} = "lo" in s
+proc hasAny(s: PyStr; x: PyObject): bool {.def.} = x in s
+proc keyed(d: OrNone[PyDict]; k: PyObject): PyObject {.def.} = d[k]
+proc keyedA(d: PyDict): PyObject {.def.} = d["a"]
+proc keyedOf(f: PyObject): PyObject {.def.} =
+  let d: PyDict = f()   # (of a subclass: its `__missing__`)
+  d["zz"]

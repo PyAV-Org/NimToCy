@@ -190,4 +190,26 @@ class Never:
     __hash__ = object.__hash__
 nv = Never()
 assert m.sameEq(nv) is False and m.sameEq(nan) is False and m.sameEq(3)
+assert m.hasLo("hello") and not m.hasLo("he")
+def raises(exc, f, *args):
+    try:
+        f(*args)
+    except exc as e:
+        return e
+    raise AssertionError((f, args))
+raises(TypeError, m.hasLo, None)
+assert "requires string as left operand" in str(raises(TypeError, m.hasAny, "abc", 1))
+assert m.hasAny("abc", "b")
+assert m.keyed({"k": 1}, "k") == 1 and m.keyedA({"a": 2}) == 2
+assert raises(KeyError, m.keyed, {}, "x").args == ("x",)
+assert raises(KeyError, m.keyed, {}, (1, 2)).args == ((1, 2),)
+raises(TypeError, m.keyed, {}, [])
+raises(TypeError, m.keyed, None, "x")
+class Miss(dict):
+    def __missing__(self, k):
+        return k * 2
+try:   # (Cython refuses the subclass)
+    assert m.keyedOf(lambda: Miss()) == "zzzz"
+except TypeError:
+    assert not m.__file__.endswith(".abi3t.so")
 print("fastpaths ok")

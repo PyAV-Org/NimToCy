@@ -710,9 +710,10 @@ static int __ntc_set_contains(PyObject *o, PyObject *k) {
     return PySet_Contains(o, k);
   return PySequence_Contains(o, k);
 }
+/* k in o of a str: Python's TypeError of None, and PyUnicode_Contains's
+   of any other (k too: "'in <string>' requires string as left operand") */
 static int __ntc_str_contains(PyObject *o, PyObject *k) {
-  if (__ntc_likely(PyUnicode_CheckExact(o) && PyUnicode_Check(k)))
-    return PyUnicode_Contains(o, k);
+  if (__ntc_likely(o != Py_None)) return PyUnicode_Contains(o, k);
   return PySequence_Contains(o, k);
 }
 
