@@ -59,4 +59,5 @@ class B(bytes):
     pass
 assert c.typeName(b"x") == "bytes" and c.typeName(B(b"x")) == "B"
 assert c.sized("abc") == 3
+assert c.varArgs() == (10, 6, "y", [], 8, -1, 5, 2, 20, 9, 4), c.varArgs()
 print("calls: all checks passed")

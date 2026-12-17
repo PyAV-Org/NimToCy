@@ -45,3 +45,44 @@ proc bothInts*(a, b: PyObject): bool {.def.} =
   builtins.type(a) is PyInt and builtins.type(b) isnot PyFloat
 proc typeName*(a: PyObject): PyStr {.def.} = builtins.type(a).`=name`
 proc sized*(a: PyObject): int {.def.} = builtins.len(a)
+
+# a `var` parameter of a Python type: the caller's variable, which the proc
+# rebinds (in C a `PyObject **`; to Cython the proc gives its new value
+# back, which the call stores)
+type Holder* = ref object
+  held*: PyObject
+
+proc bumped(acc: var PyObject; n: int): int =
+  acc = acc + n
+  n * 2
+
+proc swapPair(a, b: var PyObject) =
+  (a, b) = (b, a)
+
+proc stopEarly(acc: var PyObject; n: int): int =
+  acc = n
+  if n > 3:
+    return -1
+  acc = acc * 10
+  result = n
+
+proc rebound(acc: var PyObject; n: int): int =
+  result = bumped(acc, n)   # (passed on: the caller's variable)
+  inc result
+
+proc varArgs*(): PyTuple {.def.} =
+  var total: PyObject = 1
+  let r = bumped(total, 5)
+  var x: PyObject = PyList()
+  var y: PyObject = "y"
+  swapPair(x, y)
+  let h = Holder()
+  h.held = 7
+  discard bumped(h.held, 1)
+  var e: PyObject = nil
+  let e1 = stopEarly(e, 5)
+  var f: PyObject = nil
+  let f1 = stopEarly(f, 2)
+  var g: PyObject = 0
+  let g1 = rebound(g, 4)
+  (r, total, x, y, h.held, e1, e, f1, f, g1, g)

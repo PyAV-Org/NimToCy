@@ -30,6 +30,8 @@ type
     contiguous*: bool  ## tkMemView: `T[::1]`
     orNone*: bool      ## Python annotation `T | None`
     byRef*: bool       ## tkPtr: a `var T` parameter, passed as a pointer
+    outVar*: bool      ## a `var T` parameter of a Python type: the proc gives
+                       ## its new value back, which the caller stores
     hasRaises*: bool   ## tkFunc: `{.raises: [...].}` given
     raises*: seq[string]  ## tkFunc: its exceptions, by Python name
     elem*: CyType      ## tkPy: the item type of `PyListOf[T]`, `PySetOf[T]`

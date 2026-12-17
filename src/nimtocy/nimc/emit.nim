@@ -425,6 +425,12 @@ proc isPy(t: PType): bool =
   # (a Nim closure is an object of the runtime's: see closures.nim)
   s.kind in {tyString, tyRef, tyNil} or s.kind == tyProc and s.callConv == ccClosure
 
+
+proc isOutVar(t: PType): bool =
+  ## A `var` parameter of a Python type (of a module's proc): the caller's
+  ## variable, a `PyObject **`, which owns its reference.
+  t != nil and t.kind == tyVar and isPy(t.elementType)
+
 proc isCSeq(t: PType): bool =
   ## Whether `t` is Nim's `seq` of C values (past `var`): a `__ntc_seq`.
   if t == nil or isPy(t): return false
@@ -3143,6 +3149,13 @@ proc callArgs(e: var Emitter; n: PNode): string =
       # (a `sink` parameter takes the value over: a copy, but of a last read)
       args.add e.stored(n[i], ft.n[i].typ.skipTypes({tySink}))
       continue
+    if ft != nil and ft.kind == tyProc and ft.n != nil and i < ft.n.len and
+        isOutVar(ft.n[i].typ):
+      # (a `var` parameter of a Python type: the variable's address)
+      var x = n[i]
+      while x.kind in {nkHiddenAddr, nkAddr, nkHiddenDeref} and x.len == 1: x = x[0]
+      args.add "&(" & e.expr(x) & ")"
+      continue
     args.add e.expr(n[i])
   args.join(", ")
 
@@ -3584,6 +3597,8 @@ proc expr(e: var Emitter; n: PNode): string =
             e.importInits.add "  if (!" & v & ") return -1;"
           return "(*" & e.imported[s.id] & ")"
         return e.globalName(s)
+      if s.kind == skParam and isOutVar(s.typ):
+        return "(*" & e.localName(s) & ")"   # (the caller's variable)
       e.localName(s)
     of skConst:
       let stub = stubOf(e.homeFile(s))
@@ -3758,7 +3773,22 @@ proc expr(e: var Emitter; n: PNode): string =
     else: "(*" & e.expr(n[0]) & ")"
   of nkTupleConstr:
     var items: seq[string]
-    for it in n: items.add e.expr(if it.kind == nkExprColonExpr: it[1] else: it)
+    for it in n:
+      let v = if it.kind == nkExprColonExpr: it[1] else: it
+      var c = e.expr(v)
+      var src = v
+      while src.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and src.len == 2:
+        src = src[1]
+      let rebindable = src.kind in {nkHiddenDeref, nkDerefExpr, nkDotExpr,
+          nkCheckedFieldExpr, nkBracketExpr} or src.kind == nkSym and
+        src.sym.kind in {skParam, skVar, skLet, skForVar, skResult, skTemp}
+      if isPy(v.typ) and not isPy(n.typ) and rebindable:
+        # (an object of a C tuple: held by the function, so that it outlives
+        # what it was read from, as `(a, b) = (b, a)` rebinds `a` first)
+        let h = e.objVar
+        e.ln "__NTC_SET(" & h & ", Py_XNewRef(" & c & "));"
+        c = h
+      items.add c
     "((" & e.cType(n.typ, n) & "){" & items.join(", ") & "})"
   of nkBracket:
     let a = n.typ.skipTypes({tyGenericInst, tyAlias})
@@ -5654,6 +5684,10 @@ proc signature(e: var Emitter; s: PSym; name: string; names = true): string =
     let pn = if not names: ""
              elif p.id in e.envField: "__ntc_p_" & e.envField[p.id]   # (its env has it)
              else: e.localName(p)
+    if isOutVar(p.typ):
+      # (`var` of a Python type: the caller's variable, which it changes)
+      params.add "PyObject **" & pn
+      continue
     params.add e.decl(p.typ, pn, t.n[i]).strip
   if s.id in e.nestedOf:
     params.add(if names: "PyObject *__ntc_env" else: "PyObject *")   # (closures.nim)

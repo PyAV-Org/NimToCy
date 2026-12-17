@@ -25,7 +25,6 @@ unsupported.nim(75, 4) Error: parameter r is immutable, as in Nim, and so is thi
 unsupported.nim(78, 3) Error: parameter text is immutable, as in Nim; to change a copy, declare one first: `var text = text`
 unsupported.nim(85, 3) Error: x, a `let`, is immutable, as in Nim; to change a copy, declare one first: `var x = x`
 unsupported.nim(87, 5) Error: i, a loop variable, is immutable, as in Nim; to change a copy, declare one first: `var i = i`
-unsupported.nim(91, 14) Error: `var object`: only a C type can be passed by reference; a Python object cannot
 unsupported.nim(92, 15) Error: a `var` parameter needs a cdef proc: Python callers cannot pass a variable by reference
 unsupported.nim(95, 9) Error: a `var` parameter takes a variable, which the proc may change; this is a value
 unsupported.nim(96, 9) Error: parameter n is immutable, as in Nim; to change a copy, declare one first: `var n = n`

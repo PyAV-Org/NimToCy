@@ -1,0 +1,4 @@
+var_object.nim(7, 17) Error: `var object`: a `var` parameter of a Python type needs a cdef proc: Python callers cannot pass a variable
+var_object.nim(12, 10) Error: a call of bump, which changes a `var` parameter of a Python type, is a statement, or the whole value of an assignment, a `let` or `var`, a `return` or a `discard`
+var_object.nim(14, 17) Error: a call of bump, which changes a `var` parameter of a Python type, is a statement, or the whole value of an assignment, a `let` or `var`, a `return` or a `discard`
+var_object.nim(15, 18) Error: a `var` parameter of a Python type takes a variable or a field, which the proc may change; this is neither

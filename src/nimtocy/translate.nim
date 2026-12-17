@@ -40,6 +40,8 @@ type
     sinks: seq[bool]       ## procs: which of `params` are `sink`
     sinkNames: seq[string] ## procs: the `sink` parameters' names, normalized
     lentRet: bool          ## procs: returns `lent T`, a location, not a copy
+    outs: seq[int]         ## procs: which of `params` are `var` of a Python
+                           ## type, whose new values the proc gives back
     sink: bool             ## parameters: `sink T`, the proc's own value
     cursor: bool           ## locals: `{.cursor.}`, which borrows its value
     info: ProcInfo         ## procs of this module: for their inferred effects
@@ -106,6 +108,7 @@ type
     autoRet: bool          ## `: auto` -- no annotation
     lentRet: bool          ## `: lent T` -- returns a location, not a copy
     gcUses: seq[GcUse]     ## recorded while the body was translated
+    outs: seq[int]         ## its `var` parameters of Python types (indices)
 
   ObjKind = enum okClass, okStruct, okEnum, okAlias
 
@@ -188,6 +191,11 @@ type
     closed: HashSet[string]
       ## locals (normalized) whose block has ended: out of scope in Nim,
       ## though Python would still see them
+    outs: seq[string]          ## its `var` parameters of Python types, which
+                               ## each `return` gives back
+    outOk: seq[PNode]          ## the values that may be such a call
+    outTemps: seq[string]      ## the results of those calls, held
+    stmtInd: int               ## the indent of the statement translated
     paramDepth: int            ## `scopes.len` with the parameters' scope
     effects: seq[Effect]       ## what may raise in the body
     catching: seq[seq[string]] ## exceptions caught by the enclosing `try`s
@@ -871,6 +879,8 @@ proc anyMember(t: Translator; name: string): Sym =
 
 proc exprCode(t: var Translator; n: PNode): string
 proc typeOfExpr(t: var Translator; n: PNode): CyType
+proc emit(t: var Translator; ind: int; line: string)
+proc returning(t: Translator; value: string): string
 proc stdProc(t: var Translator; fname: string; args: seq[PNode]): string
 proc stdType(t: var Translator; k: string; args: seq[PNode]): CyType
 proc stdCall(t: var Translator; k: string; args: seq[PNode]): (string, int)
@@ -1911,9 +1921,23 @@ proc collectProc(t: var Translator; n: PNode; pushed: Table[string, PNode];
           info.params.add Param(name: identText(nameNode), typ: r,
             default: defs[^1], kind: pkNormal)
         continue
+      if stripConst(pt).kind in {tkPy, tkClass} and info.flavor != pfCdef:
+        t.fail(defs, "`var " & pyAnn(pt) & "`: a `var` parameter of a " &
+          "Python type needs a cdef proc: Python callers cannot pass a variable")
+      if stripConst(pt).kind in {tkPy, tkClass} and info.extern == nil:
+        # (of a Python type: the proc gives its new value back with its
+        # result, and each call stores it in the caller's variable)
+        let r = CyType()
+        r[] = stripConst(pt)[]
+        r.outVar = true
+        for nameNode in defs.sons[0..^3]:
+          info.outs.add info.params.len
+          info.params.add Param(name: identText(nameNode), typ: r,
+            default: defs[^1], kind: pkNormal)
+        continue
       if stripConst(pt).kind notin {tkPrim, tkNamed, tkPtr}:
-        t.fail(defs, "`var " & pyAnn(pt) & "`: only a C type can be passed " &
-          "by reference; a Python object cannot")
+        t.fail(defs, "`var " & pyAnn(pt) & "`: only a C type or a Python " &
+          "object can be passed by reference")
       elif info.flavor != pfCdef and info.extern == nil:
         t.fail(defs, "a `var` parameter needs a cdef proc: Python callers " &
           "cannot pass a variable by reference")
@@ -2125,7 +2149,11 @@ proc collectProc(t: var Translator; n: PNode; pushed: Table[string, PNode];
             t.fail(n, "an override may raise only what the method it " &
               "overrides allows, {.raises: [" & found.raises.join(", ") &
               "].}; " & e & " is not among them")
-  let pyResult = info.autoRet or (info.ret != nil and
+  if info.outs.len > 0 and (owner != nil or info.exceptval != nil or
+      info.isIter or info.inline):
+    t.fail(n, "a `var` parameter of a Python type is a module's proc's " &
+      "(not a method's, an iterator's or an inline or {.exceptval.} one's)")
+  let pyResult = info.autoRet or info.outs.len > 0 or (info.ret != nil and
     stripConst(info.ret) != nil and stripConst(info.ret).kind in {tkPy, tkClass})
   info.noexcept = info.hasRaises and info.raises.len == 0 and
     info.flavor != pfDef and not pyResult   # Python reports its own errors
@@ -2170,7 +2198,7 @@ proc collectProc(t: var Translator; n: PNode; pushed: Table[string, PNode];
   let firstParams = if isMethod and not info.isStatic: 1 else: 0
   let own = info.params[min(firstParams, info.params.len)..^1]
   info.sym = Sym(kind: syProc, outName: safeName(info.name), typ: info.ret,
-    params: own.mapIt(it.typ), sinks: own.mapIt(it.sink),
+    outs: info.outs, params: own.mapIt(it.typ), sinks: own.mapIt(it.sink),
     sinkNames: own.filterIt(it.sink).mapIt(norm(it.name)),
     lentRet: info.lentRet,
     flavor: info.flavor, discardable: "discardable" in pr,
@@ -3396,7 +3424,17 @@ proc argList(t: var Translator; args: openArray[PNode];
       parts.add t.copied(a, t.ex(a, exp), exp)
     else:
       let exp = if i < params.len: params[i] else: nil
-      if exp != nil and exp.byRef and isCSeq(exp):
+      if exp != nil and exp.outVar:
+        # (a `var` parameter of a Python type: a variable or a field, which
+        # the call stores the proc's new value in)
+        let ok = a.kind in {nkIdent, nkAccQuoted} or a.kind == nkDotExpr and
+          (var r = a[0]; (while r.kind == nkDotExpr: r = r[0]); r.kind in {nkIdent, nkAccQuoted})
+        if not ok:
+          t.fail(a, "a `var` parameter of a Python type takes a variable or " &
+            "a field, which the proc may change; this is neither")
+        else: t.checkAssignable(a)
+        parts.add t.ex(a)
+      elif exp != nil and exp.byRef and isCSeq(exp):
         # a `var seq`: the seq itself, which the callee changes in place
         t.checkAssignable(a)
         parts.add t.ex(a)
@@ -3420,6 +3458,33 @@ proc argList(t: var Translator; args: openArray[PNode];
       else:
         parts.add t.ex(a, exp)
   parts.join(", ")
+
+proc outCall(t: var Translator; n: PNode; s: Sym; args: seq[PNode];
+             call: string): (string, int) =
+  ## A call of `s`, a proc with `var` parameters of Python types: it gives
+  ## their new values back, which are stored in the caller's variables
+  ## first, ahead of the statement the call is the value of; its value is
+  ## then its result's.
+  if not t.fn.active or not t.fn.outOk.anyIt(it == n):
+    t.fail(n, "a call of " & s.outName & ", which changes a `var` " &
+      "parameter of a Python type, is a statement, or the whole value of " &
+      "an assignment, a `let` or `var`, a `return` or a `discard`")
+    return (call, atomPrec)
+  var targets: seq[string]
+  for i in s.outs:
+    if i < args.len:
+      var a = args[i]
+      if a.kind == nkExprEqExpr: a = a[1]
+      targets.add t.ex(a)
+  if s.typ == nil:
+    t.emit(t.fn.stmtInd, targets.join(", ") & " = " & call)
+    return ("", atomPrec)
+  let tmp = "_r" & $t.fn.tmpCounter
+  inc t.fn.tmpCounter
+  let name = t.declareLocal(tmp, s.typ).outName
+  t.emit(t.fn.stmtInd, name & ", " & targets.join(", ") & " = " & call)
+  t.fn.outTemps.add name
+  (name, atomPrec)
 
 proc cdefOrder(t: Translator; s: Sym; args: seq[PNode]): seq[PNode] =
   ## The arguments of a call of the cdef function `s`, named ones in their
@@ -5745,8 +5810,10 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
       let (prefix, g) = t.ufcsTarget(callee[1], recvType, fname)
       if g != nil:
         # UFCS: `x.f(y)` calls the module-level proc `f(x, y)`.
-        return (prefix & g.outName & "(" &
-          t.argList(t.cdefOrder(g, @[recv] & args), g.params, g) & ")", atomPrec)
+        let given = t.cdefOrder(g, @[recv] & args)
+        let call = prefix & g.outName & "(" & t.argList(given, g.params, g) & ")"
+        if g.outs.len > 0: return t.outCall(n, g, given, call)
+        return (call, atomPrec)
     let call = if isClass(recvType): t.twinCall(m, recv, args) else: ""
     if call.len > 0:
       # Nim's static dispatch: the cdef function of the proc's body
@@ -5939,8 +6006,10 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
     if s.kind == syMethod and args.len > 0:
       return (t.exPrec(args[0], atomPrec) & "." & s.outName & "(" &
         t.argList(args[1..^1], s.params, s) & ")", atomPrec)
-    return (prefix & s.outName & "(" & t.argList(t.cdefOrder(s, args), s.params, s) &
-      ")", atomPrec)
+    let given = t.cdefOrder(s, args)
+    let code = prefix & s.outName & "(" & t.argList(given, s.params, s) & ")"
+    if s.outs.len > 0: return t.outCall(n, s, given, code)
+    return (code, atomPrec)
   if s == nil and args.len > 0:
     # `f(x)` is `x.f()` when `x` is of a known class with a method `f`
     let ti = t.typeInfoOf(t.typeOfExpr(args[0]))
@@ -6969,6 +7038,8 @@ proc checkAssignable(t: var Translator; target: PNode) =
           t.fn.assignedNonlocals.add s.outName
       if s != nil and s.kind == syParam and s.typ != nil and s.typ.byRef:
         return   # a `var` parameter: the caller's variable
+      if s != nil and s.kind == syParam and s.typ != nil and s.typ.outVar:
+        return   # a `var` parameter of a Python type: given back
       if s != nil and s.kind == syParam and s.sink:
         return   # a `sink` parameter: the proc's own value
       if s != nil and (s.kind == syParam or s.immutable.len > 0):
@@ -7089,7 +7160,9 @@ proc callStmt(t: var Translator; n: PNode; ind: int) =
     t.emit(ind, "assert " & t.ex(args[0]) & msg)
   else:
     t.checkDiscard(n)
-    t.emit(ind, t.ex(n))
+    let code = t.ex(n)
+    # (not of a call that stored into its `var` arguments already)
+    if code.len > 0 and code notin t.fn.outTemps: t.emit(ind, code)
 
 proc declareLocalUntypedName(t: var Translator; name: string): string =
   if t.fn.active: return t.declareLocal(name, nil).outName
@@ -7406,6 +7479,26 @@ proc blockValue(t: var Translator; n: PNode; ind: int): bool =
   true
 
 proc stmt(t: var Translator; n: PNode; ind: int) =
+  # (the values that may be a call of a proc with a `var` parameter of a
+  # Python type, which stores into the caller's variable first: the whole
+  # value of the statement)
+  let savedOk = t.fn.outOk
+  let savedInd = t.fn.stmtInd
+  t.fn.stmtInd = ind
+  t.fn.outOk = @[]
+  case n.kind
+  of nkAsgn: t.fn.outOk.add n[1]
+  of nkReturnStmt, nkDiscardStmt:
+    if n[0].kind == nkAsgn: t.fn.outOk.add n[0][1]
+    elif n[0].kind != nkEmpty: t.fn.outOk.add n[0]
+  of nkVarSection, nkLetSection:
+    for d in n:
+      if d.kind in {nkIdentDefs, nkVarTuple}: t.fn.outOk.add d[^1]
+  of nkCall, nkCommand: t.fn.outOk.add n
+  else: discard
+  defer:
+    t.fn.outOk = savedOk
+    t.fn.stmtInd = savedInd
   case n.kind
   of nkVarSection, nkLetSection, nkAsgn, nkReturnStmt, nkDiscardStmt:
     if not t.blockValue(n, ind): t.plainStmt(n, ind)
@@ -7502,7 +7595,9 @@ proc plainStmt(t: var Translator; n: PNode; ind: int) =
   of nkCall, nkCommand: t.callStmt(n, ind)
   of nkDiscardStmt:
     if n[0].kind == nkEmpty: t.emit(ind, "pass")
-    else: t.emit(ind, t.ex(n[0]))
+    else:
+      let code = t.ex(n[0])
+      if code.len > 0 and code notin t.fn.outTemps: t.emit(ind, code)
   of nkIfStmt: t.ifStmt(n, ind, tail = false)
   of nkWhileStmt, nkForStmt: t.loopStmt(n, ind)
   of nkCaseStmt: t.caseStmt(n, ind)
@@ -7511,11 +7606,11 @@ proc plainStmt(t: var Translator; n: PNode; ind: int) =
   of nkContinueStmt: t.continueStmt(n, ind)
   of nkReturnStmt:
     if n[0].kind == nkEmpty:
-      t.emit(ind, if t.fn.usesResult: "return result" else: "return")
+      t.emit(ind, t.returning(if t.fn.usesResult: "result" else: ""))
     elif n[0].kind == nkAsgn:   # `return x` in a proc with result
-      t.emit(ind, "return " & t.returned(n[0][1], t.ex(n[0][1], t.fn.ret)))
+      t.emit(ind, t.returning(t.returned(n[0][1], t.ex(n[0][1], t.fn.ret))))
     else:
-      t.emit(ind, "return " & t.returned(n[0], t.ex(n[0], t.fn.ret)))
+      t.emit(ind, t.returning(t.returned(n[0], t.ex(n[0], t.fn.ret))))
   of nkRaiseStmt:
     if n[0].kind == nkEmpty:
       # re-raises what the enclosing `except` handles
@@ -7635,7 +7730,9 @@ proc plainStmt(t: var Translator; n: PNode; ind: int) =
         "a return type other than `auto` so its last expression is returned")
     elif isExprNode(n):
       t.checkDiscard(n)
-      t.emit(ind, t.ex(n))
+      let code = t.ex(n)
+      # (not of a call that stored into its `var` arguments already)
+      if code.len > 0 and code notin t.fn.outTemps: t.emit(ind, code)
     else: t.fail(n, "unsupported statement: " & $n.kind)
 
 proc isStatementCall(t: var Translator; n: PNode): bool =
@@ -7677,6 +7774,21 @@ proc castBlock(t: var Translator; n: PNode; ind: int; tail: bool) =
   else:
     t.fail(n, "the only pragma block supported is {.cast(raises: [...]).}:")
 
+proc returning(t: Translator; value: string): string =
+  ## `return value`, with the new values of the proc's `var` parameters of
+  ## Python types, which its callers store.
+  if t.fn.outs.len == 0:
+    return if value.len > 0: "return " & value else: "return"
+  let all = (if value.len > 0: @[value] else: @[]) & t.fn.outs
+  "return " & (if all.len == 1: all[0] else: "(" & all.join(", ") & ")")
+
+proc outsRet(t: var Translator; info: ProcInfo): string =
+  ## What a proc with `var` parameters of Python types returns, to Cython:
+  ## a tuple of its result and their values, or the one value.
+  if info.ret == nil and info.outs.len == 1:
+    pyAnn(info.params[info.outs[0]].typ)
+  else: "tuple"
+
 proc tailStmt(t: var Translator; n: PNode; ind: int) =
   ## A statement in tail position of a proc with a return value: Nim uses
   ## the value of a trailing expression (also through if/case/block).
@@ -7686,7 +7798,7 @@ proc tailStmt(t: var Translator; n: PNode; ind: int) =
         n[0].kind in {nkIfExpr, nkIfStmt} and
         n[0].sons.allIt(it.kind in {nkElifExpr, nkElseExpr}):
       # `(if c: a else: b)` as a value: a conditional expression
-      t.emit(ind, "return " & t.ex(n, t.fn.ret))
+      t.emit(ind, t.returning(t.ex(n, t.fn.ret)))
       return
     t.stmtSeq(n.sons, ind, tail = true)
   of nkIfStmt: t.ifStmt(n, ind, tail = true)
@@ -7695,7 +7807,11 @@ proc tailStmt(t: var Translator; n: PNode; ind: int) =
   of nkBlockStmt: t.blockStmt(n, ind, tail = true)
   else:
     if isExprNode(n) and not t.isStatementCall(n):
-      t.emit(ind, "return " & t.returned(n, t.ex(n, t.fn.ret)))
+      let saved = t.fn.outOk
+      t.fn.outOk = @[n]
+      t.fn.stmtInd = ind
+      t.emit(ind, t.returning(t.returned(n, t.ex(n, t.fn.ret))))
+      t.fn.outOk = saved
     else:
       t.stmt(n, ind)
 
@@ -7722,6 +7838,7 @@ proc pxdSignature(t: var Translator; info: ProcInfo): string =
   let name = info.name & "(" & params.join(", ") & ")"
   result = $info.flavor & " " & (if info.inline: "inline " else: "") &
     (if info.autoRet: name
+     elif info.outs.len > 0: t.outsRet(info) & " " & name
      elif info.ret == nil: cDecl(voidType, name)
      else: cDecl(info.ret, name))
   if info.exceptval != nil: result.add t.exceptSpec(info, true)
@@ -7898,6 +8015,7 @@ proc emitProc(t: var Translator; info: ProcInfo; ind: int) =
   if info.ret != nil and mentionsResult(body):
     t.fn.usesResult = true
     t.fn.used.incl "result"
+  for i in info.outs: t.fn.outs.add safeName(info.params[i].name)
 
   # Docstring: a leading `##` comment in the body.
   var doc = ""
@@ -7928,13 +8046,17 @@ proc emitProc(t: var Translator; info: ProcInfo; ind: int) =
   else:
     t.stmtSeq(stmts, ind + 1, tail = implicitReturn)
     if t.fn.usesResult and (stmts.len == 0 or lastStmt(n[6]).kind != nkReturnStmt):
-      t.emit(ind + 1, "return result")
+      t.emit(ind + 1, t.returning("result"))
+    elif t.fn.outs.len > 0 and info.ret == nil and
+        (stmts.len == 0 or lastStmt(n[6]).kind != nkReturnStmt):
+      t.emit(ind + 1, t.returning(""))   # (what its `var` parameters hold)
   var bodyLines = move t.lines
   t.lines = saved
 
   for d in info.decorators: t.emit(ind, d)
   var retAnn = ""
-  if info.ret != nil:
+  if info.outs.len > 0: retAnn = " -> " & t.outsRet(info)
+  elif info.ret != nil:
     # On a `def`, Cython uses a return annotation only to convert the value:
     # callers still see a Python object. A C type is kept (it is what makes
     # a `bool` proc return True/False); a Python type would add nothing but

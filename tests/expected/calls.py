@@ -68,3 +68,67 @@ def typeName(a: object):
 
 def sized(a: object) -> cython.Py_ssize_t:
     return len(a)
+
+
+@cython.cclass
+class Holder:
+    pass
+
+
+@cython.cfunc
+def bumped(acc: object, n: cython.Py_ssize_t) -> tuple:
+    acc = acc + n
+    return (n * 2, acc)
+
+
+@cython.cfunc
+def swapPair(a: object, b: object) -> tuple:
+    (a, b) = (b, a)
+    return (a, b)
+
+
+@cython.cfunc
+def stopEarly(acc: object, n: cython.Py_ssize_t) -> tuple:
+    acc = n
+    if n > 3:
+        return (-1, acc)
+    acc = acc * 10
+    result: cython.Py_ssize_t = n
+    return (result, acc)
+
+
+@cython.cfunc
+def rebound(acc: object, n: cython.Py_ssize_t) -> tuple:
+    _r0: cython.Py_ssize_t
+    _r0, acc = bumped(acc, n)
+    result: cython.Py_ssize_t = _r0
+    result += 1
+    return (result, acc)
+
+
+def varArgs():
+    total: object = 1
+    _r0: cython.Py_ssize_t
+    y: object
+    _r1: cython.Py_ssize_t
+    _r2: cython.Py_ssize_t
+    _r3: cython.Py_ssize_t
+    _r4: cython.Py_ssize_t
+    _r0, total = bumped(total, 5)
+    r: cython.Py_ssize_t = _r0
+    x: object = list()
+    y = "y"
+    x, y = swapPair(x, y)
+    h: Holder = Holder()
+    h.held = 7
+    _r1, h.held = bumped(h.held, 1)
+    e: object = None
+    _r2, e = stopEarly(e, 5)
+    e1: cython.Py_ssize_t = _r2
+    f: object = None
+    _r3, f = stopEarly(f, 2)
+    f1: cython.Py_ssize_t = _r3
+    g: object = 0
+    _r4, g = rebound(g, 4)
+    g1: cython.Py_ssize_t = _r4
+    return (r, total, x, y, h.held, e1, e, f1, f, g1, g)
