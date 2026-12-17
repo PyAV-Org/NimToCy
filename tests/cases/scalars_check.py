@@ -54,4 +54,14 @@ import math
 assert s.divided(1.0, 0.0, -1, 0) == (math.inf, -math.inf, math.inf)
 assert all(math.isnan(v) for v in s.divided(0.0, 0.0, 0, 0))
 assert s.divided(3.0, 2.0, 7, 2) == (1.5, 3.5, 1.5)
+r = s.mathed(2.0, 2.0)
+assert abs(r[0] - (math.sqrt(2) + math.log(2) + 4)) < 1e-12
+assert abs(r[1] - (math.atan2(2, 1) + math.hypot(2, 2))) < 1e-12
+assert abs(r[2] - math.sqrt(2) * math.sin(2)) < 1e-6
+assert r[3] == -2.0 + 2.0 and abs(r[4] - 2.0) < 1e-6
+assert s.rounded(2.5) == (3.0, 2.5) and s.rounded(-2.5) == (-3.0, -2.5)
+assert s.rounded(2.675) == (3.0, 2.68) and s.rounded(0.5)[0] == 1.0
+assert s.chars(65, 66) == (65, True, "ABBzB")
+assert s.chars(200, 66) == (-56 if s.chars(200, 66)[0] < 0 else 200, False,
+                            "\xc8B\xc9zB")
 print("scalars: all checks passed")

@@ -723,7 +723,7 @@ def objMod(y: object):
 
 
 def addChr(s: str, n: cython.Py_ssize_t):
-    return s + chr(n)
+    return s + chr(cython.cast(cython.uchar, n))
 
 
 def ordAt(s: str, i: cython.Py_ssize_t) -> cython.Py_ssize_t:

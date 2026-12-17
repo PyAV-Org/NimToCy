@@ -7,7 +7,7 @@
 ## proc results) drives the choices Nim makes with its type checker:
 ## `nil` vs `cython.NULL`, bitwise vs logical `and`, typed loop counters, ...
 
-import std/[strutils, tables, sets, sequtils, algorithm, os, osproc, hashes,
+import std/[math, strutils, tables, sets, sequtils, algorithm, os, osproc, hashes,
   times]
 import compiler/[ast, idents, renderer]
 import ./parse, ./types
@@ -349,7 +349,19 @@ const
 
   atomPrec = 100
 
+  mathFuncs = {"sqrt": "sqrt", "cbrt": "cbrt", "ln": "log", "log10": "log10",
+    "log2": "log2", "exp": "exp", "sin": "sin", "cos": "cos", "tan": "tan",
+    "sinh": "sinh", "cosh": "cosh", "tanh": "tanh", "arcsin": "asin",
+    "arccos": "acos", "arctan": "atan", "arcsinh": "asinh",
+    "arccosh": "acosh", "arctanh": "atanh", "erf": "erf", "erfc": "erfc",
+    "gamma": "tgamma", "lgamma": "lgamma", "floor": "floor", "ceil": "ceil",
+    "trunc": "trunc", "round": "round", "arctan2": "atan2", "hypot": "hypot",
+    "pow": "pow"}.toTable
+    ## std/math's procs of a float that are C's (`<math.h>`, `libc.math` to
+    ## Cython), by Nim's name: Nim imports each so, and its `float32`
+    ## overload the `f` one (`sqrtf`)
   stdProcs = {"strutils": @["toUpperAscii", "toLowerAscii"],
+    "math": toSeq(mathFuncs.keys),
     "algorithm": @["sorted", "reversed", "sort", "reverse", "isSorted",
       "lowerBound", "upperBound", "binarySearch"]}.toTable
     ## the procs of Nim's library the translator gives Python, by module:
@@ -443,6 +455,7 @@ proc fusedWith(t: var Translator; n: seq[PNode]; i: int; generators = true): (PN
 proc stmtSeq(t: var Translator; n: seq[PNode]; ind: int; tail: bool)
 proc cValue(t: var Translator; n: PNode): bool
 proc noteConvert(t: var Translator; n: PNode; expected: CyType)
+proc strPart(t: var Translator; n: PNode): string
 
 const floatConsts = [("Inf", "INFINITY"), ("NegInf", "(-INFINITY)"),
                      ("NaN", "NAN")]
@@ -2881,6 +2894,7 @@ proc typeOfExpr(t: var Translator; n: PNode): CyType =
       return t.resolveType(n[1])   # `high(int32)` is an int32
     case name
     of "len", "high", "low", "ord", "sizeof": return intType
+    of "chr": return charType
     of "addr":
       let inner = t.typeOfExpr(n[1])
       return if inner != nil: newPtr(inner) else: nil
@@ -5525,6 +5539,12 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
     let rt = t.typeOfExpr(n[2])
     if op == "+" and (isText(n[1], lt) or isText(n[2], rt)):
       t.fail(n, "strings are concatenated with `&`, not `+`")
+    if op == "&" and (isCChar(lt) or isCChar(rt)) and not isCSeq(lt) and
+        not isCSeq(rt):
+      # (a `char` joined to a string: a one-character str)
+      let l = if isCChar(lt): t.strPart(n[1]) else: t.exPrec(n[1], prec, rt)
+      let r = if isCChar(rt): t.strPart(n[2]) else: t.exPrec(n[2], prec + 1, lt)
+      return (l & " + " & r, prec)
     if op in ["<", "<=", ">", ">="] and (isCChar(lt) or isCChar(rt)):
       # (Nim's `char` is 0 .. 255, where C's may be signed)
       return ("cython.cast(cython.uchar, " & t.ex(n[1]) & ") " & pyOp &
@@ -5597,6 +5617,7 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
         ("None", atomPrec)
     of "$":
       let ty = t.typeOfExpr(n[1])
+      if isCChar(ty): return (t.strPart(n[1]), atomPrec)
       if isCSeq(ty): return (t.seqHelper(ty, "str") & "(" & t.ex(n[1]) & ")", atomPrec)
       if isFlagSet(ty): return (t.setText(ty, t.ex(n[1])), atomPrec)
       let et = t.enumText(ty, t.ex(n[1]))
@@ -5652,6 +5673,8 @@ proc stdProc(t: var Translator; fname: string; args: seq[PNode]): string =
   let counts = case k
                of "sorted", "sort", "issorted": 1 .. 3
                of "lowerbound", "upperbound", "binarysearch": 2 .. 3
+               of "arctan2", "hypot", "pow": 2 .. 2
+               of "round": 1 .. 2
                else: 1 .. 1
   if args.len notin counts: return ""
   for i in 1 ..< args.len:
@@ -5659,6 +5682,15 @@ proc stdProc(t: var Translator; fname: string; args: seq[PNode]): string =
         norm(identText(args[i][0])) in ["order", "cmp"]):
       return ""
   let ty = t.typeOfExpr(args[0])
+  if k in mathFuncs:
+    # (of C floats: C's; std/math's of anything else is no `<math.h>` one)
+    let a = stripConst(ty)
+    if a == nil or not a.isFloat: return ""
+    if args.len == 2 and k != "round":
+      let b = stripConst(t.typeOfExpr(args[1]))
+      if b == nil or not (b.isFloat or b.isInt) or args[1].kind == nkExprEqExpr:
+        return ""
+    return k
   if k notin ["toupperascii", "tolowerascii"] and ty != nil and ty.kind != tkPy:
     return ""   # (std/algorithm's of an `openArray`, which Python has not)
   let ti = t.typeInfoOf(ty)
@@ -5691,7 +5723,8 @@ proc stdType(t: var Translator; k: string; args: seq[PNode]): CyType =
   of "sorted", "reversed": listType
   of "issorted": boolType
   of "lowerbound", "upperbound", "binarysearch": intType
-  else: nil
+  else:
+    if k in mathFuncs: stripConst(t.typeOfExpr(args[0])) else: nil
 
 proc isOrder(o: PNode): bool =
   ## Whether `o`, an argument of std/algorithm's, is an `order`.
@@ -5777,8 +5810,33 @@ proc cmpKey(t: var Translator; c: PNode): string =
     "    return cmp_to_key(cmp)")
   "_ntc_cmpKey(" & t.cmpFunc(c) & ")"
 
+proc mathCall(t: var Translator; k: string; args: seq[PNode]): (string, int) =
+  ## std/math's `k` of C floats: `<math.h>`'s, cimported from `libc.math`
+  ## under a name of its own (Python's `round`, `pow` stay Python's), of
+  ## `float`s for a `float32`, as Nim's overloads are.
+  let ty = stripConst(t.typeOfExpr(args[0]))
+  let f = if ty.cName == "float": "f" else: ""
+  proc fn(t: var Translator; c: string): string =
+    t.floatsUsed.incl c
+    "_ntc_" & c
+  if k == "round" and args.len == 2:
+    # (Nim's: `round(x * 10^p) / 10^p`, of T)
+    let p = args[1]
+    let lit = p.kind in {nkIntLit..nkInt64Lit}
+    if not lit and p.kind notin {nkIdent, nkSym}:
+      t.fail(p, "`round`'s places must be a literal or a variable")
+    var m = if lit: $pow(10.0, float(p.intVal))
+            else: t.fn("pow" & f) & "(10.0, " & t.ex(p) & ")"
+    if f.len > 0: m = "cython.cast(cython.float, " & m & ")"
+    return ("cython.cdiv(" & t.fn("round" & f) & "(" & t.exPrec(args[0], 10, ty) &
+      " * " & m & "), " & m & ")", atomPrec)
+  var parts: seq[string]
+  for a in args: parts.add t.ex(a, ty)
+  (t.fn(mathFuncs[k] & f) & "(" & parts.join(", ") & ")", atomPrec)
+
 proc stdCall(t: var Translator; k: string; args: seq[PNode]): (string, int) =
   ## The call of the proc `k` of Nim's library (see `stdProc`), in Python.
+  if k in mathFuncs: return t.mathCall(k, args)
   let arg = args[0]
   case k
   of "toupperascii", "tolowerascii":
@@ -6122,6 +6180,7 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
       return ("_ntc_card(" & t.flagOperand(ty, args[0], 0) & ")", atomPrec)
   of "$":
     let ty = t.typeOfExpr(args[0])
+    if isCChar(ty): return (t.strPart(args[0]), atomPrec)
     if isFlagSet(ty): return (t.setText(ty, t.ex(args[0])), atomPrec)
     let et = t.enumText(ty, t.ex(args[0]))
     if et.len > 0: return (et, atomPrec)
@@ -6160,7 +6219,9 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
     let rest = if args.len > 1: t.argList(args[1..^1]) else: ""
     return (t.ex(args[0]) & "(" & rest & ")", atomPrec)
   of "contains": return (t.ex(args[1]) & " in " & t.exPrec(args[0], 5), 4)
-  of "chr": return ("chr(" & t.ex(args[0]) & ")", atomPrec)
+  of "chr":
+    # (Nim's: a `char`, which Python sees as an int, not a str)
+    return ("cython.cast(cython.char, " & t.ex(args[0]) & ")", atomPrec)
   of "topy":
     if args.len == 1: return t.expr(args[0])
   of "inc", "dec":
@@ -7400,7 +7461,7 @@ proc callStmt(t: var Translator; n: PNode; ind: int) =
   of "add":
     if args.len == 2 and t.typeOfExpr(args[0]) == strType:
       t.checkAssignable(args[0])   # a Nim string is a value
-      t.emit(ind, t.ex(args[0]) & " += " & t.ex(args[1]))
+      t.emit(ind, t.ex(args[0]) & " += " & t.strPart(args[1]))
     elif args.len == 2 and isPyKind(t.typeOfExpr(args[0]), "list"):
       # Nim's `add` takes a `sink` item, and changes the list
       if copyKind(t.typeOfExpr(args[0])).len > 0: t.checkAssignable(args[0])
@@ -7874,7 +7935,8 @@ proc plainStmt(t: var Translator; n: PNode; ind: int) =
         if rt != nil and rt.isInt: r = "cython.cast(cython.double, " & r & ")"
         t.emit(ind, t.ex(n[1]) & " = cython.cdiv(" & t.ex(n[1]) & ", " & r & ")")
         return
-      t.emit(ind, t.ex(n[1]) & " " & augOps[op] & " " & t.ex(n[2]))
+      t.emit(ind, t.ex(n[1]) & " " & augOps[op] & " " &
+        (if op == "&=": t.strPart(n[2]) else: t.ex(n[2])))
     else:
       t.checkDiscard(n)
       t.emit(ind, t.ex(n))
@@ -8256,6 +8318,17 @@ proc inPxd(t: Translator; info: ProcInfo): bool =
 
 proc annotation(t: Translator; info: ProcInfo; ty: CyType): string =
   if t.inPxd(info): declaredAnn(ty) else: pyAnn(ty)
+
+proc strPart(t: var Translator; n: PNode): string =
+  ## `n` where Nim joins it to a string: a C `char` is a one-character
+  ## str, of its code 0 .. 255 (as nimc makes it); else `n` itself.
+  if not isCChar(t.typeOfExpr(n)): return t.ex(n)
+  if n.kind == nkCharLit: return strLit($char(n.intVal))
+  let inner =
+    if n.kind in {nkCall, nkCommand} and n.len == 2 and
+        n[0].kind == nkIdent and norm(identText(n[0])) == "chr": t.ex(n[1])
+    else: t.ex(n)
+  "chr(cython.cast(cython.uchar, " & inner & "))"
 
 proc evaluatedOnce(t: var Translator; n: PNode): PNode =
   ## The part of a default value whose result Nim makes again at each call
@@ -9189,7 +9262,10 @@ proc translate*(module: PNode; filename = "input.nim"; dir = "";
                                  ("libc.stdint", "intmax_t", "intmax_t"),
                                  ("libc.stdint", "uintmax_t", "uintmax_t"),
                                  ("libc.math", "INFINITY", "INFINITY"),
-                                 ("libc.math", "NAN", "NAN")] &
+                                 ("libc.math", "NAN", "NAN"),
+                                 ] &
+      toSeq(mathFuncs.values).concat(@["fmod"]).mapIt(@[("libc.math", it, "_ntc_" & it),
+        ("libc.math", it & "f", "_ntc_" & it & "f")]).concat &
       stdintLimits.mapIt(("libc.stdint", it, it)) &
       limitsLimits.mapIt(("libc.limits", it, it)) &
       (if t.externs.anyIt(it.kind == eiProc and it.info.borrowed):

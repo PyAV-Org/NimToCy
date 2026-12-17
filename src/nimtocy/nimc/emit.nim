@@ -1822,6 +1822,15 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
         conds.add "(" & x & " >= " & e.expr(it[0]) & " && " & x & " <= " & e.expr(it[1]) & ")"
       else: conds.add x & " == " & e.expr(it)
     "(" & (if conds.len == 0: "0" else: conds.join(" || ")) & ")"
+  of mAppendStrCh:
+    # (`s.add c` of str: its one-character str added, as `&` makes it)
+    var dst = n[1]
+    while dst.kind in {nkHiddenAddr, nkHiddenDeref, nkAddr}: dst = dst[0]
+    let c = e.objTmp("PyUnicode_FromOrdinal(" & (if e.ucs4(n[2]): arg(2)
+      else: "(unsigned char)(" & arg(2) & ")") & ")", n)
+    let r = e.objTmp("PyNumber_InPlaceAdd(" & e.obj(dst) & ", " & c & ")", n)
+    e.ln "__NTC_SET(" & e.expr(dst) & ", Py_NewRef(" & r & "));"
+    ""
   of mAppendStrStr:
     # (`s &= t` of str: Python's `+=`)
     var dst = n[1]
@@ -3569,6 +3578,14 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
       let (a, b) = (e.cVar(e.cType(n[1].typ, n)), e.cVar(e.cType(n[2].typ, n)))
       e.ln a & " = " & e.expr(n[1]) & "; " & b & " = " & e.expr(n[2]) & ";"
       return "(" & a & " == " & b & " ? 0 : " & a & " < " & b & " ? -1 : 1)"
+    if s.name.s == "round" and n.len == 3 and cNumber(n.typ) == 2:
+      # (std/math's `round(x, places)`: `round(x * 10^p) / 10^p`, of T)
+      let ct = e.cType(n.typ, n)
+      let (x, m) = (e.cVar(ct), e.cVar(ct))
+      e.ln x & " = " & e.expr(n[1]) & "; " & m & " = (" & ct & ")pow(10.0, (double)(" &
+        e.expr(n[2]) & "));"
+      let r = if ct == "float": "roundf" else: "round"
+      return "(" & r & "(" & x & " * " & m & ") / " & m & ")"
     if s.name.s == "/" and n.len == 3 and not isPy(n[1].typ) and not isPy(n[2].typ):
       # (Nim's `int / int`: of floats, C's, `inf` or `nan` of a 0)
       let (a, b) = (e.cVar("double"), e.cVar("double"))

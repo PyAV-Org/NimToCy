@@ -5,6 +5,7 @@ import cython
 from cython.cimports.libc.string import memset
 from cython.cimports.libc.stdbool import bool as c_bool
 from cython.cimports.libc.stdint import int8_t, uint8_t, int16_t, uint16_t, int32_t, uint32_t, int64_t, uint64_t, PTRDIFF_MIN, PTRDIFF_MAX
+from cython.cimports.libc.math import hypot as _ntc_hypot, log as _ntc_log, pow as _ntc_pow, sqrt as _ntc_sqrt, sqrtf as _ntc_sqrtf, atan2 as _ntc_atan2, round as _ntc_round, roundf as _ntc_roundf, sinf as _ntc_sinf
 
 
 @cython.cfunc
@@ -168,3 +169,18 @@ def divided(
     x: cython.double = a
     x = cython.cdiv(x, b)
     return (cython.cdiv(a, b), cython.cdiv(cython.cast(cython.double, i), cython.cast(cython.double, j)), x)
+
+
+def mathed(x: cython.double, y: cython.float):
+    return (_ntc_sqrt(x) + _ntc_log(x) + _ntc_pow(x, 2.0), _ntc_atan2(x, 1.0) + _ntc_hypot(x, x), _ntc_sqrtf(y) * _ntc_sinf(y), _ntc_round(-x) + cython.cdiv(_ntc_round(x * 10.0), 10.0), cython.cdiv(_ntc_roundf(y * cython.cast(cython.float, 10.0)), cython.cast(cython.float, 10.0)))
+
+
+def rounded(x: cython.double):
+    return (_ntc_round(x), cython.cdiv(_ntc_round(x * 100.0), 100.0))
+
+
+def chars(n: cython.Py_ssize_t, c: cython.char):
+    s = chr(cython.cast(cython.uchar, n)) + chr(cython.cast(cython.uchar, c))
+    s += chr(cython.cast(cython.uchar, n + 1))
+    s += "z"
+    return (cython.cast(cython.char, n), cython.cast(cython.char, n) == ord('A'), s + chr(cython.cast(cython.uchar, c)))

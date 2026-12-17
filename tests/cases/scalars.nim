@@ -1,5 +1,7 @@
 ## Procs of C's numbers, called from Python.
 
+import std/math
+
 proc square(x: cint): cint {.raises: [].} = x * x
 
 proc sumSquares*(n: cint): int64 {.def.} =
@@ -103,3 +105,19 @@ proc divided*(a, b: float; i, j: int): (float, float, float) {.def.} =
   var x = a
   x /= b
   (a / b, i / j, x)
+
+# std/math's procs of floats: C's (`<math.h>`), `float`'s of a `float32`
+proc mathed*(x: float; y: float32): (float, float, float32, float, float32) {.def.} =
+  (sqrt(x) + ln(x) + pow(x, 2.0), arctan2(x, 1.0) + hypot(x, x),
+   sqrt(y) * sin(y), round(-x) + round(x, 1), round(y, 1))
+
+# `round` as Nim's: half away from 0, a float (Python's: half to even, an
+# int); with places, of `x * 10^p`, which makes 2.675 2.68
+proc rounded*(x: float): (float, float) {.def.} = (round(x), round(x, 2))
+
+# a `char` from `chr`, an int to Python; joined to a str, a character
+proc chars*(n: int; c: char): (char, bool, string) {.def.} =
+  var s = $chr(n) & c
+  s.add chr(n + 1)
+  s &= 'z'
+  (chr(n), chr(n) == 'A', s & c)
