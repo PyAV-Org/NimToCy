@@ -1400,8 +1400,8 @@ proc seqValue(e: var Emitter; src: PNode): (string, bool) =
   var v = src
   while v.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and v.len == 2: v = v[1]
   if v.kind == nkSym and v.sym.kind in {skVar, skLet, skTemp} and
-      sfGlobal notin v.sym.flags and v.sym.typ.kind notin {tyVar, tyLent} and
-      e.lastRead(v, v.sym):
+      sfGlobal notin v.sym.flags and sfCursor notin v.sym.flags and
+      v.sym.typ.kind notin {tyVar, tyLent} and e.lastRead(v, v.sym):
     return (c, true)   # (moved)
   (c, false)
 
@@ -3782,6 +3782,53 @@ proc cRange(e: var Emitter; key: PNode): (string, string) =
   ("(Py_ssize_t)(" & e.expr(key[1]) & ")",
    "((Py_ssize_t)(" & e.expr(hi) & ")" & (if incl: " + 1)" else: ")"))
 
+proc isCursor(e: Emitter; s: PSym): bool =
+  ## Whether `s` is a `{.cursor.}` local that nimc borrows: a seq of C values
+  ## or a Python object (not one a closure shares, which its env holds).
+  sfCursor in s.flags and s.kind in {skVar, skLet} and sfGlobal notin s.flags and
+    (isCSeq(s.typ) or isPy(s.typ)) and s.id notin e.envField and not e.fn.gen
+
+proc cursorInto(e: var Emitter; dst: string; t: PType; src: PNode) =
+  ## `dst = src` of a cursor: the value, borrowed. A new one (a call's), which
+  ## nothing else would hold, the cursor's owner `dst__own` holds until the
+  ## cursor gets another, so that it outlives the statement.
+  case src.kind
+  of nkIfExpr, nkIfStmt, nkCaseStmt:
+    e.branches(src, proc (e: var Emitter; b: PNode) = e.cursorInto(dst, t, b))
+    return
+  of nkStmtListExpr, nkStmtList:
+    for i in 0 ..< src.len - 1: e.stmt(src[i])
+    e.cursorInto(dst, t, src[^1])
+    return
+  else: discard
+  if src.typ.isVoid or src.kind in {nkReturnStmt, nkRaiseStmt, nkBreakStmt,
+      nkContinueStmt, nkDiscardStmt}:
+    e.stmt(src)
+    return
+  let own = dst & "__own"
+  if isCSeq(t):
+    let c = e.seqLv(src)
+    if c in e.fn.seqTmps:
+      if own notin e.fn.seqDecl:
+        e.fn.seqDecl.incl own
+        e.fn.decls.add "__ntc_seq " & own & " = {0};"
+        e.fn.seqVars.add own
+      e.ln "__ntc_seq_move(&" & own & ", &" & c & ");"
+      e.ln dst & " = " & own & ";"
+    else: e.ln dst & " = " & c & ";"
+  else:
+    let c = e.expr(src)
+    let k = e.fn.scopes[^1].find(c)
+    if k >= 0:
+      if own notin e.fn.objVars:
+        e.fn.decls.add "PyObject *" & own & " = NULL;"
+        e.fn.objVars.add own
+      e.fn.scopes[^1].delete k
+      e.ln "__NTC_SET(" & own & ", " & c & ");"
+      e.ln c & " = NULL;"
+      e.ln dst & " = " & own & ";"
+    else: e.ln dst & " = " & c & ";"
+
 proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
   if isPyClassOf(s.typ) and s.kind == skLet and s.name.s.endsWith("PyClass") and
       s.name.s[0 ..< ^7] in e.localPyImports:
@@ -3809,6 +3856,16 @@ proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
     for i in 0 ..< k: e.ln "__NTC_SET(" & name & ".f" & $i & ", " & u & "[" & $i & "]);"
     dec e.fn.ind
     e.ln "}"
+    return
+  if e.isCursor(s):
+    # (`{.cursor.}`: borrowed, as in Nim; never freed or copied)
+    if name notin e.fn.seqDecl:
+      e.fn.seqDecl.incl name
+      e.fn.decls.add (if isCSeq(s.typ): "__ntc_seq " else: "PyObject *") & name &
+        (if isCSeq(s.typ): " = {0};" else: " = NULL;")
+    if value == nil or value.kind == nkEmpty:
+      e.ln name & (if isCSeq(s.typ): " = (__ntc_seq){0};" else: " = Py_None;")
+    else: e.cursorInto(name, s.typ, value)
     return
   if isCSeq(s.typ):
     # (declared first, as the function's objects are, and freed as it ends;
@@ -4026,7 +4083,7 @@ proc needsCopy(e: Emitter; value: PNode; dest: PType): bool =
     if s.kind == skParam and s.typ.kind == tySink:
       return false   # (the proc's own, to keep)
     if s.kind in {skVar, skLet, skResult, skTemp} and sfGlobal notin s.flags and
-        e.lastRead(v, s):
+        sfCursor notin s.flags and e.lastRead(v, s):
       return false   # (moved)
     if e.sharedList(value, v): return false
   of nkDotExpr, nkBracketExpr, nkCheckedFieldExpr: discard
@@ -4105,6 +4162,9 @@ proc assign(e: var Emitter; dst, src: PNode) =
   let (o, f) = e.pyField(dst)
   if f != nil:
     e.setAttr(o, f, (if isPy(f.typ): e.stored(src, f.typ) else: e.obj(src)), dst)
+    return
+  if dst.kind == nkSym and e.isCursor(dst.sym):
+    e.cursorInto(e.localName(dst.sym), dst.typ, src)
     return
   e.assignInto((if dst.kind == nkSym and dst.sym.id in e.fn.deleted: e.localName(dst.sym)
                 else: e.expr(dst)), dst.typ, src)

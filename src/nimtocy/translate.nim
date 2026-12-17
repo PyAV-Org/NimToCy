@@ -41,6 +41,7 @@ type
     sinkNames: seq[string] ## procs: the `sink` parameters' names, normalized
     lentRet: bool          ## procs: returns `lent T`, a location, not a copy
     sink: bool             ## parameters: `sink T`, the proc's own value
+    cursor: bool           ## locals: `{.cursor.}`, which borrows its value
     info: ProcInfo         ## procs of this module: for their inferred effects
 
   ParamKind = enum
@@ -2589,6 +2590,16 @@ proc typeOfExpr(t: var Translator; n: PNode): CyType =
     nil
   of nkPar:
     if n.len == 1: t.typeOfExpr(n[0]) else: nil
+  of nkIfExpr:
+    # (a seq of C values, which each branch gives: else untyped, as Python's)
+    var r: CyType = nil
+    for b in n:
+      var v = b[^1]
+      while v.kind in {nkStmtList, nkStmtListExpr} and v.len == 1: v = v[0]
+      let ty = t.typeOfExpr(v)
+      if not isCSeq(ty) or r != nil and seqKey(ty) != seqKey(r): return nil
+      r = ty
+    r
   of nkStmtListExpr:
     if n.len == 2 and n[0].kind in {nkVarSection, nkLetSection}:
       t.typeOfExpr(n[1])
@@ -5717,6 +5728,7 @@ proc ownedSym(t: Translator; n: PNode): Sym =
   for i in countdown(t.scopes.high, max(t.fn.paramDepth - 1, 0)):
     if k in t.scopes[i]:
       let s = t.scopes[i][k]
+      if s.cursor: return nil   # (borrowed: what it reads is another's)
       if s.kind == syVar and s.immutable != "a loop variable" or
           s.kind == syParam and s.sink:
         return s
@@ -6055,8 +6067,10 @@ proc varSection(t: var Translator; n: PNode; ind: int) =
         let ct = if n.kind == nkConstSection and value.kind != nkEmpty and
                      t.ctWorthy(value): t.compileTimeCall(value, quiet = true)
                  else: ""
+        let cursor = "cursor" in nd.pragmas
         let rhs = if value.kind == nkEmpty: ""
                   elif ct.len > 0: ct
+                  elif cursor: t.ex(value, typ)   # (borrowed, as in Nim: never copied)
                   elif d.len == 3 and t.sharedList(value, d, nd.name): t.ex(value, typ)
                   else: t.copied(value, t.ex(value, typ), typ)
         if t.fn.active:
@@ -6072,6 +6086,7 @@ proc varSection(t: var Translator; n: PNode; ind: int) =
             t.scopes[^1][norm(nd.name)].typ = inferred
           if n.kind == nkLetSection:
             t.scopes[^1][norm(nd.name)].immutable = "a `let`"
+          if cursor: t.scopes[^1][norm(nd.name)].cursor = true
           # `var x = x` shadowing parameter x: Python's x already holds it.
           if rhs.len > 0 and rhs != outName:
             t.emit(ind, outName & " = " & rhs)
@@ -7055,6 +7070,9 @@ proc plainStmt(t: var Translator; n: PNode; ind: int) =
          s.typ != nil and s.typ.byRef):
       # a `var seq` parameter: the caller's seq takes the value's items
       t.emit(ind, t.seqHelper(lt, "assign") & "(" & lhs & ", " & t.ex(rhs, lt) & ")")
+    elif n[0].kind in {nkIdent, nkAccQuoted} and
+        (let s = t.lookup(identText(n[0])); s != nil and s.cursor):
+      t.emit(ind, lhs & " = " & t.ex(rhs, lt))   # (a cursor borrows: no copy)
     else:
       t.emit(ind, lhs & " = " & t.copied(rhs, t.ex(rhs, lt), lt))
   of nkInfix:
