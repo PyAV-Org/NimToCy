@@ -1257,7 +1257,7 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
     e.ln place & (if m == mIncl: " |= " & bit else: " &= ~" & bit) & ";"
     ""
   of mCard:
-    "__builtin_popcountll((unsigned long long)" & arg(1) & ")"
+    "__ntc_popcount((unsigned long long)" & arg(1) & ")"
   of mEqSet: "(" & arg(1) & " == " & arg(2) & ")"
   of mLeSet, mLtSet:
     # (a subset: no bit outside the other's; a proper one, not equal too)

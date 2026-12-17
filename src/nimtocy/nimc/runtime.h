@@ -40,6 +40,7 @@ static int __ntc_ft = 1;
 #define __ntc_likely(x) __builtin_expect(!!(x), 1)
 #define __ntc_unlikely(x) __builtin_expect(!!(x), 0)
 #define __NTC_UNUSED __attribute__((unused))
+#define __ntc_popcount(x) __builtin_popcountll(x)
 #pragma GCC diagnostic ignored "-Wunused-function"
 #pragma GCC diagnostic ignored "-Wunused-variable"
 #pragma GCC diagnostic ignored "-Wunused-label"
@@ -58,6 +59,12 @@ static int __ntc_ft = 1;
 #define __ntc_likely(x) (x)
 #define __ntc_unlikely(x) (x)
 #define __NTC_UNUSED
+/* (the bits set: a set's members; MSVC has no builtin of all its targets) */
+static __inline int __ntc_popcount(unsigned long long x) {
+  int n = 0;
+  for (; x; x &= x - 1) n++;
+  return n;
+}
 #if defined(_MSC_VER)
 #pragma warning(disable: 4102)   /* an unreferenced label */
 #endif
