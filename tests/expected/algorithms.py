@@ -85,6 +85,32 @@ def _ntc_binarySearchCmp(a: object, key: object, cmp: object) -> cython.Py_ssize
     return i if i < len(a) and cmp(a[i], key) == 0 else -1
 
 
+@cython.cfunc
+@cython.exceptval(-2)
+def _ntc_cmp(a: object, b: object) -> cython.int:
+    if a == b:
+        return 0
+    return -1 if a < b else 1
+
+
+@cython.cfunc
+@cython.inline
+@cython.exceptval(check=False)
+def _ntc_cmp_Py_ssize_t(a: cython.Py_ssize_t, b: cython.Py_ssize_t) -> cython.int:
+    if a == b:
+        return 0
+    return -1 if a < b else 1
+
+
+@cython.cfunc
+@cython.inline
+@cython.exceptval(check=False)
+def _ntc_cmp_double(a: cython.double, b: cython.double) -> cython.int:
+    if a == b:
+        return 0
+    return -1 if a < b else 1
+
+
 def ordered(xs: object):
     return sorted(xs)
 
@@ -196,3 +222,22 @@ def failSorted(xs: object):
 
 def failBound(xs: object) -> cython.Py_ssize_t:
     return _ntc_boundCmp(xs, xs, lambda x, y: failing(x, y), False)
+
+
+def downSorted(xs: object):
+    return sorted(xs, key=_ntc_cmpKey((lambda a, b: _ntc_cmp(b, a))))
+
+
+def cmpSorted(xs: object):
+    return sorted(xs, key=_ntc_cmpKey(lambda x, y: _ntc_cmp(x, y)))
+
+
+def cmps(
+    a: object,
+    b: object,
+    i: cython.Py_ssize_t,
+    j: cython.Py_ssize_t,
+    x: cython.double,
+    y: cython.double,
+):
+    return (_ntc_cmp(a, b), _ntc_cmp_Py_ssize_t(i, j), _ntc_cmp_double(x, y), _ntc_cmp_Py_ssize_t(j, i))

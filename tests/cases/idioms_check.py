@@ -102,7 +102,8 @@ try:
     assert idioms.ownAbs(-2) == "operator's" and idioms.plainAbs(-3) == 3
 finally:
     operator.abs = _real_abs
-assert idioms.charsAt(b"a\xe9", 0) == "97,-23" and idioms.charsAt(b"ab", 1) == "98,0"
+# (Nim's `char` is 0 .. 255, where C's may be signed)
+assert idioms.charsAt(b"a\xe9", 0) == "97,233" and idioms.charsAt(b"ab", 1) == "98,0"
 assert idioms.cutAt(b"abcd", 2) == b"ab"
 assert idioms.itemsAt([1, 2, 3], slice(1, None)) == [2, 3] and idioms.itemsAt([1, 2], -1) == 2
 assert idioms.sizeArg(lambda size: size, True, 4) == 4

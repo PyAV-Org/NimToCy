@@ -61,4 +61,15 @@ for f, a in ((m.failSorted, ["a", "b"]), (m.failBound, ["a"])):
         assert str(e) == "no order"
     else:
         raise AssertionError
+assert m.downSorted([2, 3, 1]) == [3, 2, 1]
+assert m.cmpSorted(["b", "c", "a"]) == ["a", "b", "c"]
+nan = float("nan")
+assert m.cmps("a", "b", 2, 2, 1.5, 0.5) == (-1, 0, 1, 0)
+assert m.cmps(3, 3, 1, 2, nan, nan) == (0, -1, 1, 1)   # (a NaN's 1, as Nim's)
+try:
+    m.cmps("a", 1, 0, 0, 0.0, 0.0)
+except TypeError:
+    pass
+else:
+    raise AssertionError
 print("algorithms ok")

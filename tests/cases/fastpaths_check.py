@@ -294,4 +294,24 @@ xs = [1, 2]
 assert m.storedCopy(xs, m.ListBox()) is xs and xs == [1, 2, 7]
 rows = [[1], [2]]
 assert m.itemChanged(rows) is rows and rows == [9, [2]]
+assert m.byteSum(bytes([200, 3, 1])) == 204 and m.byteSum(b"") == 0
+assert m.byteObjs(bytes([200, 3])) == [-1, 3]
+assert m.byteLen(b"abc") == 3
+assert m.arrAt(1) == 200 and m.arrAt(-1) == 9 and m.arrAt(-4) == 0
+for bad in (4, -5, 1 << 40):
+    try:
+        m.arrAt(bad)
+    except IndexError as e:
+        assert str(e) == "bytearray index out of range", e
+    else:
+        raise AssertionError(bad)
+assert m.arrSet(2, 255) == bytearray([1, 0, 255])
+assert m.arrSet(-3, 7) == bytearray([8, 0, 0])
+try:
+    m.arrSet(3, 1)
+except IndexError:
+    pass
+else:
+    raise AssertionError
+assert m.highChar() == [True, False, 200, 201], m.highChar()
 print("fastpaths ok")

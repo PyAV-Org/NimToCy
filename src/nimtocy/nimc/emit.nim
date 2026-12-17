@@ -59,6 +59,7 @@ type
     seqVars: seq[string]    ## the seqs it frees as it ends (see `seqVar`)
     seqTmps: HashSet[string]  ## those of them that hold a value made here
     seqDecl: HashSet[string]  ## the seqs it declares
+    cBytes: Table[int, string]  ## loop variables over bytes kept as C bytes
 
   BlockAt = object
     ## A `block` a `break` may leave: what was open as it began.
@@ -355,6 +356,9 @@ proc memberName(t: PType; f: PSym): string =
 proc cType(e: var Emitter; t: PType; n: PNode = nil): string
 
 proc isPy(t: PType): bool
+proc fromSystem(s: PSym): bool
+proc isByteArray(t: PType): bool
+proc byteArrayOf(n: PNode): PNode
 proc tupleName(e: var Emitter; t: PType; n: PNode): string =
   ## The C struct of a tuple type: one for each list of item types.
   var items: seq[string]
@@ -1082,6 +1086,10 @@ proc obj(e: var Emitter; n: PNode): string =
     # (a class as a value: `(ValueError,)`)
     return e.objTmp("Py_NewRef(" & e.classObj(lit.sym.typ, n) & ")", n)
   if lit.kind == nkSym and lit.sym.kind in {skProc, skFunc} and
+      lit.sym.name.s == "cmp" and fromSystem(lit.sym):
+    # (Nim's own `cmp`, as a value: a function of the runtime's)
+    return e.objTmp("__ntc_cmp_func()", n)
+  if lit.kind == nkSym and lit.sym.kind in {skProc, skFunc} and
       sfImportc notin lit.sym.flags:
     # (a `def` proc as a value: the module's function, as Python looks it up)
     return e.objTmp("__ntc_global(" & e.konst('n', lit.sym.name.s) & ")", n)
@@ -1601,8 +1609,12 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
     e.bin("==")
   of mEqI, mEqB, mEqCh, mEqEnum, mEqF64, mEqProc, mEqCString:
     e.bin("==")
-  of mLeI, mLeU, mLeF64, mLeEnum, mLeCh, mLeB, mLePtr: e.bin("<=")
-  of mLtI, mLtU, mLtF64, mLtEnum, mLtCh, mLtB, mLtPtr: e.bin("<")
+  of mLeCh, mLtCh:
+    # (Nim's `char` is 0 .. 255, where C's may be signed)
+    "((unsigned char)(" & arg(1) & ")" & (if m == mLeCh: " <= " else: " < ") &
+      "(unsigned char)(" & arg(2) & "))"
+  of mLeI, mLeU, mLeF64, mLeEnum, mLeB, mLePtr: e.bin("<=")
+  of mLtI, mLtU, mLtF64, mLtEnum, mLtB, mLtPtr: e.bin("<")
   of mAnd, mOr:
     # (what the right side takes to work out runs only when it is asked)
     let a = arg(1)
@@ -1631,7 +1643,10 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
   of mSizeOf:
     let t = n[1].typ.skipTypes({tyTypeDesc})
     "sizeof(" & e.decl(t, "", n).strip & ")"
-  of mOrd, mChr: e.castTo(n.typ, arg(1), n)
+  of mOrd, mChr:
+    if n[1].typ != nil and n[1].typ.skipTypes(abstractRange).kind == tyChar:
+      e.castTo(n.typ, "(unsigned char)(" & arg(1) & ")", n)   # (0 .. 255, as Nim's)
+    else: e.castTo(n.typ, arg(1), n)
   of mAbsI: e.castTo(n.typ, "llabs((long long)" & arg(1) & ")", n)
   of mAddr: "(&" & arg(1) & ")"
   of mHigh, mLow:
@@ -2640,6 +2655,14 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     if r.len > 0: return r
   let pattern = pragmaArg(s, "capi")
   if pattern != nil and pattern.kind in {nkStrLit .. nkTripleStrLit}:
+    if pattern.strVal == "PyObject_SetItem(#1, #2, #3)" and n.len == 4 and
+        isByteArray(unwrapArg(n[1]).typ) and
+        n[2].typ.skipTypes(abstractRange).kind in {tyInt .. tyUInt64} and
+        n[3].typ.skipTypes(abstractRange).kind in {tyInt .. tyUInt64, tyChar}:
+      # (`a[i] = v` of a bytearray, of C values: into its buffer, as Cython's)
+      e.chk("__ntc_bytearray_set(" & e.obj(unwrapArg(n[1])) & ", (Py_ssize_t)(" &
+        e.expr(n[2]) & "), (long long)(" & e.expr(n[3]) & ")) < 0", n)
+      return ""
     if pattern.strVal == "PyObject_Length(#1)" and n.len == 2:
       var o = n[1]
       while o.kind in {nkHiddenStdConv, nkHiddenSubConv} and o.len == 2: o = o[1]
@@ -2647,9 +2670,10 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
                  of "list": 2
                  of "tuple": 3
                  of "dict": 5
+                 of "bytes": 6
                  else: 0
       if kind > 0:
-        # (a list's, tuple's or dict's own size, as Cython takes it)
+        # (a list's, tuple's, dict's or bytes' own size, as Cython takes it)
         let t = e.cVar("Py_ssize_t")
         e.ln t & " = __ntc_len_of(" & e.obj(o) & ", " & $kind & ");"
         e.chk(t & " < 0", n)
@@ -2953,7 +2977,16 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     e.instanceCheck(n)
   of "[]":
     let p = n[1].typ.skipTypes(abstractVar + {tyGenericInst, tyAlias})
-
+    let ba = byteArrayOf(n[1])
+    if ba != nil and n.len == 3 and
+        n[2].typ.skipTypes(abstractRange).kind in {tyInt .. tyUInt64}:
+      # (`a[i]` of a bytearray, through its buffer: an index Python takes,
+      # checked, as Cython's; the item's address, which Nim reads through)
+      let o = e.obj(ba)
+      let k = e.cVar("Py_ssize_t")
+      e.ln k & " = __ntc_bytearray_ix(" & o & ", (Py_ssize_t)(" & e.expr(n[2]) & "));"
+      e.chk(k & " < 0", n)
+      return "(&((char *)PyByteArray_AsString(" & o & "))[" & k & "])"
     if p.kind == tyPtr and n.len == 3 and
         n[2].typ.skipTypes(abstractRange).kind in {tyInt .. tyUInt64}:
       # (C's: the item's address, which Nim reads through, as a `var T`)
@@ -3300,6 +3333,17 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
         (if s.name.s == "min": "Py_LT" else: "Py_GT") & ");"
       e.chk(r & " < 0", n)
       return e.objTmp("Py_NewRef(" & r & " ? " & b & " : " & a & ")", n)
+    if s.name.s == "cmp" and n.len == 3:
+      # (Nim's: 0 where `a == b`, else -1 where `a < b`, else 1; of objects,
+      # Python's operators)
+      if isPy(n[1].typ) or isPy(n[2].typ):
+        let r = e.cVar("int")
+        e.ln r & " = __ntc_cmp3(" & e.obj(n[1]) & ", " & e.obj(n[2]) & ");"
+        e.chk(r & " == -2", n)
+        return r
+      let (a, b) = (e.cVar(e.cType(n[1].typ, n)), e.cVar(e.cType(n[2].typ, n)))
+      e.ln a & " = " & e.expr(n[1]) & "; " & b & " = " & e.expr(n[2]) & ";"
+      return "(" & a & " == " & b & " ? 0 : " & a & " < " & b & " ? -1 : 1)"
     if s.name.s == "abs" and n.len == 2 and not isPy(n.typ):
       # (of a C number: C's, as Cython's; an int's wraps, as its `-` does)
       if cNumber(n.typ) == 2: return "fabs(" & e.expr(n[1]) & ")"
@@ -3396,7 +3440,53 @@ proc dotBefore(e: Emitter; n: PNode): bool =
   while c >= 0 and text[c] in {' ', '\t'}: dec c
   c >= 0 and text[c] == '.'
 
+proc cByteRead(e: Emitter; n: PNode): string =
+  ## The C byte that `n`, a conversion to a C number of a loop's variable
+  ## over a bytes, reads (see `pyLoop`); else "".
+  if e.fn.cBytes.len == 0 or n.typ == nil or isPy(n.typ) or
+      kindOf(n.typ) notin {kInt, kFloat}:
+    return ""
+  var a: PNode = nil
+  if n.kind == nkHiddenCallConv and n.len == 2 and n[0].kind == nkSym and
+      n[0].sym.kind == skConverter:
+    a = n[1]
+  elif n.kind in {nkConv, nkHiddenStdConv} and n.len == 2:
+    a = n[1]
+  if a == nil: return ""
+  while a.kind in {nkHiddenSubConv, nkHiddenStdConv} and a.len == 2: a = a[1]
+  if a.kind == nkSym: e.fn.cBytes.getOrDefault(a.sym.id, "") else: ""
+
+proc onlyCNumber(body: PNode; s: PSym): bool =
+  ## Whether `body` reads the variable `s` only as a C number: each read a
+  ## conversion of it, which `cByteRead` takes.
+  var ok = true
+  proc walk(n, parent, grand: PNode) =
+    if not ok: return
+    if n.kind == nkSym:
+      if n.sym.id != s.id: return
+      var conv = parent
+      if conv != nil and conv.kind in {nkHiddenSubConv, nkHiddenStdConv} and
+          conv.typ != nil and isPy(conv.typ):
+        conv = grand
+      if conv == nil or conv.typ == nil or isPy(conv.typ) or
+          kindOf(conv.typ) notin {kInt, kFloat} or
+          not (conv.kind == nkHiddenCallConv and conv[0].kind == nkSym and
+               conv[0].sym.kind == skConverter or
+               conv.kind in {nkConv, nkHiddenStdConv}):
+        ok = false
+      return
+    if n.kind in {nkLambda, nkDo, nkProcDef, nkFuncDef, nkIteratorDef}:
+      if n.safeLen > bodyPos and n[bodyPos] != nil: walk(n[bodyPos], nil, nil)
+      return
+    for i in 0 ..< n.safeLen:
+      if n[i] != nil: walk(n[i], n, parent)
+  walk(body, nil, nil)
+  ok
+
 proc expr(e: var Emitter; n: PNode): string =
+  block:
+    let b = e.cByteRead(n)
+    if b.len > 0: return e.castTo(n.typ, b, n)
   if isPy(n.typ) and (n.kind in {nkHiddenStdConv, nkHiddenSubConv, nkHiddenCallConv, nkConv} or
       n.kind in nkCallKinds and n.len == 2 and n[0].kind == nkSym and n[0].sym.kind == skConverter):
     let attr = e.boxedAttr(n)
@@ -3623,6 +3713,10 @@ proc expr(e: var Emitter; n: PNode): string =
     if src0.kind == tyArray and to.kind in {tyPtr, tyArray, tyOpenArray}:
       e.expr(src)   # (an array is its first item's address to C)
     elif to.kind == tyArray or src0.kind == tyNil: e.expr(src)
+    elif src0.skipTypes(abstractRange).kind == tyChar and
+        to.skipTypes(abstractRange).kind in {tyInt .. tyUInt64, tyFloat .. tyFloat128}:
+      # (Nim's `char` is 0 .. 255, where C's may be signed)
+      e.castTo(n.typ, "(unsigned char)(" & e.expr(src) & ")", n)
     else: e.castTo(n.typ, e.expr(src), n)
   of nkHiddenAddr, nkAddr:
     # (an object's `lent` or `var` is the object: a `PyObject *`)
@@ -3990,6 +4084,16 @@ proc isByteArray(t: PType): bool =
   t != nil and typeToString(t.skipTypes({tyVar, tyLent, tySink, tyAlias})) in
     ["PyByteArray", "Bytearray"]
 
+proc byteArrayOf(n: PNode): PNode =
+  ## The bytearray that `n`, a `ptr cchar` cy.nim's converter made of one,
+  ## points into; else nil.
+  var x = n
+  while x.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and x.len == 2: x = x[1]
+  if x.kind != nkHiddenCallConv or x.len != 2: return nil
+  var o = x[1]
+  while o.kind in {nkHiddenStdConv, nkHiddenSubConv} and o.len == 2: o = o[1]
+  if isByteArray(o.typ): o else: nil
+
 proc onlyRead(e: Emitter; s: PSym): bool =
   ## Whether the proc only reads the list `s`, a local: its `len`, a loop
   ## over it, `in` and comparisons of it, an item read, `echo` and `$` of it
@@ -4272,6 +4376,30 @@ proc pyLoop(e: var Emitter; src: PNode; vars: seq[PSym]; body, n: PNode; srcC = 
     e.ln "  " & e.hoist("Py_UCS4 " & e.localName(v), "PyUnicode_ReadChar(" & o & ", " & i & ")")
     e.body(body)
     e.ln "}"
+    return
+  if vars.len == 1 and isPy(vars[0].typ) and builtinOf(unwrapArg(src).typ) == "bytes" and
+      srcC.len == 0 and counter == nil and not dictItems and vars[0].id notin e.envField:
+    # (a bytes' items, from its buffer, as Cython walks one: each a small
+    # int, which Python keeps made)
+    # (one only read as a C number, `int(c)`, is the byte itself, as
+    # Cython's `char`)
+    let o = e.obj(unwrapArg(src))
+    let asByte = onlyCNumber(body, vars[0])
+    let (p, len, i) = (e.cVar("const char *"), e.cVar("Py_ssize_t"), e.tmp)
+    e.ln p & " = PyBytes_AsString(" & o & ");"
+    e.chk("!" & p, n)
+    e.ln len & " = PyBytes_Size(" & o & ");"
+    e.ln "for (" & e.forInit("Py_ssize_t", [(i, "0")]) & "; " & i & " < " & len & "; " & i & "++) {"
+    if asByte:
+      let c = e.cVar("unsigned char")
+      e.ln "  " & c & " = (unsigned char)" & p & "[" & i & "];"
+      e.fn.cBytes[vars[0].id] = c
+    else:
+      e.ln "  __NTC_SET(" & e.ownedLocal(vars[0]) & ", PyLong_FromLong((unsigned char)" &
+        p & "[" & i & "]));"
+    e.body(body)
+    e.ln "}"
+    if asByte: e.fn.cBytes.del vars[0].id
     return
   for v in vars:
     if vars.len == 1 and not isPy(v.typ) and builtinOf(src.typ) in ["str", "bytes"]:
@@ -6053,6 +6181,8 @@ proc box(e: var Emitter; t: PType; c: string; n: PNode): string =
       # (C's enum, which its header may not finish, its values macros: as
       # an integer)
       return "__NTC_FROM_LL((long long)(" & c & "))"
+    if t.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind == tyChar:
+      return "__NTC_FROM_INT(unsigned char, " & c & ")"   # (0 .. 255, as Nim's)
     "__NTC_FROM_INT(" & ct & ", " & c & ")"
   of kFloat: "PyFloat_FromDouble((double)" & c & ")"
   of kBool: "PyBool_FromLong(" & c & ")"

@@ -6,7 +6,7 @@ same, at its edges.
 import cython
 import builtins
 from cython.cimports.libc.stdbool import bool as c_bool
-from cython.cimports.libc.stdint import int64_t, uint64_t
+from cython.cimports.libc.stdint import uint8_t, int64_t, uint64_t
 
 
 def counted(xs: list) -> cython.Py_ssize_t:
@@ -513,3 +513,48 @@ def itemChanged(rows: list):
     ys = rows
     ys[0] = 9
     return ys
+
+
+def byteSum(b: bytes) -> cython.Py_ssize_t:
+    result: cython.Py_ssize_t = 0
+    for c in b:
+        result += cython.cast(cython.Py_ssize_t, c)
+    return result
+
+
+def byteObjs(b: bytes):
+    result: list = list()
+    for c in b:
+        if c == 200:
+            result.append(-1)
+        else:
+            result.append(c)
+    return result
+
+
+def byteLen(b: bytes) -> cython.Py_ssize_t:
+    return len(b)
+
+
+def arrAt(i: cython.Py_ssize_t) -> cython.Py_ssize_t:
+    a = bytearray(4)
+    a[1] = 200
+    a[3] = 9
+    return cython.cast(cython.Py_ssize_t, a[i])
+
+
+def arrSet(i: cython.Py_ssize_t, v: uint8_t):
+    a = bytearray(3)
+    a[i] = v
+    a[0] += 1
+    return a
+
+
+def highChar():
+    a: cython.char = cython.cast(cython.char, 200)
+    result: list = list()
+    result.append(cython.cast(cython.uchar, a) > cython.cast(cython.uchar, ord('a')))
+    result.append(cython.cast(cython.uchar, a) <= cython.cast(cython.uchar, ord('a')))
+    result.append(ord(a))
+    result.append(cython.cast(cython.Py_ssize_t, cython.cast(cython.uchar, a)) + 1)
+    return result

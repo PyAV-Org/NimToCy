@@ -694,6 +694,11 @@ proc receiveDepth(t: Translator; s: Sym; recvType: CyType): int =
       elif ti.base in t.types: t.types[ti.base]
       else: t.foreignTypes.getOrDefault(ti.base)
 
+proc isCChar(ty: CyType): bool =
+  ## Whether `ty` is Nim's `char`, C's `char` to Cython.
+  let s = stripConst(ty)
+  s != nil and s.kind == tkPrim and s.cName == "char"
+
 proc isCSeq(ty: CyType): bool =
   ## Whether `ty` is Nim's `seq[T]` of a C type: a class of its own that
   ## holds a length, a capacity and a pointer to the items, as Nim's does.
@@ -4824,6 +4829,8 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
     of "high":
       if container: return ("len(" & t.ex(n[0]) & ") - 1", 9)
     of "isnil": return t.nilCompare(n[0], false)
+    of "card":
+      if isFlagSet(recvT): return t.expr(newTree(nkCall, n.info, n[1], n[0]), expected)
     of "topy": return t.expr(n[0], expected)   # boxing is implicit in Python
     of "classname", "classmodule":
       # `x.className`, `x.classModule`: the name and module of x's
@@ -5060,6 +5067,10 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
     let rt = t.typeOfExpr(n[2])
     if op == "+" and (isText(n[1], lt) or isText(n[2], rt)):
       t.fail(n, "strings are concatenated with `&`, not `+`")
+    if op in ["<", "<=", ">", ">="] and (isCChar(lt) or isCChar(rt)):
+      # (Nim's `char` is 0 .. 255, where C's may be signed)
+      return ("cython.cast(cython.uchar, " & t.ex(n[1]) & ") " & pyOp &
+        " cython.cast(cython.uchar, " & t.ex(n[2]) & ")", prec)
     if op in ["div", "mod"] and t.cValue(n[1]) and t.cValue(n[2]):
       # Nim's: C's `/` and `%`, which truncate, and check nothing
       return ("cython." & (if op == "div": "cdiv(" else: "cmod(") &
@@ -5217,9 +5228,42 @@ proc stdHelper(t: var Translator; name, code: string) =
   ## The module-level function `name` of the translation, once.
   if name notin t.helpers: t.helpers[name] = code
 
+proc cmpHelper(t: var Translator; ann, key: string): string =
+  ## The function of Nim's `cmp` of two `ann`s, once.
+  result = "_ntc_cmp" & key
+  t.stdHelper(result, "@cython.cfunc\n" &
+    (if ann == "object": "@cython.exceptval(-2)\n"
+     else: "@cython.inline\n@cython.exceptval(check=False)\n") &
+    "def " & result & "(a: " & ann & ", b: " & ann & ") -> cython.int:\n" &
+    "    if a == b:\n        return 0\n" &
+    "    return -1 if a < b else 1")
+
+proc nimCmp(t: var Translator; a, b: PNode): string =
+  ## Nim's `cmp(a, b)`: 0 where `a == b`, else -1 where `a < b`, else 1 (a
+  ## NaN's 1). Of C numbers, C's; else Python's operators.
+  let (ta, tb) = (stripConst(t.typeOfExpr(a)), stripConst(t.typeOfExpr(b)))
+  var ann, key: string
+  if isIntLike(ta) and isIntLike(tb):
+    ann = if pyAnn(ta) == pyAnn(tb): pyAnn(ta) else: "cython.longlong"
+    key = "_" & ann.multiReplace(("cython.", ""), (".", "_"))
+  elif ta != nil and tb != nil and (ta.isFloat or isIntLike(ta)) and
+      (tb.isFloat or isIntLike(tb)) and ta.kind in {tkPrim, tkNamed} and
+      tb.kind in {tkPrim, tkNamed}:
+    (ann, key) = ("cython.double", "_double")
+  else:
+    (ann, key) = ("object", "")
+  t.cmpHelper(ann, key) & "(" & t.ex(a) & ", " & t.ex(b) & ")"
+
+proc systemCmp(t: var Translator; c: PNode): bool =
+  ## Whether `c` names Nim's own `cmp`, not one of the module's.
+  c.kind in {nkIdent, nkAccQuoted} and norm(identText(c)) == "cmp" and
+    t.lookup("cmp") == nil and t.globals.getOrDefault("cmp") == nil
+
 proc cmpFunc(t: var Translator; c: PNode): string =
   ## A `cmp` of std/algorithm's, as a Python function: a lambda's own, and
   ## a proc of the module (a C function to Cython) called by one.
+  if t.systemCmp(c):
+    return "lambda x, y: " & t.cmpHelper("object", "") & "(x, y)"
   if c.kind in {nkIdent, nkAccQuoted, nkDotExpr}:
     return "lambda x, y: " & t.exPrec(c, atomPrec) & "(x, y)"
   t.exPrec(c, atomPrec)
@@ -5361,6 +5405,9 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
   block:
     let sc = t.seqCall(n)
     if sc[0].len > 0: return sc
+  if args.len == 2 and t.systemCmp(callee) and
+      args.allIt(it.kind notin {nkExprEqExpr, nkExprColonExpr}):
+    return (t.nimCmp(args[0], args[1]), atomPrec)
   # Method-call syntax `a.f(args)`.
   if callee.kind == nkDotExpr:
     let recv = callee[0]
@@ -5609,6 +5656,12 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
       return (ty.pyName & "(" & t.argList(args,
         if init != nil: init.params else: @[], init) & ")", atomPrec)
     if ty.kind in {tkPrim, tkNamed, tkPtr, tkConst} and args.len == 1:
+      if not isCChar(ty) and (isIntLike(ty) or stripConst(ty).isFloat) and
+          stripConst(ty).cName notin ["unsigned char", "uint8_t"] and
+          isCChar(t.typeOfExpr(args[0])):
+        # (Nim's `char` is 0 .. 255, where C's may be signed)
+        return ("cython.cast(" & pyAnn(ty) & ", cython.cast(cython.uchar, " &
+          t.ex(args[0]) & "))", atomPrec)
       return ("cython.cast(" & pyAnn(ty) & ", " & t.ex(args[0]) & ")", atomPrec)
     return (pyAnn(ty) & "(" & t.argList(args) & ")", atomPrec)
 

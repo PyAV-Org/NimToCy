@@ -6,7 +6,7 @@ with contextlib.redirect_stdout(out):
     got = m.perms()
 assert got == [True, "{Read, Write, Exec}", "{Read, Exec}", "{Exec}", "{Read, Exec}"], got
 assert out.getvalue() == "{Read, Write, Exec}\n", out.getvalue()
-assert m.compared() == [True, True, False, 2, "{}", 5], m.compared()
+assert m.compared() == [True, True, False, 2, 2, "{}", 5], m.compared()
 assert m.raw() == 5
 assert m.byIndex(2) == (True, "{Read}") and m.byIndex(0) == (True, "{}")
 assert m.shifts(3, -8) == (8, 32, -4, -4)

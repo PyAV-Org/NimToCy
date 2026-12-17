@@ -36,6 +36,7 @@ def compared():
     result.append((1 & ~p) == 0)
     result.append((2 & ~p) == 0)
     result.append(bin(p).count("1"))
+    result.append(bin(p).count("1"))
     result.append(_ntc_str_Perm(none))
     result.append(p)
     return result

@@ -286,3 +286,31 @@ proc itemChanged(rows: PyList): PyList {.def.} =
   var ys = rows
   ys[0] = 9
   ys
+
+# a bytes' items, from its buffer: the byte itself where it is only read
+# as a C number; a bytearray's item, by an index Python takes, checked
+proc byteSum(b: PyBytes): int {.def.} =
+  for c in b: result += int(c)
+proc byteObjs(b: PyBytes): PyList {.def.} =
+  result = PyList()
+  for c in b:
+    if c == 200: result.add -1 else: result.add c
+proc byteLen(b: PyBytes): int {.def.} = len(b)
+proc arrAt(i: int): int {.def.} =
+  var a = bytearray(4)
+  a[1] = 200'u8
+  a[3] = 9'u8
+  int(a[i])
+proc arrSet(i: int; v: uint8): PyObject {.def.} =
+  var a = bytearray(3)
+  a[i] = v
+  inc a[0]
+  a
+# Nim's `char` is 0 .. 255, where C's may be signed
+proc highChar(): PyList {.def.} =
+  let a = char(200)
+  result = PyList()
+  result.add(a > 'a')
+  result.add(a <= 'a')
+  result.add(ord(a))
+  result.add(int(a) + 1)

@@ -986,7 +986,8 @@ static PyObject *__ntc_cslice(PyObject *o, int kind, Py_ssize_t lo, Py_ssize_t h
 /* len() of a list (kind 2), tuple (3) or dict (5), as Cython has it: its
    own size; else Python's len(), which raises for None */
 static inline Py_ssize_t __ntc_len_of(PyObject *o, int kind) {
-  Py_ssize_t n = kind == 2 ? PyList_Size(o) : kind == 3 ? PyTuple_Size(o) : PyDict_Size(o);
+  Py_ssize_t n = kind == 2 ? PyList_Size(o) : kind == 3 ? PyTuple_Size(o) :
+    kind == 5 ? PyDict_Size(o) : PyBytes_Size(o);
   if (__ntc_unlikely(n < 0)) {
     PyErr_Clear();
     n = PyObject_Length(o);
@@ -1339,6 +1340,72 @@ static inline int __ntc_cmp_bool(PyObject *a, PyObject *b, int op) {
   /* (of two objects: Python's own, its identity shortcut never taken) */
   return a != b ? PyObject_RichCompareBool(a, b, op) : __ntc_cmp(a, b, op);
 }
+
+/* `a[i]`'s index of a bytearray, as Python takes it (from its end where
+   negative), or -1 (an IndexError). */
+static inline Py_ssize_t __ntc_bytearray_ix(PyObject *o, Py_ssize_t i) {
+  Py_ssize_t n = PyByteArray_Size(o);
+  if (n < 0) return -1;
+  if (i < 0) i += n;
+  if (__ntc_likely((size_t)i < (size_t)n)) return i;
+  PyErr_SetString(PyExc_IndexError, "bytearray index out of range");
+  return -1;
+}
+
+/* `a[i] = v` of a bytearray (or a subclass's) of a byte: into its buffer,
+   as Cython does, held while it changes; else Python's assignment. */
+static inline int __ntc_bytearray_set(PyObject *o, Py_ssize_t i, long long v) {
+  PyObject *k;
+  int r = 1;
+  if (v >= 0 && v < 256) {
+    Py_ssize_t j;
+    if (!__ntc_ft) {
+      /* (the GIL is held: nothing resizes it meanwhile) */
+      j = __ntc_bytearray_ix(o, i);
+      if (j < 0) return -1;
+      PyByteArray_AsString(o)[j] = (char)v;
+      return 0;
+    }
+    Py_BEGIN_CRITICAL_SECTION(o);
+    j = __ntc_bytearray_ix(o, i);
+    if (j < 0) r = -1;
+    else {
+      PyByteArray_AsString(o)[j] = (char)v;
+      r = 0;
+    }
+    Py_END_CRITICAL_SECTION();
+    if (r <= 0) return r;
+  }
+  k = PyLong_FromLongLong(v);
+  if (!k) return -1;
+  r = PySequence_SetItem(o, i, k);
+  Py_DECREF(k);
+  return r;
+}
+
+/* Nim's `cmp(a, b)` of two objects: 0 where a == b, else -1 where a < b,
+   else 1; -2 where Python raised. */
+static int __ntc_cmp3(PyObject *a, PyObject *b) {
+  int r = __ntc_cmp_bool(a, b, Py_EQ);
+  if (r) return r < 0 ? -2 : 0;
+  r = __ntc_cmp_bool(a, b, Py_LT);
+  return r < 0 ? -2 : r ? -1 : 1;
+}
+
+/* Nim's `cmp`, as a Python function of two objects (a new reference) */
+static PyObject *__ntc_cmp_tramp(PyObject *self, PyObject *const *args, Py_ssize_t n) {
+  int r;
+  (void)self;
+  if (n != 2) {
+    PyErr_SetString(PyExc_TypeError, "cmp takes 2 arguments");
+    return NULL;
+  }
+  r = __ntc_cmp3(args[0], args[1]);
+  return r == -2 ? NULL : PyLong_FromLong(r);
+}
+static PyMethodDef __ntc_cmp_def = {"cmp", (PyCFunction)(void (*)(void))__ntc_cmp_tramp,
+  METH_FASTCALL, NULL};
+static PyObject *__ntc_cmp_func(void) { return PyCFunction_New(&__ntc_cmp_def, NULL); }
 
 /* ---- imports --------------------------------------------------------- */
 

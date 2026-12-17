@@ -264,7 +264,7 @@ proc cutAt*(data: PyBytes, k: int): PyBytes {.def.} =
   free(p)
 
 proc charsAt*(data: PyBytes, i: Py_ssize_t): PyStr {.def.} =
-  ## `p[i]` of a `ptr cchar`: C's char
+  ## `p[i]` of a `ptr cchar`: C's char, 0 .. 255 as Nim's
   let p: ptr cchar = data
   var c: cchar
   c = p[i]

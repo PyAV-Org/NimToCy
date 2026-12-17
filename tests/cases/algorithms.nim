@@ -54,3 +54,10 @@ proc failing(a, b: PyObject): int =
   raise newException(ValueError, "no order")
 proc failSorted(xs: PyObject): PyList {.def.} = sorted(xs, failing)
 proc failBound(xs: PyObject): int {.def.} = lowerBound(xs, xs, failing)
+
+# Nim's own `cmp`: 0 where `a == b`, else -1 where `a < b`, else 1
+proc downSorted(xs: PyObject): PyList {.def.} =
+  sorted(xs, proc (a, b: PyObject): int = cmp(b, a))
+proc cmpSorted(xs: PyObject): PyList {.def.} = sorted(xs, cmp)
+proc cmps(a, b: PyObject; i, j: int; x, y: float): PyTuple {.def.} =
+  (cmp(a, b), cmp(i, j), cmp(x, y), cmp(j, i))

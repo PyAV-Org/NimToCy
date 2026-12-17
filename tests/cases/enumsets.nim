@@ -23,6 +23,7 @@ proc compared*(): PyList {.def.} =
   result.add {Read} <= p
   result.add {Write} <= p
   result.add card(p)
+  result.add p.card
   result.add $none
   result.add p   # (as an object: its bits)
 
