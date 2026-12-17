@@ -207,3 +207,16 @@ try:
     raise AssertionError("no IndexError")
 except IndexError:
     pass
+
+# Python's `//`, `%`, `chr` and `ord`, as the translator writes them
+assert (idioms.objDiv(3), idioms.objDiv(-3), idioms.objMod(-3)) == (3, -4, -2)
+assert idioms.objDiv(4.0) == 2.0
+try:
+    idioms.objDiv(0)
+    raise AssertionError("no ZeroDivisionError")
+except ZeroDivisionError:
+    pass
+assert idioms.addChr("x", 200) == "x\xc8"
+assert idioms.ordAt("h\u20acllo", 1) == 0x20ac
+assert idioms.pairsSwapped([(1, 2), (3, 4)]) == [[2, 1], [4, 3]]
+assert failure(idioms.present, None) == ("missing None",)

@@ -1066,6 +1066,9 @@ proc pyArith(e: Emitter; n: PNode): string =
     of mAddI, mAddF64: "PyNumber_Add"
     of mSubI, mSubF64: "PyNumber_Subtract"
     of mMulI, mMulF64: "PyNumber_Multiply"
+    of mDivI: "PyNumber_FloorDivide"   # (`div`: the translator's `//`)
+    of mModI: "PyNumber_Remainder"     # (`mod`: its `%`)
+    of mDivF64: "PyNumber_TrueDivide"
     else: ""
   if op.len == 0: return ""
   var converted, written = 0
@@ -1769,7 +1772,9 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
     let t = n[1].typ.skipTypes({tyTypeDesc})
     "sizeof(" & e.decl(t, "", n).strip & ")"
   of mOrd, mChr:
-    if n[1].typ != nil and n[1].typ.skipTypes(abstractRange).kind == tyChar:
+    if n[0].sym.magic == mOrd and e.ucs4(n[1]):
+      e.castTo(n.typ, arg(1), n)   # (of a str's character: its code point, Python's `ord`)
+    elif n[1].typ != nil and n[1].typ.skipTypes(abstractRange).kind == tyChar:
       e.castTo(n.typ, "(unsigned char)(" & arg(1) & ")", n)   # (0 .. 255, as Nim's)
     else: e.castTo(n.typ, arg(1), n)
   of mAbsI: e.castTo(n.typ, "llabs((long long)" & arg(1) & ")", n)
@@ -1874,9 +1879,19 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
     for i in 1 ..< n.len:
       if not isStr(n[i]): allStr = false
     let f = if allStr: "PyUnicode_Concat(" else: "PyNumber_Add("
-    var acc = e.obj(n[1])
+    proc part(e: var Emitter; x: PNode): string =
+      # (a character: a str of it, as `$c` is, not its number)
+      var c = x
+      while c.kind in {nkHiddenSubConv, nkHiddenStdConv, nkHiddenCallConv} and c.len == 2 and
+          not (c.typ != nil and not isPy(c.typ) and c.typ.skipTypes(abstractRange).kind == tyChar):
+        c = c[1]
+      if c.typ != nil and not isPy(c.typ) and c.typ.skipTypes(abstractRange).kind == tyChar:
+        let v = e.expr(c)
+        e.objTmp("PyUnicode_FromOrdinal(" & (if e.ucs4(c): v else: "(unsigned char)(" & v & ")") & ")", x)
+      else: e.obj(x)
+    var acc = e.part(n[1])
     for i in 2 ..< n.len:
-      acc = e.objTmp(f & acc & ", " & e.obj(n[i]) & ")", n)
+      acc = e.objTmp(f & acc & ", " & e.part(n[i]) & ")", n)
     acc
   of mLengthOpenArray, mLengthSeq, mLengthArray:
     let (lo, hi) = e.arrayBounds(n[1])
@@ -3476,7 +3491,13 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
         if start >= 0:
           let stop = t.find("` ", start + 3)
           if stop >= 0: msg = t[stop + 2 .. ^1]
-      if msg.len == 0: e.ln "PyErr_SetNone(PyExc_AssertionError);"
+      if lit.kind in nkCallKinds and lit.len == 3 and lit[0].kind == nkSym and
+          lit[0].sym.name.s == "&" and lit[1].kind in {nkStrLit .. nkTripleStrLit} and
+          lit[1].strVal.endsWith("` "):
+        # (`doAssert c, f(x)`: the place and the condition's text, then the
+        # message, which Python's is alone)
+        e.ln "PyErr_SetObject(PyExc_AssertionError, " & e.obj(lit[2]) & ");"
+      elif msg.len == 0: e.ln "PyErr_SetNone(PyExc_AssertionError);"
       else: e.ln "PyErr_SetObject(PyExc_AssertionError, " & e.konst('s', msg) & ");"
       e.ln e.failGoto(n) & ";"
       return ""
@@ -4792,6 +4813,10 @@ proc patternKids(p: PNode): seq[PNode] =
 proc assignPattern(e: var Emitter; o: string; pats: seq[PNode]; n: PNode) =
   ## The object `o` (a reference this takes) into the names of `pats`:
   ## one name, or Python's unpacking of as many items, nested as written.
+  if pats.len == 1 and pats[0].kind != nkSym:
+    # (`for (a, b) in xs`: one pattern, which is the items)
+    e.assignPattern(o, patternKids(pats[0]), n)
+    return
   if pats.len == 1 and pats[0].kind == nkSym:
     let v = pats[0].sym
     if isPy(v.typ):

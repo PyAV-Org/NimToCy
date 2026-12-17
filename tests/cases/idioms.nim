@@ -529,3 +529,20 @@ proc fsEncoded*(url: PyObject): PyBytes {.def.} =
 
 proc firstItem*(t: PyObject): PyObject {.def.} =
   PyTuple_GetItem(t, 0)
+
+# An object's `div` and `mod` (Python's `//` and `%`), a character added to
+# a str, `ord` of a str's character, a loop's `(a, b)` of objects, and a
+# `doAssert`'s message that is computed
+proc objDiv*(y: PyObject): PyObject {.def.} = 10 div y
+proc objMod*(y: PyObject): PyObject {.def.} = 10 mod y
+proc addChr*(s: string; n: int): string {.def.} = s & chr(n)
+proc ordAt*(s: string; i: int): int {.def.} = ord(s[i])
+
+proc pairsSwapped*(xs: PyObject): PyObject {.def.} =
+  var r = PyList()
+  for (a, b) in xs:
+    r.add [b, a]
+  r
+
+proc present*(a: PyObject) {.def.} =
+  doAssert a != nil, &"missing {a}"

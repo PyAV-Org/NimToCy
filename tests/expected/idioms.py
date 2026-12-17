@@ -712,3 +712,29 @@ def fsEncoded(url: object):
 
 def firstItem(t: object):
     return cython.cast(object, PyTuple_GetItem(t, 0))
+
+
+def objDiv(y: object):
+    return 10 // y
+
+
+def objMod(y: object):
+    return 10 % y
+
+
+def addChr(s: str, n: cython.Py_ssize_t):
+    return s + chr(n)
+
+
+def ordAt(s: str, i: cython.Py_ssize_t) -> cython.Py_ssize_t:
+    return ord(s[i])
+
+
+def pairsSwapped(xs: object):
+    r = [[b, a] for (a, b) in xs]
+    return r
+
+
+def present(a: object):
+    if not (a is not None):
+        raise AssertionError(f"missing {a}")
