@@ -157,3 +157,14 @@ def emptyStarts(c: c_bool):
     xs.append(1)
     l.append(2)
     return (o, s, xs, l)
+
+
+def divided(
+    a: cython.double,
+    b: cython.double,
+    i: cython.Py_ssize_t,
+    j: cython.Py_ssize_t,
+):
+    x: cython.double = a
+    x = cython.cdiv(x, b)
+    return (cython.cdiv(a, b), cython.cdiv(cython.cast(cython.double, i), cython.cast(cython.double, j)), x)

@@ -756,7 +756,7 @@ def halves(a: cython.int, b: cython.int, xs: list):
 @cython.exceptval(check=False)
 def ratio(num: cython.int, den: cython.int) -> cython.double:
     if den != 0:
-        return cython.cast(cython.double, num) / cython.cast(cython.double, den)
+        return cython.cdiv(cython.cast(cython.double, num), cython.cast(cython.double, den))
     elif num == 0:
         return NAN
     elif num > 0:

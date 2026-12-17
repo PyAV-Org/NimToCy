@@ -50,4 +50,8 @@ assert s.zeroes() == [(0, 0.0, 0, 0, 0), (1, 0.0, 0, 1, 0), (2, 0.0, 0, 2, 0),
 assert s.emptyStarts(False) == (None, "!", [1], [2])
 assert s.emptyStarts(True) == ("set", "set!", [1], [2])
 assert s.isBigEndian() == (sys.byteorder == "big")
+import math
+assert s.divided(1.0, 0.0, -1, 0) == (math.inf, -math.inf, math.inf)
+assert all(math.isnan(v) for v in s.divided(0.0, 0.0, 0, 0))
+assert s.divided(3.0, 2.0, 7, 2) == (1.5, 3.5, 1.5)
 print("scalars: all checks passed")

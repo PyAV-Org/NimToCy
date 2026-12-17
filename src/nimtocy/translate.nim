@@ -5529,6 +5529,16 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
       # (Nim's `char` is 0 .. 255, where C's may be signed)
       return ("cython.cast(cython.uchar, " & t.ex(n[1]) & ") " & pyOp &
         " cython.cast(cython.uchar, " & t.ex(n[2]) & ")", prec)
+    let nonzero = n[2].kind in {nkIntLit..nkUInt64Lit} and n[2].intVal != 0 or
+      n[2].kind in {nkFloatLit..nkFloat64Lit} and n[2].floatVal != 0
+    if op == "/" and not nonzero and t.cValue(n[1]) and t.cValue(n[2]):
+      # Nim's: C's, of floats (an integer made one), which gives `inf` or
+      # `nan` where Python's `/` raises ZeroDivisionError
+      var a = t.exPrec(n[1], 0, rt)
+      var b = t.exPrec(n[2], 0, lt)
+      if lt != nil and lt.isInt: a = "cython.cast(cython.double, " & a & ")"
+      if rt != nil and rt.isInt: b = "cython.cast(cython.double, " & b & ")"
+      return ("cython.cdiv(" & a & ", " & b & ")", atomPrec)
     if op in ["div", "mod"] and t.cValue(n[1]) and t.cValue(n[2]):
       # Nim's: C's `/` and `%`, which truncate, and check nothing
       return ("cython." & (if op == "div": "cdiv(" else: "cmod(") &
@@ -7856,6 +7866,13 @@ proc plainStmt(t: var Translator; n: PNode; ind: int) =
         else:
           t.emit(ind, t.seqHelper(st, "add") & "(" & t.ex(n[1]) & ", " &
             t.ex(n[2], stripConst(st).elem) & ")")
+        return
+      if op == "/=" and t.cValue(n[1]) and t.cValue(n[2]):
+        # (C's `/`, as `/` is: `inf` or `nan`, not ZeroDivisionError)
+        var r = t.exPrec(n[2], 0, t.typeOfExpr(n[1]))
+        let rt = t.typeOfExpr(n[2])
+        if rt != nil and rt.isInt: r = "cython.cast(cython.double, " & r & ")"
+        t.emit(ind, t.ex(n[1]) & " = cython.cdiv(" & t.ex(n[1]) & ", " & r & ")")
         return
       t.emit(ind, t.ex(n[1]) & " " & augOps[op] & " " & t.ex(n[2]))
     else:

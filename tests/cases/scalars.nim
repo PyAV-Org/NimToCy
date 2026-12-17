@@ -96,3 +96,10 @@ proc emptyStarts*(c: bool): PyTuple {.def.} =
   xs.add 1
   l.add 2
   (o, s, xs, l)
+
+# Nim's `/` of C numbers: C's, of floats, which gives `inf` or `nan` where
+# Python's raises ZeroDivisionError
+proc divided*(a, b: float; i, j: int): (float, float, float) {.def.} =
+  var x = a
+  x /= b
+  (a / b, i / j, x)

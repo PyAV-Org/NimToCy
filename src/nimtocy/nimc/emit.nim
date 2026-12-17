@@ -3569,6 +3569,11 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
       let (a, b) = (e.cVar(e.cType(n[1].typ, n)), e.cVar(e.cType(n[2].typ, n)))
       e.ln a & " = " & e.expr(n[1]) & "; " & b & " = " & e.expr(n[2]) & ";"
       return "(" & a & " == " & b & " ? 0 : " & a & " < " & b & " ? -1 : 1)"
+    if s.name.s == "/" and n.len == 3 and not isPy(n[1].typ) and not isPy(n[2].typ):
+      # (Nim's `int / int`: of floats, C's, `inf` or `nan` of a 0)
+      let (a, b) = (e.cVar("double"), e.cVar("double"))
+      e.ln a & " = (double)(" & e.expr(n[1]) & "); " & b & " = (double)(" & e.expr(n[2]) & ");"
+      return "(" & a & " / " & b & ")"
     if s.name.s == "abs" and n.len == 2 and not isPy(n.typ):
       # (of a C number: C's, as Cython's; an int's wraps, as its `-` does)
       if cNumber(n.typ) == 2: return "fabs(" & e.expr(n[1]) & ")"
