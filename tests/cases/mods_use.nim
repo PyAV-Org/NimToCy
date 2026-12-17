@@ -51,3 +51,8 @@ proc summed*(c: Counter; n: cint): cint {.def.} =
 # `M.f(x)` through a module's name: the module's `f`, not `x`'s method
 import mods_base as mb
 proc labeled*(o: PyObject): PyStr {.def.} = mb.label(o)
+proc retagged*(o: PyObject): PyTuple {.def.} =
+  var x = o
+  let n = mb.tagged(x, "a")
+  discard mb.tagged(x, "bb")
+  (n, x)

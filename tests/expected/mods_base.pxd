@@ -10,6 +10,7 @@ cdef class Counter:
 cdef int twice(int x)
 cdef str label(object o)
 cdef void mustBePositive(int x)
+cdef tuple tagged(object o, str tag)
 
 cdef int limit
 cdef dict registry

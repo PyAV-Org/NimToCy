@@ -79,3 +79,13 @@ def summed(c: Counter, n: cython.int) -> cython.int:
 
 def labeled(o: object):
     return mb.label(o)
+
+
+def retagged(o: object):
+    _r0: cython.Py_ssize_t
+    _r1: cython.Py_ssize_t
+    x = o
+    _r0, x = mb.tagged(x, "a")
+    n: cython.Py_ssize_t = _r0
+    _r1, x = mb.tagged(x, "bb")
+    return (n, x)

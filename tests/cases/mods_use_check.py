@@ -38,4 +38,5 @@ class HasLabel:
     def __str__(self): return "h"
 assert mods_use.labeled(HasLabel()) == "<h>"
 assert mods_use.labeled(3) == "<3>"
+assert mods_use.retagged(7) == (1, "bb:a:7")
 print("mods_use: all checks passed")

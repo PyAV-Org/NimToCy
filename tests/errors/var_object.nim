@@ -13,3 +13,18 @@ proc misuse(xs: PyList): int {.def.} =
     result = 1
   result += bump(total, 2)
   discard bump(xs[0], 1)
+
+proc both(a, b: var PyObject) =
+  a = b
+
+proc twice(): PyObject {.def.} =
+  var x: PyObject = 1
+  both(x, x)
+  x
+
+proc late(acc: var PyObject): int =
+  try:
+    acc = 1
+    return 5
+  finally:
+    acc = 2

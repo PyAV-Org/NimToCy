@@ -32,3 +32,8 @@ var registry*: PyDict = {:}
 
 iterator upTo*(self: Counter; n: cint): cint {.def.} =
   for i in 0 ..< n: yield i
+
+proc tagged*(o: var PyObject; tag: PyStr): int =
+  ## (a `var` parameter of a Python type: called as `mb.tagged(x, "t")` too)
+  o = tag & ":" & $o
+  len(tag)

@@ -2,3 +2,5 @@ var_object.nim(7, 17) Error: `var object`: a `var` parameter of a Python type ne
 var_object.nim(12, 10) Error: a call of bump, which changes a `var` parameter of a Python type, is a statement, or the whole value of an assignment, a `let` or `var`, a `return` or a `discard`
 var_object.nim(14, 17) Error: a call of bump, which changes a `var` parameter of a Python type, is a statement, or the whole value of an assignment, a `let` or `var`, a `return` or a `discard`
 var_object.nim(15, 18) Error: a `var` parameter of a Python type takes a variable or a field, which the proc may change; this is neither
+var_object.nim(22, 7) Error: `x` passed to two `var` parameters of a Python type is not done yet
+var_object.nim(30, 9) Error: a `var` parameter of a Python type changed in a `finally` or `defer` is not done yet: its value is given back before they run

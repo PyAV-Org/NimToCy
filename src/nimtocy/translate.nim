@@ -3459,6 +3459,34 @@ proc argList(t: var Translator; args: openArray[PNode];
         parts.add t.ex(a, exp)
   parts.join(", ")
 
+proc lateChange(n: PNode; names: seq[string]; late: bool): PNode =
+  ## Where a `finally` or a `defer` (`late`) may change one of `names`: an
+  ## assignment to it or a field of it, or a call it is passed to.
+  if n == nil: return nil
+  case n.kind
+  of nkFinally, nkDefer:
+    for x in n:
+      let r = lateChange(x, names, true)
+      if r != nil: return r
+    return nil
+  of nkProcDef, nkFuncDef, nkLambda, nkIteratorDef, nkTemplateDef, nkMacroDef:
+    return nil
+  of nkAsgn, nkFastAsgn:
+    if late:
+      var x = n[0]
+      while x.kind in {nkDotExpr, nkBracketExpr} and x.len > 0: x = x[0]
+      if x.kind in {nkIdent, nkAccQuoted} and norm(identText(x)) in names: return n
+  of nkCall, nkCommand, nkInfix:
+    if late:
+      for i in 1 ..< n.len:
+        var x = n[i]
+        if x.kind == nkExprEqExpr: x = x[1]
+        if x.kind in {nkIdent, nkAccQuoted} and norm(identText(x)) in names: return n
+  else: discard
+  for i in 0 ..< n.safeLen:
+    let r = lateChange(n[i], names, late)
+    if r != nil: return r
+
 proc outCall(t: var Translator; n: PNode; s: Sym; args: seq[PNode];
              call: string): (string, int) =
   ## A call of `s`, a proc with `var` parameters of Python types: it gives
@@ -3476,6 +3504,12 @@ proc outCall(t: var Translator; n: PNode; s: Sym; args: seq[PNode];
       var a = args[i]
       if a.kind == nkExprEqExpr: a = a[1]
       targets.add t.ex(a)
+  for i, x in targets:
+    if x in targets[0 ..< i]:
+      # (each is given back on its own: Nim's two names of one variable
+      # are not)
+      t.fail(n, "`" & x & "` passed to two `var` parameters of a Python " &
+        "type is not done yet")
   if s.typ == nil:
     t.emit(t.fn.stmtInd, targets.join(", ") & " = " & call)
     return ("", atomPrec)
@@ -5765,6 +5799,11 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
         if g != nil and g.kind == syProc:
           params = g.params
           target = g
+      if target != nil and target.outs.len > 0:
+        # (one with `var` parameters of Python types: see `outCall`)
+        let given = t.cdefOrder(target, args)
+        return t.outCall(n, target, given, identText(recv) & "." & fname & "(" &
+          t.argList(given, params, target) & ")")
       return (identText(recv) & "." & fname & "(" &
         t.argList(args, params, target) &
         ")", atomPrec)
@@ -8022,6 +8061,15 @@ proc emitProc(t: var Translator; info: ProcInfo; ind: int) =
     t.fn.usesResult = true
     t.fn.used.incl "result"
   for i in info.outs: t.fn.outs.add safeName(info.params[i].name)
+  if info.outs.len > 0:
+    # (its new values are given back by `return`, made before a `finally`
+    # runs: a change there would be lost)
+    let names = info.outs.mapIt(norm(info.params[it].name))
+    let late = lateChange(n[6], names, false)
+    if late != nil:
+      t.fail(late, "a `var` parameter of a Python type changed in a " &
+        "`finally` or `defer` is not done yet: its value is given back " &
+        "before they run")
 
   # Docstring: a leading `##` comment in the body.
   var doc = ""

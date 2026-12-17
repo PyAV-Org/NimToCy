@@ -53,3 +53,10 @@ def nameOf(c: Counter):
 
 limit = 7
 registry = {}
+
+
+@cython.cfunc
+def tagged(o: object, tag: str) -> tuple:
+    """(a `var` parameter of a Python type: called as `mb.tagged(x, "t")` too)"""
+    o = tag + ":" + str(o)
+    return (len(tag), o)
