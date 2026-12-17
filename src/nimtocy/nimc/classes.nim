@@ -424,7 +424,6 @@ proc findClasses(e: var Emitter; symbols: seq[PSym]; source: PNode) =
     else:
       e.fail(n, "a Python class's base or decorator `" & renderTree(n) &
         "` is not done yet")
-      ""
   for c in pyFound:
     let td = defs.getOrDefault(c.name)
     if td == nil: continue
@@ -462,7 +461,6 @@ proc findClasses(e: var Emitter; symbols: seq[PSym]; source: PNode) =
               of nkStrLit .. nkTripleStrLit: "PyUnicode_FromString(" & cstr(v.strVal) & ")"
               else:
                 e.fail(v, "a decorator's argument `" & renderTree(v) & "` is not done yet")
-                ""
             let code = if v.kind in {nkIntLit .. nkInt64Lit, nkStrLit .. nkTripleStrLit}: "N" else: "O"
             if a.kind == nkExprEqExpr:
               kfmt.add "s:" & code
@@ -1248,7 +1246,6 @@ proc sourceInt(e: var Emitter; n: PNode): string =
       (if n[0].ident.s == "not": "~" else: n[0].ident.s) & "(" & e.sourceInt(n[1]) & ")"
     else:
       e.fail(n, "a class attribute's value `" & renderTree(n) & "` is not done yet")
-      ""
   of nkInfix:
     let op = if n[0].kind == nkIdent: n[0].ident.s else: ""
     let c = case op
@@ -1263,7 +1260,6 @@ proc sourceInt(e: var Emitter; n: PNode): string =
     "((long long)(" & e.sourceInt(n[1]) & ") " & c & " (long long)(" & e.sourceInt(n[2]) & "))"
   else:
     e.fail(n, "a class attribute's value `" & renderTree(n) & "` is not done yet")
-    ""
 
 proc pyClassInit(e: var Emitter; c: PyClassInfo; procs, symbols: seq[PSym]): seq[string] =
   ## Makes the class, as the module starts, as Python does a `class`
