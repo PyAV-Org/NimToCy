@@ -99,3 +99,20 @@ proc excInfo*(why: PyStr): PyObject {.def.} =
 # Nim's other defects are Python's `Exception`, as `CatchableError` is
 proc defective*() {.def.} =
   raise newException(FieldDefect, "no such field")
+
+# `except (A, B)` and `except` of a Python module's class: those classes
+# only, not every exception (in C, the classes the branch's body reads)
+from py/decimal import InvalidOperation
+
+proc whichError*(f: PyObject): PyStr {.def.} =
+  try:
+    discard f()
+    return "none"
+  except (KeyError, ValueError) as e:
+    return "kv " & $e
+  except InvalidOperation:
+    return "decimal"
+  except (LookupError, TypeError):
+    return "lookup"
+  except Exception:
+    return "other"

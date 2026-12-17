@@ -1584,9 +1584,18 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
             edits.add (pos[0], start, 0, "pyCaught(" & $caughtCount & ", ")
             edits.add (pos[0], last, 0, ")")
         else: walk(e, true)
+      let before = caughtCount
       for i in 0 ..< n.len - 1:
         if n[i].kind == nkInfix and n[i].len == 3: caught(n[i][1])
         else: caught(n[i])
+      if caughtCount > before:
+        # (and the classes, at the start of its body, where a back end
+        # reads them: see `pyCatching` in cy.nim)
+        var at = (high(int), high(int))
+        firstPos(n[^1], at)
+        if at[0] in 1 .. m.lines.len:
+          for k in before + 1 .. caughtCount:
+            edits.add (at[0], at[1] - 1, 0, "pyCatching(" & $k & "); ")
       walk(n[^1], false)
     of nkDotExpr:
       if n.len == 2 and n[1].kind == nkAccQuoted and declName(n[1]) == "=name" and

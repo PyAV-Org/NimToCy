@@ -96,4 +96,15 @@ else:
 cls, exc, tb = r.excInfo("back")
 assert cls is RuntimeError and type(exc) is RuntimeError and tb is None
 assert exc.args == ("clock: ", "back")
+import decimal
+def fail(e):
+    def f(): raise e
+    return f
+assert r.whichError(lambda: 1) == "none"
+assert r.whichError(fail(KeyError("k"))) == "kv 'k'"
+assert r.whichError(fail(ValueError("v"))) == "kv v"
+assert r.whichError(lambda: decimal.Decimal("x")) == "decimal"
+assert r.whichError(fail(IndexError())) == "lookup"
+assert r.whichError(fail(TypeError())) == "lookup"
+assert r.whichError(fail(RuntimeError())) == "other"
 print("raising: all checks passed")

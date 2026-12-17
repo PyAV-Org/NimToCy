@@ -322,14 +322,33 @@ type PyCaughtAs*[N: static[int]] = object of CatchableError
 template pyCatchable*(cls: typedesc) = discard
 template pyCatchable*(cls: PyObject) =
   pyOwn(cls, "not a class, to be caught")
+var pyCaughtClasses {.compileTime.}: seq[(int, seq[NimNode])]
+  ## each `pyCaught`'s classes, by its `n`, for its branch's `pyCatching`
 macro pyCaught*(n: static[int]; classes: varargs[untyped]): untyped =
   ## `except X` and `except (X, Y)`, of a class that is no exception type of
   ## Nim's (one a module makes or imports from Python), as the checker
   ## writes it: the classes are read, and any exception is caught. (`n`
   ## tells a `try`'s branches apart.)
   let read = newStmtList()
-  for cls in classes: read.add newCall(bindSym"pyCatchable", cls)
+  var kept: seq[NimNode]
+  for cls in classes:
+    read.add newCall(bindSym"pyCatchable", cls)
+    kept.add cls
+  pyCaughtClasses.add (n, kept)
   result = quote do: typeof((`read`; PyCaughtAs[`n`]()))
+
+proc pyCatchClass*(cls: typedesc) = discard
+proc pyCatchClass*(cls: PyObject) = discard
+macro pyCatching*(n: static[int]): untyped =
+  ## The start of the body of `pyCaught`'s `except` branch, as the checker
+  ## writes it: a `pyCatchClass` of each of its classes, which a back end
+  ## (nimc) tests the exception against.
+  result = newStmtList()
+  for i in countdown(pyCaughtClasses.high, 0):
+    if pyCaughtClasses[i][0] == n:
+      for cls in pyCaughtClasses[i][1]:
+        result.add newCall(bindSym"pyCatchClass", copyNimTree(cls))
+      break
 
 proc pyResult*(): PyDyn {.discardable.} = discard
   ## What a call of a Python object gives: a statement may leave it unused.

@@ -5124,6 +5124,40 @@ proc finallyStmt(e: var Emitter; n: PNode) =
   e.handled(h, failL, outer)
   e.ln endL & ":;"
 
+proc isCaughtAs(t: PType): bool =
+  ## `PyCaughtAs[n]`: an `except` of classes of Python's (see `pyCaught`
+  ## in cy.nim), whose body starts with them.
+  let s = if t == nil: nil else: t.skipTypes({tyTypeDesc, tyAlias})
+  s != nil and s.kind == tyGenericInst and s.genericHead.sym != nil and
+    s.genericHead.sym.name.s == "PyCaughtAs"
+
+proc caughtClasses(body: PNode): seq[PNode] =
+  ## The classes of `pyCatching`'s calls, which start an `except` body.
+  case body.kind
+  of nkStmtList, nkStmtListExpr:
+    for x in body:
+      let r = caughtClasses(x)
+      if r.len == 0 and x.kind notin {nkStmtList, nkStmtListExpr, nkEmpty,
+          nkCommentStmt}: break
+      result.add r
+  of nkCall, nkCommand:
+    if cyName(body) == "pyCatchClass": result.add body[1]
+  else: discard
+
+proc caughtClass(e: var Emitter; c: PNode): string =
+  ## The class that `except` names, a type: a Python module's (`from py/m
+  ## import C`), the module's own, or one of Nim's exception types.
+  let t = c.typ.skipTypes({tyTypeDesc, tyAlias, tyGenericInst})
+  let name = if t.sym != nil: t.sym.name.s else: ""
+  if name in e.pyImports: return "__ntc_py_" & mangle(name)
+  if name in e.localPyImports:
+    let (module, cls) = e.localPyImports[name]
+    let m = e.objTmp("__ntc_import_mod(" & e.konst('n', module) & ")", c)
+    return e.objTmp("__ntc_import_from(" & m & ", " & e.konst('n', cls) & ")", c)
+  let pc = e.pyClassOf(t)
+  if pc != nil: return pc.tyVar
+  e.excClass(c.typ, c)
+
 proc tryStmt(e: var Emitter; n: PNode) =
   ## `try`/`except`, as Python's: an error in the body goes to the branches,
   ## which match the exception's class; one that none takes goes on.
@@ -5147,18 +5181,31 @@ proc tryStmt(e: var Emitter; n: PNode) =
   # (what the body held when it failed)
   for t in touched.deduplicate: e.ln "Py_CLEAR(" & t & ");"
   e.ln exc & " = PyErr_GetRaisedException();"
+  # (each branch's test, first: a class of Python's, as `pyCatching` gives
+  # it, may take statements to read)
+  var tests: seq[seq[string]]
   for i in 1 ..< n.len:
     let b = n[i]
     if b.kind != nkExceptBranch: e.fail(b, "no C yet for " & $b.kind)
     var conds: seq[string]
-    var asVar: PSym = nil
     for j in 0 ..< b.len - 1:
       var t = b[j]
-      if t.kind == nkInfix:   # `except E as name`
-        asVar = t[2].sym
-        t = t[1]
-      conds.add "PyErr_GivenExceptionMatches(" & exc & ", " &
-        e.excClass(t.typ, t) & ")"
+      if t.kind == nkInfix: t = t[1]   # `except E as name`
+      if isCaughtAs(t.typ):
+        for c in caughtClasses(b[^1]):
+          conds.add "PyErr_GivenExceptionMatches(" & exc & ", " &
+            (if c.kind == nkType or c.typ != nil and c.typ.kind == tyTypeDesc:
+               e.caughtClass(c) else: e.obj(c)) & ")"
+      else:
+        conds.add "PyErr_GivenExceptionMatches(" & exc & ", " &
+          e.excClass(t.typ, t) & ")"
+    tests.add conds
+  for i in 1 ..< n.len:
+    let b = n[i]
+    let conds = tests[i - 1]
+    var asVar: PSym = nil
+    for j in 0 ..< b.len - 1:
+      if b[j].kind == nkInfix: asVar = b[j][2].sym
     e.ln (if i == 1: "if (" else: "else if (") &
       (if conds.len == 0: "1" else: conds.join(" || ")) & ") {"
     inc e.fn.ind
@@ -5526,6 +5573,7 @@ proc stmt(e: var Emitter; n: PNode) =
   if n.kind in {nkStmtList, nkStmtListExpr}:
     e.stmtList(n)
     return
+  if cyName(n) == "pyCatchClass": return   # (read by `tryStmt`)
   let outer = e.fn.stmtLine
   if toFullPath(e.conf, n.info.fileIndex) in e.lines: e.fn.stmtLine = e.srcLine(n.info)
   e.push

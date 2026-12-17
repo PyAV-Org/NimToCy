@@ -5,6 +5,7 @@ f-strings, with, attributes, calls with keywords, literals.
 
 import cython
 import os
+from decimal import InvalidOperation
 from cython.cimports.libc.stdbool import bool as c_bool
 
 
@@ -130,3 +131,17 @@ def excInfo(why: str):
 
 def defective():
     raise Exception("no such field")
+
+
+def whichError(f: object):
+    try:
+        f()
+        return "none"
+    except (KeyError, ValueError) as e:
+        return "kv " + str(e)
+    except InvalidOperation:
+        return "decimal"
+    except (LookupError, TypeError):
+        return "lookup"
+    except Exception:
+        return "other"
