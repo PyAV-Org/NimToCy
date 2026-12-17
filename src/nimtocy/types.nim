@@ -270,7 +270,9 @@ proc defaultValue*(t: CyType): string =
     of "set": "set()"
     of "str": "\"\""
     else: "None"
-  of tkClass: "None"
+  of tkClass:
+    # (Nim's `seq[T]` of a C type starts out empty)
+    if s.valueSeq: "_ntc_seq_new" & s.cName["_ntc_Seq".len .. ^1] & "(0)" else: "None"
   of tkNamed:
     # (`int64_t` and C's other typedefs of a number)
     if s.isFloat: "0.0" elif s.isInt: "0" else: ""

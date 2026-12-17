@@ -1,0 +1,47 @@
+import seqs as m
+
+assert m.api(4) == [0, 1, 4, 9, 114, 5]
+assert m.weighted([1.0, 2.5, 3.0]) == 2.5 + 6.0 + 1000
+assert m.weighted((x / 2 for x in range(3))) == 0.5 + 2.0
+assert m.lit() == [3, 1, 2]
+assert m.ops() == [[1, 2, 3, 9, 1, 2, 3], [1, 2, 3, 4], 1, 4, True, True,
+                   True, True, [2, 3], [1, 2, 3], [3, 9]], m.ops()
+assert m.text() == "@[0, 1, 4] @[true, false] @[1.5, 2.0] @['a', 'b']", m.text()
+assert m.byRef() == [7, 8, 9]
+assert m.fromCalls() == 9 + 5 + 5
+assert m.colorOrds() == [2, 0]
+assert m.smalls([3, 4]) == [3, 4, 1]
+assert m.fromArray() == [0.5, 0.25]
+assert m.emptyOps() == 3
+assert m.readAt([5, 6], 1) == 6
+for bad, msg in [(2, "index 2 not in 0 .. 1"), (-1, "index -1 not in 0 .. 1")]:
+    try:
+        m.readAt([5, 6], bad)
+    except IndexError as e:
+        assert str(e) == msg, str(e)
+    else:
+        raise AssertionError("no IndexError")
+try:
+    m.readAt([], 0)
+except IndexError as e:
+    assert "empty" in str(e)
+else:
+    raise AssertionError("no IndexError")
+try:
+    m.popEmpty()
+except IndexError:
+    pass
+else:
+    raise AssertionError("no IndexError")
+try:
+    m.shrinking()
+except IndexError:
+    pass
+else:
+    raise AssertionError("no IndexError")
+try:
+    m.weighted(["x"])
+except TypeError:
+    pass
+else:
+    raise AssertionError("no TypeError")

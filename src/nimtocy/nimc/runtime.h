@@ -1667,6 +1667,157 @@ static PyObject *__ntc_mv_object(const __ntc_memview *v) {
   return r;
 }
 
+/* ---- Nim's seq of C values: a length, a capacity and the items ------- */
+
+/* As Nim's: its length and a pointer to its capacity, which the items
+   follow, NULL while it has none (two words, as `sizeof(seq[T])` is). A
+   seq is a value: each variable owns its items, which nimc frees as the
+   function that has it ends (a parameter's are its caller's). */
+typedef union {
+  Py_ssize_t cap;
+  long long __align_ll; double __align_d; void *__align_p;   /* (its items' alignment) */
+} __ntc_seqp;
+typedef struct { Py_ssize_t len; __ntc_seqp *p; } __ntc_seq;
+
+/* Its items, after the capacity. */
+#define __NTC_ITEMS(T, s) ((T *)((char *)(s).p + sizeof(__ntc_seqp)))
+#define __NTC_CAP(s) ((s).p ? (s).p->cap : 0)
+
+static void __ntc_seq_free(__ntc_seq *s) {
+  PyMem_Free(s->p);
+  s->p = NULL; s->len = 0;
+}
+/* `dst` takes `src`'s items over (what it held is freed); `src` is empty. */
+static void __ntc_seq_move(__ntc_seq *dst, __ntc_seq *src) {
+  __ntc_seqp *old;
+  if (dst == src) return;
+  old = dst->p;
+  *dst = *src;
+  src->p = NULL; src->len = 0;
+  PyMem_Free(old);
+}
+static int __ntc_seq_reserve(__ntc_seq *s, Py_ssize_t need, size_t isz) {
+  Py_ssize_t cap = __NTC_CAP(*s);
+  __ntc_seqp *p;
+  if (need <= cap) return 0;
+  cap = cap > PY_SSIZE_T_MAX / 2 ? need : cap * 2;
+  if (cap < need) cap = need;
+  if (cap < 4) cap = 4;
+  if ((size_t)cap > ((size_t)PY_SSIZE_T_MAX - sizeof(__ntc_seqp)) / isz) {
+    PyErr_NoMemory();
+    return -1;
+  }
+  p = (__ntc_seqp *)PyMem_Realloc(s->p, sizeof(__ntc_seqp) + (size_t)cap * isz);
+  if (!p) { PyErr_NoMemory(); return -1; }
+  p->cap = cap;
+  s->p = p;
+  return 0;
+}
+/* `dst` becomes `n` zeroed items (what it held is freed). */
+static int __ntc_seq_new(__ntc_seq *dst, Py_ssize_t n, size_t isz) {
+  __ntc_seqp *p = NULL;
+  if (n < 0) {
+    PyErr_Format(PyExc_ValueError, "a seq's length is %zd", n);
+    return -1;
+  }
+  if (n) {
+    if ((size_t)n > ((size_t)PY_SSIZE_T_MAX - sizeof(__ntc_seqp)) / isz) {
+      PyErr_NoMemory();
+      return -1;
+    }
+    p = (__ntc_seqp *)PyMem_Calloc(1, sizeof(__ntc_seqp) + (size_t)n * isz);
+    if (!p) { PyErr_NoMemory(); return -1; }
+    p->cap = n;
+  }
+  PyMem_Free(dst->p);
+  dst->p = p; dst->len = n;
+  return 0;
+}
+/* `dst` becomes a copy of `src`'s items, which may be its own. */
+static int __ntc_seq_assign(__ntc_seq *dst, __ntc_seq src, size_t isz) {
+  __ntc_seq r = {0};
+  if (__ntc_seq_new(&r, src.len, isz) < 0) return -1;
+  if (src.len) memcpy(__NTC_ITEMS(char, r), __NTC_ITEMS(char, src), (size_t)src.len * isz);
+  __ntc_seq_move(dst, &r);
+  return 0;
+}
+static int __ntc_seq_setlen(__ntc_seq *s, Py_ssize_t n, size_t isz) {
+  if (n < 0) {
+    PyErr_Format(PyExc_ValueError, "a seq's length is %zd", n);
+    return -1;
+  }
+  if (__ntc_seq_reserve(s, n, isz) < 0) return -1;
+  if (n > s->len)
+    memset(__NTC_ITEMS(char, *s) + (size_t)s->len * isz, 0, (size_t)(n - s->len) * isz);
+  s->len = n;
+  return 0;
+}
+/* `s` with `o`'s items after its own (`o` may be `s` itself). */
+static int __ntc_seq_extend(__ntc_seq *s, __ntc_seq o, size_t isz) {
+  Py_ssize_t at = s->len;
+  int self = o.p == s->p;
+  if (!o.len) return 0;
+  if (__ntc_seq_reserve(s, at + o.len, isz) < 0) return -1;
+  memcpy(__NTC_ITEMS(char, *s) + (size_t)at * isz,
+    self ? __NTC_ITEMS(char, *s) : __NTC_ITEMS(char, o), (size_t)o.len * isz);
+  s->len = at + o.len;
+  return 0;
+}
+static int __ntc_seq_cat(__ntc_seq *dst, __ntc_seq a, __ntc_seq b, size_t isz) {
+  __ntc_seq r = {0};
+  if (__ntc_seq_new(&r, a.len + b.len, isz) < 0) return -1;
+  if (a.len) memcpy(__NTC_ITEMS(char, r), __NTC_ITEMS(char, a), (size_t)a.len * isz);
+  if (b.len)
+    memcpy(__NTC_ITEMS(char, r) + (size_t)a.len * isz, __NTC_ITEMS(char, b), (size_t)b.len * isz);
+  __ntc_seq_move(dst, &r);
+  return 0;
+}
+/* `s[a ..< b]`, a copy (empty where `b` is before `a`, as Nim's). */
+static int __ntc_seq_slice(__ntc_seq *dst, __ntc_seq s, Py_ssize_t a, Py_ssize_t b, size_t isz) {
+  __ntc_seq r = {0};
+  if (b < a) b = a;
+  if (a < 0 || b > s.len) {
+    PyErr_Format(PyExc_IndexError, "index %zd not in 0 .. %zd", a < 0 ? a : b - 1, s.len - 1);
+    return -1;
+  }
+  if (__ntc_seq_new(&r, b - a, isz) < 0) return -1;
+  if (b > a)
+    memcpy(__NTC_ITEMS(char, r), __NTC_ITEMS(char, s) + (size_t)a * isz, (size_t)(b - a) * isz);
+  __ntc_seq_move(dst, &r);
+  return 0;
+}
+/* `i`, an index of `n` items, or -1 (an IndexError, as Nim's). */
+static Py_ssize_t __ntc_ix(Py_ssize_t i, Py_ssize_t n) {
+  if (__ntc_likely((size_t)i < (size_t)n)) return i;
+  if (n == 0) PyErr_SetString(PyExc_IndexError, "index out of bounds, the container is empty");
+  else PyErr_Format(PyExc_IndexError, "index %zd not in 0 .. %zd", i, n - 1);
+  return -1;
+}
+/* An item's str or repr for a seq's `$` (of a new reference, which it
+   releases). */
+static PyObject *__ntc_seq_str(PyObject *x) {
+  PyObject *r;
+  if (!x) return NULL;
+  r = PyObject_Str(x);
+  Py_DECREF(x);
+  return r;
+}
+static PyObject *__ntc_seq_repr(PyObject *x) {
+  PyObject *r;
+  if (!x) return NULL;
+  r = PyObject_Repr(x);
+  Py_DECREF(x);
+  return r;
+}
+/* `s.pop()`'s index: the last, or -1 (an IndexError). */
+static Py_ssize_t __ntc_seq_pop(__ntc_seq *s) {
+  if (!s->len) {
+    PyErr_SetString(PyExc_IndexError, "index out of bounds, the container is empty");
+    return -1;
+  }
+  return --s->len;
+}
+
 /* ---- boxes: C data that Python's memory management owns --------------- */
 
 typedef struct {

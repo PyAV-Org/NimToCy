@@ -266,6 +266,8 @@ type
       ## translator gives Python (`toUpperAscii` of `std/strutils`)
     helpers: OrderedTable[string, string]
       ## module-level functions the translation calls, by name
+    seqItems: OrderedTable[string, CyType]
+      ## Nim's `seq[T]` of a C type, by its class's name: `_ntc_Seq_long`
     importedProcs: Table[string, (string, string, string)]
       ## from-imported proc -> (its line's start in cimportsPy, name, module)
     overloads: Table[string, seq[Sym]]
@@ -691,6 +693,16 @@ proc receiveDepth(t: Translator; s: Sym; recvType: CyType): int =
       elif ti.base in t.types: t.types[ti.base]
       else: t.foreignTypes.getOrDefault(ti.base)
 
+proc isCSeq(ty: CyType): bool =
+  ## Whether `ty` is Nim's `seq[T]` of a C type: a class of its own that
+  ## holds a length, a capacity and a pointer to the items, as Nim's does.
+  let s = stripConst(ty)
+  s != nil and s.kind == tkClass and s.valueSeq
+
+proc seqKey(ty: CyType): string =
+  ## `_long` of `_ntc_Seq_long`: what its helpers' names end with.
+  stripConst(ty).cName["_ntc_Seq".len .. ^1]
+
 proc isClass(ty: CyType): bool =
   stripConst(ty) != nil and stripConst(ty).kind == tkClass
 
@@ -854,6 +866,10 @@ proc stdType(t: var Translator; k: string; args: seq[PNode]): CyType
 proc stdCall(t: var Translator; k: string; args: seq[PNode]): (string, int)
 proc copied(t: var Translator; value: PNode; rhs: string;
             dest: CyType = nil): string
+proc seqType(t: var Translator; item: CyType): CyType
+proc seqItemOk(t: Translator; item: CyType): bool
+proc atSeqType(t: var Translator; n: PNode; expected: CyType): CyType
+proc seqHelper(t: var Translator; ty: CyType; op: string): string
 
 proc modified(n: PNode; word: string): PNode =
   ## `T` of `sink T` or `lent T` (`word`), else nil.
@@ -1069,6 +1085,8 @@ proc resolveType(t: var Translator; n: PNode): CyType =
       let inner = t.resolveType(n[1])
       if inner == nil: newPy("object | None") else: orNoneOf(inner)
     of "seq":
+      let item = if n.len == 2: t.resolveType(n[1]) else: nil
+      if item != nil and t.seqItemOk(item): return t.seqType(item)
       let ty = newPy("list")
       ty.valueSeq = true
       ty
@@ -1787,6 +1805,16 @@ proc collectProc(t: var Translator; n: PNode; pushed: Table[string, PNode];
       # `cython.address(arg)`.
       var pt = t.resolveType(tn[0])
       if pt == nil: continue
+      if isCSeq(pt) and (info.flavor == pfCdef or info.extern != nil):
+        # (a `seq` of C values: the seq itself, which the callee changes in
+        # place, a whole assignment too)
+        let r = CyType()
+        r[] = stripConst(pt)[]
+        r.byRef = true
+        for nameNode in defs.sons[0..^3]:
+          info.params.add Param(name: identText(nameNode), typ: r,
+            default: defs[^1], kind: pkNormal)
+        continue
       if stripConst(pt).kind notin {tkPrim, tkNamed, tkPtr}:
         t.fail(defs, "`var " & pyAnn(pt) & "`: only a C type can be passed " &
           "by reference; a Python object cannot")
@@ -2088,6 +2116,25 @@ proc collectProc(t: var Translator; n: PNode; pushed: Table[string, PNode];
         "imported here, and a Python module has one " & info.name &
         "; rename one" & (if asFunction: ", or make it a `method`" else: ""))
     t.globals[k] = info.sym
+    if info.flavor == pfDef and info.extern == nil and not info.isIter and
+        info.params.allIt(it.kind == pkNormal) and
+        (isCSeq(info.ret) or info.params.anyIt(isCSeq(it.typ))):
+      # A `seq` of C values crosses into Python as a list: the body is a
+      # cdef function, which Nim's calls go to; the def converts.
+      let tw = ProcInfo()
+      tw[] = info[]
+      tw.twin = ""
+      tw.isTwin = true
+      tw.name = "_ntc_" & info.name
+      tw.flavor = pfCdef
+      tw.decorators = @["@cython.cfunc"]
+      tw.sym = Sym(kind: syProc, outName: tw.name, typ: info.ret,
+        params: info.sym.params, sinks: info.sym.sinks,
+        sinkNames: info.sym.sinkNames, flavor: pfCdef, exported: info.exported,
+        hasRaises: info.hasRaises, raises: info.raises, info: tw)
+      info.twin = tw.name
+      t.globals[k] = tw.sym
+      t.procs.add tw
   if not nested: t.procs.add info
   t.lastProc = info
   if info.extern != nil:
@@ -2534,7 +2581,8 @@ proc typeOfExpr(t: var Translator; n: PNode): CyType =
         norm(name) in floatConsts.mapIt(norm(it[0])):
       return floatType
     if s != nil and s.kind notin {syProc, syMethod}:
-      return if s.typ != nil and s.typ.byRef: s.typ.base else: s.typ
+      return if s.typ != nil and s.typ.byRef and s.typ.kind == tkPtr: s.typ.base
+             else: s.typ
     if s == nil:
       let q = t.qualifiedSym(name)   # `from libav as lib import X`
       if q != nil and q.kind notin {syProc, syMethod}: return q.typ
@@ -2573,7 +2621,8 @@ proc typeOfExpr(t: var Translator; n: PNode): CyType =
   of nkBracketExpr:
     var bt = stripConst(t.typeOfExpr(n[0]))
     let isSlice = n.len == 2 and n[1].kind == nkInfix and
-      identText(n[1][0]) in ["..", "..<", "..^"]
+      identText(n[1][0]) in ["..", "..<", "..^", "..<^"]
+    if isCSeq(bt): return (if isSlice: bt elif n.len == 2: bt.elem else: nil)
     while bt != nil and bt.kind == tkNamed and bt.base != nil:
       bt = stripConst(bt.base)   # `type PP = ptr ptr T`
     if bt == nil or bt.kind notin {tkPtr, tkArray}: nil
@@ -2592,6 +2641,28 @@ proc typeOfExpr(t: var Translator; n: PNode): CyType =
     let callee = n[0]
     if n.len == 1 and t.dotConversion(callee) != nil:
       return t.dotConversion(callee)   # `x.cdouble()`
+    if callee.kind == nkBracketExpr and callee.len == 2 and
+        callee[0].kind in {nkIdent, nkAccQuoted} and
+        norm(identText(callee[0])) in ["newseq", "newsequninit", "newseqofcap"] and
+        t.lookup(identText(callee[0])) == nil:
+      let item = t.resolveType(callee[1])
+      return if item != nil and t.seqItemOk(item): t.seqType(item) else: listType
+    block:
+      let first = if callee.kind == nkDotExpr: callee[0]
+                  elif n.len > 1: n[1] else: nil
+      if first != nil and first.kind != nkExprEqExpr and
+          (callee.kind == nkDotExpr or callee.kind in {nkIdent, nkAccQuoted} and
+           t.lookup(identText(callee)) == nil):
+        let st = t.typeOfExpr(first)
+        if isCSeq(st):
+          let f = norm(identText(if callee.kind == nkDotExpr: callee[1] else: callee))
+          case f
+          of "pop": return stripConst(st).elem
+          of "len", "high", "low": return intType
+          of "contains": return boolType
+          of "$": return strType
+          of "topy": return listType
+          else: discard
     let unqualified = t.moduleCtCall(n)
     if unqualified != nil: return t.typeOfExpr(unqualified)
     if callee.kind == nkDotExpr:
@@ -2652,6 +2723,8 @@ proc typeOfExpr(t: var Translator; n: PNode): CyType =
              elif a in [boolType, bintType] and b in [boolType, bintType]: a
              else: nil
     if op == "/": return floatType
+    if op == "&" and (isCSeq(a) or isCSeq(b)):
+      return if isCSeq(a): a else: b
     if op == "&":
       # (of two lists, tuples or `bytes`: one of their kind, as cy.nim has it)
       if a != nil and b != nil and a.kind == tkPy and b.kind == tkPy and
@@ -2668,7 +2741,9 @@ proc typeOfExpr(t: var Translator; n: PNode): CyType =
       let a = t.typeOfExpr(n[1])
       return if isIntLike(a): a else: boolType
     if op == "$" or op == "&": return strType
-    if op == "@": return listType
+    if op == "@":
+      let st = t.atSeqType(n, nil)
+      return if st != nil: st else: listType
     if op in ["*", "**"]: return nil
     t.typeOfExpr(n[1])
   of nkBracket: listType
@@ -2732,7 +2807,7 @@ proc nameRef(t: var Translator; n: PNode): string =
     if s == t.walrusSym:
       t.walrusSym = nil
       return "(" & s.outName & " := " & t.walrusValue & ")"
-    if s.kind == syParam and s.typ != nil and s.typ.byRef:
+    if s.kind == syParam and s.typ != nil and s.typ.byRef and s.typ.kind == tkPtr:
       return s.outName & "[0]"   # a `var` parameter
     return s.outName
   if t.fn.active and k in t.fn.closed:
@@ -2911,12 +2986,238 @@ proc isPyKind(ty: CyType; name: string): bool =
   ty != nil and ty.kind == tkPy and
     (ty.pyName == name or ty.pyName.startsWith(name & "["))
 
+proc seqItemOk(t: Translator; item: CyType): bool =
+  ## Whether a `seq` of `item` holds C values: a number, `bool`, `char`
+  ## or an enum.
+  let s = stripConst(item)
+  if s == nil or s.orNone: return false
+  case s.kind
+  of tkPrim: s.cName != "void"
+  of tkNamed:
+    if s.isInt or s.isFloat: return true
+    let ti = t.typeInfoOf(s)
+    ti != nil and ti.kind == okEnum
+  else: false
+
+proc seqType(t: var Translator; item: CyType): CyType =
+  ## Nim's `seq[item]`: `_ntc_Seq_K`, a class of the module, which Python
+  ## frees with its items.
+  var key = ""
+  for c in cDecl(stripConst(item)):
+    key.add(if c in IdentChars: c else: '_')
+  let name = "_ntc_Seq_" & key
+  if name notin t.seqItems:
+    t.seqItems[name] = stripConst(item)
+    t.helpers[name] = "@cython.cclass\n" &
+      "class " & name & ":\n" &
+      "    \"\"\"Nim's `seq[" & pyAnn(stripConst(item)) & "]`: a length, a capacity and the items.\"\"\"\n\n" &
+      "    def __dealloc__(self):\n" &
+      "        PyMem_Free(self.data)"
+    t.twinImports.mgetOrPut("cpython.mem", initOrderedSet[string]()).incl "PyMem_Free"
+  result = CyType(kind: tkClass, cName: name, pyName: name, elem: stripConst(item),
+    valueSeq: true)
+  discard t.seqHelper(result, "new")   # (what `defaultValue` gives)
+
+proc seqHelper(t: var Translator; ty: CyType; op: string): string =
+  ## The name of helper `op` of the seq type `ty`, which it adds to the
+  ## module the first time.
+  let ty = stripConst(ty)
+  let k = seqKey(ty)
+  let c = ty.cName
+  let a = pyAnn(ty.elem)
+  let size = "cython.sizeof(" & a & ")"
+  result = "_ntc_seq_" & op & k
+  if op == "ix": result = "_ntc_ix"
+  if result in t.helpers: return
+  proc mem(t: var Translator; names: varargs[string]) =
+    for n in names:
+      let module = if n.startsWith("PyMem"): "cpython.mem" else: "libc.string"
+      t.twinImports.mgetOrPut(module, initOrderedSet[string]()).incl n
+  const inl = "@cython.cfunc\n@cython.inline\n"
+  const fn = "@cython.cfunc\n"
+  var code = ""
+  case op
+  of "ix":
+    code = inl & "@cython.exceptval(-1)\n" &
+      "def _ntc_ix(n: cython.Py_ssize_t, i: cython.Py_ssize_t) -> cython.Py_ssize_t:\n" &
+      "    if cython.cast(cython.size_t, i) >= cython.cast(cython.size_t, n):\n" &
+      "        if n == 0:\n" &
+      "            raise IndexError(\"index out of bounds, the container is empty\")\n" &
+      "        raise IndexError(\"index \" + str(i) + \" not in 0 .. \" + str(n - 1))\n" &
+      "    return i"
+  of "new":
+    t.mem("PyMem_Calloc")
+    code = fn &
+      "def " & result & "(n: cython.Py_ssize_t) -> " & c & ":\n" &
+      "    s: " & c & " = " & c & ".__new__(" & c & ")\n" &
+      "    if n < 0:\n" &
+      "        raise ValueError(\"a seq's length is \" + str(n))\n" &
+      "    s.data = cython.cast(cython.pointer[" & a & "], PyMem_Calloc(n if n > 0 else 1, " & size & "))\n" &
+      "    if s.data == cython.NULL:\n" &
+      "        raise MemoryError()\n" &
+      "    s.n = n\n" &
+      "    s.cap = n if n > 0 else 1\n" &
+      "    return s"
+  of "reserve":
+    t.mem("PyMem_Realloc")
+    code = fn & "@cython.exceptval(-1)\n" &
+      "def " & result & "(s: " & c & ", need: cython.Py_ssize_t) -> cython.int:\n" &
+      "    cap: cython.Py_ssize_t = s.cap * 2\n" &
+      "    p: cython.p_void\n" &
+      "    if need <= s.cap:\n" &
+      "        return 0\n" &
+      "    if cap < need:\n" &
+      "        cap = need\n" &
+      "    p = PyMem_Realloc(s.data, cap * " & size & ")\n" &
+      "    if p == cython.NULL:\n" &
+      "        raise MemoryError()\n" &
+      "    s.data = cython.cast(cython.pointer[" & a & "], p)\n" &
+      "    s.cap = cap\n" &
+      "    return 0"
+  of "ofcap":
+    let nw = t.seqHelper(ty, "new")
+    let rs = t.seqHelper(ty, "reserve")
+    code = fn &
+      "def " & result & "(n: cython.Py_ssize_t) -> " & c & ":\n" &
+      "    s: " & c & " = " & nw & "(0)\n" &
+      "    " & rs & "(s, n)\n" &
+      "    return s"
+  of "add":
+    let rs = t.seqHelper(ty, "reserve")
+    code = inl & "@cython.exceptval(-1)\n" &
+      "def " & result & "(s: " & c & ", v: " & a & ") -> cython.int:\n" &
+      "    if s.n == s.cap:\n" &
+      "        " & rs & "(s, s.n + 1)\n" &
+      "    s.data[s.n] = v\n" &
+      "    s.n += 1\n" &
+      "    return 0"
+  of "extend":
+    let rs = t.seqHelper(ty, "reserve")
+    t.mem("memcpy")
+    code = fn & "@cython.exceptval(-1)\n" &
+      "def " & result & "(s: " & c & ", o: " & c & ") -> cython.int:\n" &
+      "    n: cython.Py_ssize_t = o.n\n" &
+      "    " & rs & "(s, s.n + n)\n" &
+      "    memcpy(s.data + s.n, o.data, n * " & size & ")\n" &
+      "    s.n += n\n" &
+      "    return 0"
+  of "setlen":
+    let rs = t.seqHelper(ty, "reserve")
+    t.mem("memset")
+    code = fn & "@cython.exceptval(-1)\n" &
+      "def " & result & "(s: " & c & ", n: cython.Py_ssize_t) -> cython.int:\n" &
+      "    if n < 0:\n" &
+      "        raise ValueError(\"a seq's length is \" + str(n))\n" &
+      "    " & rs & "(s, n)\n" &
+      "    if n > s.n:\n" &
+      "        memset(s.data + s.n, 0, (n - s.n) * " & size & ")\n" &
+      "    s.n = n\n" &
+      "    return 0"
+  of "copy":
+    let nw = t.seqHelper(ty, "new")
+    t.mem("memcpy")
+    code = fn &
+      "def " & result & "(s: " & c & ") -> " & c & ":\n" &
+      "    r: " & c & " = " & nw & "(s.n)\n" &
+      "    memcpy(r.data, s.data, s.n * " & size & ")\n" &
+      "    return r"
+  of "assign":
+    let sl = t.seqHelper(ty, "setlen")
+    t.mem("memmove")
+    code = fn & "@cython.exceptval(-1)\n" &
+      "def " & result & "(s: " & c & ", o: " & c & ") -> cython.int:\n" &
+      "    n: cython.Py_ssize_t = o.n\n" &
+      "    " & sl & "(s, n)\n" &
+      "    memmove(s.data, o.data, n * " & size & ")\n" &
+      "    return 0"
+  of "cat":
+    let nw = t.seqHelper(ty, "new")
+    t.mem("memcpy")
+    code = fn &
+      "def " & result & "(s: " & c & ", o: " & c & ") -> " & c & ":\n" &
+      "    r: " & c & " = " & nw & "(s.n + o.n)\n" &
+      "    memcpy(r.data, s.data, s.n * " & size & ")\n" &
+      "    memcpy(r.data + s.n, o.data, o.n * " & size & ")\n" &
+      "    return r"
+  of "slice":
+    let nw = t.seqHelper(ty, "new")
+    t.mem("memcpy")
+    code = fn &
+      "def " & result & "(s: " & c & ", a: cython.Py_ssize_t, b: cython.Py_ssize_t) -> " & c & ":\n" &
+      "    r: " & c & "\n" &
+      "    if b < a:\n" &
+      "        b = a\n" &
+      "    if a < 0 or b > s.n:\n" &
+      "        raise IndexError(\"index \" + str(a if a < 0 else b - 1) + \" not in 0 .. \" + str(s.n - 1))\n" &
+      "    r = " & nw & "(b - a)\n" &
+      "    memcpy(r.data, s.data + a, (b - a) * " & size & ")\n" &
+      "    return r"
+  of "of":
+    let nw = t.seqHelper(ty, "new")
+    let ad = t.seqHelper(ty, "add")
+    code = fn &
+      "def " & result & "(o: object) -> " & c & ":\n" &
+      "    s: " & c & " = " & nw & "(0)\n" &
+      "    x: " & a & "\n" &
+      "    for x in o:\n" &
+      "        " & ad & "(s, x)\n" &
+      "    return s"
+  of "list":
+    code = fn &
+      "def " & result & "(s: " & c & ") -> list:\n" &
+      "    i: cython.Py_ssize_t\n" &
+      "    return [s.data[i] for i in range(s.n)]"
+  of "has":
+    code = fn &
+      "def " & result & "(s: " & c & ", v: " & a & ") -> cython.bint:\n" &
+      "    i: cython.Py_ssize_t\n" &
+      "    for i in range(s.n):\n" &
+      "        if s.data[i] == v:\n" &
+      "            return True\n" &
+      "    return False"
+  of "eq":
+    code = fn &
+      "def " & result & "(s: " & c & ", o: " & c & ") -> cython.bint:\n" &
+      "    i: cython.Py_ssize_t\n" &
+      "    if s.n != o.n:\n" &
+      "        return False\n" &
+      "    for i in range(s.n):\n" &
+      "        if s.data[i] != o.data[i]:\n" &
+      "            return False\n" &
+      "    return True"
+  of "pop":
+    code = fn & "@cython.exceptval(check=True)\n" &
+      "def " & result & "(s: " & c & ") -> " & a & ":\n" &
+      "    if s.n == 0:\n" &
+      "        raise IndexError(\"index out of bounds, the container is empty\")\n" &
+      "    s.n -= 1\n" &
+      "    return s.data[s.n]"
+  of "at":
+    let ix = t.seqHelper(ty, "ix")
+    code = inl & "@cython.exceptval(check=True)\n" &
+      "def " & result & "(s: " & c & ", i: cython.Py_ssize_t) -> " & a & ":\n" &
+      "    return s.data[" & ix & "(s.n, i)]"
+  of "str":
+    let item = ty.elem
+    let one =
+      if item == boolType or item == bintType: "(\"true\" if s.data[i] else \"false\")"
+      elif item == charType: "repr(chr(s.data[i]))"
+      elif item.isFloat: "repr(s.data[i])"
+      else: "str(s.data[i])"
+    code = fn &
+      "def " & result & "(s: " & c & ") -> str:\n" &
+      "    i: cython.Py_ssize_t\n" &
+      "    return \"@[\" + \", \".join([" & one & " for i in range(s.n)]) + \"]\""
+  else: raise newException(Defect, "no seq helper " & op)
+  t.helpers[result] = code
+
 proc copyKind(ty: CyType): string =
   ## "list" or "bytearray" for a type Nim holds by value, a `seq` (not a
   ## `PyList`, a reference): what a copy of one is made with. "" for any
   ## other.
   let ty = stripConst(ty)
   if ty == nil: ""
+  elif isCSeq(ty): "_ntc_seq_copy" & seqKey(ty)
   elif isPyKind(ty, "list") and ty.valueSeq: "list"
   elif ty.kind in {tkPy, tkNamed} and ty.pyName == "bytearray": "bytearray"
   else: ""
@@ -2950,7 +3251,11 @@ proc argList(t: var Translator; args: openArray[PNode];
       parts.add t.copied(a, t.ex(a, exp), exp)
     else:
       let exp = if i < params.len: params[i] else: nil
-      if exp != nil and exp.byRef:
+      if exp != nil and exp.byRef and isCSeq(exp):
+        # a `var seq`: the seq itself, which the callee changes in place
+        t.checkAssignable(a)
+        parts.add t.ex(a)
+      elif exp != nil and exp.byRef:
         # a `var` parameter takes a variable, which the callee may change
         var root = a
         while root.kind in {nkDotExpr, nkBracketExpr, nkPar} and root.len > 0:
@@ -4215,7 +4520,171 @@ proc checkGc(t: var Translator) =
             stack.add (target, u.arg,
               (if via.len > 0: via & ", " else: "") & target.nimName)
 
+proc isPath(n: PNode): bool =
+  ## Whether `n` names a location without calling anything: `xs`,
+  ## `self.items`, which reading twice is reading once.
+  case n.kind
+  of nkIdent, nkAccQuoted: true
+  of nkDotExpr: isPath(n[0])
+  of nkPar: n.len == 1 and isPath(n[0])
+  else: false
+
+proc atSeqType(t: var Translator; n: PNode; expected: CyType): CyType =
+  ## The `seq` of C values that `@x` makes, or nil: `@[1, 2]`, `@arr`.
+  if isCSeq(expected): return stripConst(expected)
+  if expected != nil and stripConst(expected).kind == tkPy: return nil
+  let x = n[1]
+  if x.kind == nkBracket:
+    if x.len == 0 or x[0].kind == nkForStmt: return nil
+    var item: CyType = nil
+    for it in x:
+      let ty = stripConst(t.typeOfExpr(it))
+      if ty == nil or not t.seqItemOk(ty): return nil
+      if item == nil: item = ty
+    return t.seqType(item)
+  let ty = stripConst(t.typeOfExpr(x))
+  if ty != nil and ty.kind == tkArray and t.seqItemOk(ty.base):
+    return t.seqType(ty.base)
+  nil
+
+proc seqIndex(t: var Translator; n: PNode; st: CyType): (string, int) =
+  ## `s[i]`, `s[^k]` or a slice `s[a..b]` of a `seq` of C values: its item,
+  ## checked against its length, as Nim's.
+  let idx = n[1]
+  let s = t.exPrec(n[0], atomPrec)
+  proc negLit(x: PNode): bool =
+    x.kind in {nkIntLit..nkInt64Lit} and x.intVal < 0 or
+      x.kind == nkPrefix and identText(x[0]) == "-" and
+      x[1].kind in {nkIntLit..nkInt64Lit}
+  if idx.kind == nkInfix and identText(idx[0]) in ["..", "..<", "..^", "..<^"]:
+    var op = identText(idx[0])
+    var lo = idx[1]
+    var hi = idx[2]
+    if hi.kind == nkPrefix and identText(hi[0]) == "^" and op in ["..", "..<"]:
+      op = if op == "..": "..^" else: "..<^"   # `a ..^ k` is `a .. ^k`
+      hi = hi[1]
+    let a = if lo.kind == nkPrefix and identText(lo[0]) == "^":
+              s & ".n - " & t.exPrec(lo[1], 10)
+            else: t.ex(lo, intType)
+    let b = case op
+      of "..": t.offsetBy(hi, 1)
+      of "..<": t.ex(hi, intType)
+      of "..^": s & ".n - " & t.exPrec(hi, 10) & " + 1"
+      else: s & ".n - " & t.exPrec(hi, 10)
+    return (t.seqHelper(st, "slice") & "(" & t.ex(n[0]) & ", " & a & ", " & b & ")",
+      atomPrec)
+  if negLit(idx):
+    t.fail(idx, "a negative index is out of bounds, as in Nim; count " &
+      "from the end with `^`: `a[^1]` is the last item")
+  let i =
+    if idx.kind == nkPrefix and identText(idx[0]) == "^":
+      if idx[1].kind in {nkIntLit..nkInt64Lit} and idx[1].intVal <= 0:
+        t.fail(idx, "`" & renderTree(idx) & "` is out of bounds, as in Nim: " &
+          "`^1` is the last item")
+      s & ".n - " & t.exPrec(idx[1], 10)
+    else: t.ex(idx, intType)
+  if isPath(n[0]):
+    (s & ".data[" & t.seqHelper(st, "ix") & "(" & s & ".n, " & i & ")]", atomPrec)
+  else:
+    (t.seqHelper(st, "at") & "(" & t.ex(n[0]) & ", " & i & ")", atomPrec)
+
+proc seqCall(t: var Translator; n: PNode): (string, int) =
+  ## A call of Nim's procs of a `seq` of C values (`newSeq[int](n)`,
+  ## `s.add x`, `s.len`), or "" for any other.
+  let callee = n[0]
+  if callee.kind == nkBracketExpr and callee.len == 2 and
+      callee[0].kind in {nkIdent, nkAccQuoted} and t.lookup(identText(callee[0])) == nil:
+    let f = norm(identText(callee[0]))
+    if f in ["newseq", "newsequninit", "newseqofcap"] and n.len <= 2:
+      let item = t.resolveType(callee[1])
+      if item != nil and t.seqItemOk(item):
+        let st = t.seqType(item)
+        let arg = if n.len > 1: t.ex(n[1], intType) else: "0"
+        return (t.seqHelper(st, if f == "newseqofcap": "ofcap" else: "new") &
+          "(" & arg & ")", atomPrec)
+    return ("", 0)
+  var fname: string
+  var args: seq[PNode]
+  if callee.kind == nkDotExpr:
+    fname = identText(callee[1])
+    args = @[callee[0]] & n.sons[1..^1]
+  elif callee.kind in {nkIdent, nkAccQuoted}:
+    fname = identText(callee)
+    args = n.sons[1..^1]
+    if t.lookup(fname) != nil: return ("", 0)   # the module's own
+  else: return ("", 0)
+  if args.len == 0 or args.anyIt(it.kind == nkExprEqExpr): return ("", 0)
+  let st = t.typeOfExpr(args[0])
+  if not isCSeq(st): return ("", 0)
+  let s = t.exPrec(args[0], atomPrec)
+  case norm(fname)
+  of "len":
+    if args.len == 1: return (s & ".n", atomPrec)
+  of "high":
+    if args.len == 1: return (s & ".n - 1", 9)
+  of "low":
+    if args.len == 1: return ("0", atomPrec)
+  of "add":
+    if args.len == 2:
+      t.checkAssignable(args[0])
+      if isCSeq(t.typeOfExpr(args[1])):
+        return (t.seqHelper(st, "extend") & "(" & s & ", " & t.ex(args[1]) & ")", atomPrec)
+      return (t.seqHelper(st, "add") & "(" & s & ", " & t.ex(args[1], st.elem) & ")",
+        atomPrec)
+  of "setlen":
+    if args.len == 2:
+      t.checkAssignable(args[0])
+      return (t.seqHelper(st, "setlen") & "(" & s & ", " & t.ex(args[1], intType) & ")",
+        atomPrec)
+  of "pop":
+    if args.len == 1:
+      t.checkAssignable(args[0])
+      return (t.seqHelper(st, "pop") & "(" & s & ")", atomPrec)
+  of "contains":
+    if args.len == 2:
+      return (t.seqHelper(st, "has") & "(" & s & ", " & t.ex(args[1], st.elem) & ")",
+        atomPrec)
+  of "$":
+    if args.len == 1: return (t.seqHelper(st, "str") & "(" & s & ")", atomPrec)
+  of "topy":
+    if args.len == 1: return (t.seqHelper(st, "list") & "(" & s & ")", atomPrec)
+  else: discard
+  ("", 0)
+
+proc seqInfix(t: var Translator; n: PNode): (string, int) =
+  ## `x in s`, `s == o`, `s & o` of `seq`s of C values, or "" for any other.
+  let op = identText(n[0])
+  let lt = t.typeOfExpr(n[1])
+  let rt = t.typeOfExpr(n[2])
+  case op
+  of "in", "notin":
+    if isCSeq(rt):
+      let code = t.seqHelper(rt, "has") & "(" & t.ex(n[2]) & ", " &
+        t.ex(n[1], stripConst(rt).elem) & ")"
+      return (if op == "in": (code, atomPrec) else: ("not " & code, 3))
+  of "==", "!=":
+    if isCSeq(lt) and isCSeq(rt):
+      let code = t.seqHelper(lt, "eq") & "(" & t.ex(n[1]) & ", " & t.ex(n[2]) & ")"
+      return (if op == "==": (code, atomPrec) else: ("not " & code, 3))
+  of "&":
+    if isCSeq(lt) or isCSeq(rt):
+      let st = if isCSeq(lt): lt else: rt
+      proc side(t: var Translator; x: PNode; ty: CyType): string =
+        if isCSeq(ty): t.ex(x)
+        else: t.seqHelper(st, "of") & "((" & t.ex(x, stripConst(st).elem) & ",))"
+      return (t.seqHelper(st, "cat") & "(" & t.side(n[1], lt) & ", " &
+        t.side(n[2], rt) & ")", atomPrec)
+  else: discard
+  ("", 0)
+
 proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
+  if expected != nil and n.kind in {nkIdent, nkAccQuoted, nkDotExpr, nkCall,
+      nkCommand, nkBracketExpr, nkPrefix, nkInfix, nkPar} and
+      stripConst(expected).kind == tkPy:
+    # a `seq` of C values where a Python object goes: a list of its items
+    let st = t.typeOfExpr(n)
+    if isCSeq(st):
+      return (t.seqHelper(st, "list") & "(" & t.expr(n)[0] & ")", atomPrec)
   if n.kind == nkCall and n.len == 1 and t.dotConversion(n[0]) != nil:
     return t.expr(n[0], expected)   # `x.cdouble()`
   if expected != nil and n.kind in {nkIdent, nkAccQuoted}:
@@ -4329,6 +4798,9 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
       if limit.len > 0: return (limit, atomPrec)
     let recvT = t.typeOfExpr(n[0])
     let container = recvT != nil and recvT.kind == tkPy
+    if isCSeq(recvT):
+      let sc = t.seqCall(newTree(nkCall, n.info, n))
+      if sc[0].len > 0: return sc
     if t.dotConversion(n) != nil:
       # `x.cdouble`, method-call syntax for the conversion `cdouble(x)`
       return t.expr(newTree(nkCall, n.info, n[1], n[0]), expected)
@@ -4386,6 +4858,9 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
   of nkBracketExpr:
     if n.len == 1:   # dereference: p[]
       return (t.exPrec(n[0], atomPrec) & "[0]", atomPrec)
+    if n.len == 2:
+      let st = t.typeOfExpr(n[0])
+      if isCSeq(st): return t.seqIndex(n, st)
     let idx = n[1]
     var code: string
     # As in Nim: `a[^1]` is the last item, `a[^0]` is out of bounds, and so is
@@ -4505,6 +4980,9 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
       if op == "of":
         t.checkImpossibleOf(n[1], n[2])
         return ("isinstance(" & t.ex(n[1]) & ", " & t.ex(n[2]) & ")", atomPrec)
+    if op in ["in", "notin", "==", "!=", "&"]:
+      let sc = t.seqInfix(n)
+      if sc[0].len > 0: return sc
     if op in ["==", "!=", "is", "isnot"]:
       let negate = op in ["!=", "isnot"]
       if n[2].kind == nkNilLit: return t.nilCompare(n[1], negate)
@@ -4598,9 +5076,18 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
         ("None", atomPrec)
     of "$":
       let ty = t.typeOfExpr(n[1])
+      if isCSeq(ty): return (t.seqHelper(ty, "str") & "(" & t.ex(n[1]) & ")", atomPrec)
       if isFlagSet(ty): (t.setText(ty, t.ex(n[1])), atomPrec)
       else: ("str(" & t.ex(n[1]) & ")", atomPrec)
     of "@":
+      let st = t.atSeqType(n, expected)
+      if st != nil:
+        if n[1].kind == nkBracket:
+          if n[1].len == 0: return (t.seqHelper(st, "new") & "(0)", atomPrec)
+          let items = n[1].sons.mapIt(t.ex(it, st.elem))
+          return (t.seqHelper(st, "of") & "((" & items.join(", ") &
+            (if items.len == 1: ",))" else: "))"), atomPrec)
+        return (t.seqHelper(st, "of") & "(" & t.ex(n[1]) & ")", atomPrec)
       if n[1].kind == nkBracket: t.expr(n[1])
       else: ("list(" & t.ex(n[1]) & ")", atomPrec)
     else:
@@ -4860,6 +5347,9 @@ proc stdCall(t: var Translator; k: string; args: seq[PNode]): (string, int) =
 proc callExpr(t: var Translator; n: PNode): (string, int) =
   let callee = n[0]
   let args = n.sons[1..^1]
+  block:
+    let sc = t.seqCall(n)
+    if sc[0].len > 0: return sc
   # Method-call syntax `a.f(args)`.
   if callee.kind == nkDotExpr:
     let recv = callee[0]
@@ -5002,8 +5492,10 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
         if parts.len > 0 and parts[^1].lit: parts[^1].text.add a.strVal
         else: parts.add (true, a.strVal)
       else:
-        let ty = t.typeOfExpr(a)   # (a bit set: as Nim writes it)
-        parts.add (false, if isFlagSet(ty): t.setText(ty, t.ex(a)) else: t.ex(a))
+        let ty = t.typeOfExpr(a)   # (a bit set or a seq: as Nim writes it)
+        parts.add (false, if isFlagSet(ty): t.setText(ty, t.ex(a))
+                          elif isCSeq(ty): t.seqHelper(ty, "str") & "(" & t.ex(a) & ")"
+                          else: t.ex(a))
     var spaced: seq[string]
     var fits = parts.len > 1
     for i, p in parts:
@@ -5435,6 +5927,7 @@ proc copied(t: var Translator; value: PNode; rhs: string;
     located = t.lentCall(value) != nil
   else: discard
   if located and t.replacedNext(value): return rhs
+  if located and isCSeq(ty): discard t.seqHelper(ty, "copy")
   if located: kind & "(" & rhs & ")" else: rhs
 
 proc checkBorrow(t: var Translator; e: PNode) =
@@ -5568,7 +6061,10 @@ proc varSection(t: var Translator; n: PNode; ind: int) =
                   else: t.copied(value, t.ex(value, typ), typ)
         if t.fn.active:
           var outName: string
-          if typ != nil:
+          if typ == nil and isCSeq(inferred):
+            # (typed, so that its length and items are reachable)
+            outName = t.declareLocal(nd.name, inferred).outName
+          elif typ != nil:
             outName = t.declareLocal(nd.name, typ).outName
           else:
             # untyped: remember the inferred type for translation decisions
@@ -5580,7 +6076,7 @@ proc varSection(t: var Translator; n: PNode; ind: int) =
           if rhs.len > 0 and rhs != outName:
             t.emit(ind, outName & " = " & rhs)
           elif rhs.len == 0 and typ != nil and "noinit" notin nd.pragmas and
-              stripConst(typ).kind in {tkPrim, tkPtr, tkNamed}:
+              (stripConst(typ).kind in {tkPrim, tkPtr, tkNamed} or isCSeq(typ)):
             # Nim zeroes it, each time; Cython leaves a C local as it was
             # (cast for a named type: a C enum takes no `0`)
             let dv = defaultValue(typ)
@@ -5665,7 +6161,9 @@ proc comprehensionVarTypes(t: var Translator; n: PNode): seq[CyType] =
   let ti = if isClass(srcType): t.typeInfoOf(srcType) else: nil
   if vars.len == 1 and mode in ["", "items"]:
     var ty: CyType = nil
-    if srcType != nil and srcType.kind == tkPy:
+    if isCSeq(srcType):
+      ty = stripConst(srcType).elem
+    elif srcType != nil and srcType.kind == tkPy:
       ty = srcType.elem
     elif src.kind in nkCallKinds:
       let s = t.calleeSym(src)
@@ -5681,10 +6179,11 @@ proc comprehensionVarTypes(t: var Translator; n: PNode): seq[CyType] =
       if yields.len == 2:
         for i in 0 .. 1: result[i] = t.loopItemType(yields[i], scalars = true)
     elif not isPyKind(srcType, "dict") and
-        (mode == "pairs" or isPySequence(srcType)):
+        (mode == "pairs" or isPySequence(srcType) or isCSeq(srcType)):
       result[0] = intType
       result[1] = t.loopItemType(
-        if srcType != nil and srcType.kind == tkPy: srcType.elem else: nil)
+        if isCSeq(srcType): stripConst(srcType).elem
+        elif srcType != nil and srcType.kind == tkPy: srcType.elem else: nil)
 
 proc comprehensionSource(t: var Translator; n: PNode): string =
   ## What a comprehension's `for` iterates, as a loop's: `pairs` (written or
@@ -5710,8 +6209,11 @@ proc comprehensionSource(t: var Translator; n: PNode): string =
   let (mode, src) = t.iterMode(iter)
   if mode in ["mitems", "mpairs"]:
     t.fail(iter, mode & " (mutable iteration) is unsupported")
-  let code = t.exPrec(src, 1)
+  var code = t.exPrec(src, 1)
   let srcType = t.typeOfExpr(src)
+  if isCSeq(srcType):
+    # (a `seq` of C values: a list of its items, as it is then)
+    code = t.seqHelper(srcType, "list") & "(" & t.ex(src) & ")"
   case mode
   of "keys": return code & ".keys()"
   of "values": return code & ".values()"
@@ -5725,7 +6227,8 @@ proc comprehensionSource(t: var Translator; n: PNode): string =
     elif arr != nil and arr.kind == tkArray:
       t.fail(iter, "a comprehension over a C array is unsupported; use a loop")
       code
-    elif mode == "pairs" or isPySequence(srcType): "enumerate(" & code & ")"
+    elif mode == "pairs" or isPySequence(srcType) or isCSeq(srcType):
+      "enumerate(" & code & ")"
     else: code
   else:
     code
@@ -5787,6 +6290,30 @@ proc forStmt(t: var Translator; n: PNode; ind: int) =
     let seqCode = t.ex(src)
     let srcType = t.typeOfExpr(src)
     let isDict = isPyKind(srcType, "dict")
+    if isCSeq(srcType) and mode in ["", "items", "pairs"] and vars.len in 1..2 and
+        vars.allIt(it.kind != nkVarTuple):
+      # a `seq` of C values: counted, each item read as Nim reads it,
+      # checked against the length it has then
+      var sq = seqCode
+      if not isPath(src):
+        let tmp = "_s" & $t.fn.tmpCounter
+        inc t.fn.tmpCounter
+        sq = if t.fn.active: t.declareLocal(tmp, srcType).outName else: tmp
+        t.emit(ind, sq & " = " & seqCode)
+      var counter: string
+      if vars.len == 2:
+        counter = t.loopVar(vars[0], intType)
+      else:
+        let i = "_i" & $t.fn.tmpCounter
+        inc t.fn.tmpCounter
+        counter = if t.fn.active: t.declareLocal(i, intType).outName else: i
+      let x = t.loopVar(vars[^1], stripConst(srcType).elem)
+      t.emit(ind, "for " & counter & " in range(" & sq & ".n):")
+      t.emit(ind + 1, x & " = " & sq & ".data[" & t.seqHelper(srcType, "ix") &
+        "(" & sq & ".n, " & counter & ")]")
+      t.stmtBlock(n[^1], ind + 1)
+      t.popScope()
+      return
     if mode in ["mitems", "mpairs"]:
       t.fail(iter, mode & " (mutable iteration) is unsupported")
     # `for i, x in xs` is Nim's `pairs`: an index and an item, or a key and
@@ -6056,6 +6583,11 @@ proc checkAssignable(t: var Translator; target: PNode) =
 proc callStmt(t: var Translator; n: PNode; ind: int) =
   t.noteGc(n)
   t.noteExpr(n)
+  block:
+    let sc = t.seqCall(n)
+    if sc[0].len > 0:
+      t.emit(ind, sc[0])
+      return
   let callee = n[0]
   let fname = if callee.kind == nkDotExpr: identText(callee[1])
               else: identText(callee)
@@ -6518,6 +7050,11 @@ proc plainStmt(t: var Translator; n: PNode; ind: int) =
     elif t.fn.lentRet and n[0].kind == nkIdent and norm(identText(n[0])) == "result":
       t.checkBorrow(rhs)   # what a `lent` proc returns: a location
       t.emit(ind, lhs & " = " & t.ex(rhs, lt))
+    elif isCSeq(lt) and n[0].kind in {nkIdent, nkAccQuoted} and
+        (let s = t.lookup(identText(n[0])); s != nil and s.kind == syParam and
+         s.typ != nil and s.typ.byRef):
+      # a `var seq` parameter: the caller's seq takes the value's items
+      t.emit(ind, t.seqHelper(lt, "assign") & "(" & lhs & ", " & t.ex(rhs, lt) & ")")
     else:
       t.emit(ind, lhs & " = " & t.copied(rhs, t.ex(rhs, lt), lt))
   of nkInfix:
@@ -6532,6 +7069,14 @@ proc plainStmt(t: var Translator; n: PNode; ind: int) =
       if op == "+=" and (isText(n[1], t.typeOfExpr(n[1])) or
           isText(n[2], t.typeOfExpr(n[2]))):
         t.fail(n, "strings are appended with `&=`, not `+=`")
+      if op == "&=" and isCSeq(t.typeOfExpr(n[1])):
+        let st = t.typeOfExpr(n[1])
+        if isCSeq(t.typeOfExpr(n[2])):
+          t.emit(ind, t.seqHelper(st, "extend") & "(" & t.ex(n[1]) & ", " & t.ex(n[2]) & ")")
+        else:
+          t.emit(ind, t.seqHelper(st, "add") & "(" & t.ex(n[1]) & ", " &
+            t.ex(n[2], stripConst(st).elem) & ")")
+        return
       t.emit(ind, t.ex(n[1]) & " " & augOps[op] & " " & t.ex(n[2]))
     else:
       t.checkDiscard(n)
@@ -6892,7 +7437,9 @@ proc paramCode(t: var Translator; info: ProcInfo; p: Param; i: int): string =
   of pkNormal: discard
   result = safeName(p.name)
   if info.isMethod and i == 0 and not info.isStatic: return
-  if p.typ != nil:
+  if info.flavor == pfDef and isCSeq(p.typ):
+    discard   # (a Python object, which the cdef function's call converts)
+  elif p.typ != nil:
     if info.flavor == pfCdef and not t.inPxd(info) and
         p.typ.kind == tkClass and not p.typ.orNone:
       # A Nim `ref` may be nil. Declared in the .pxd, `C x` takes None
@@ -6945,8 +7492,12 @@ proc emitProc(t: var Translator; info: ProcInfo; ind: int) =
   if info.twin.len > 0:
     # Python's method: the cdef function of its body, which Nim calls
     t.fn.usesResult = false
-    let call = info.twin & "(" &
-      info.params.mapIt(safeName(it.name)).join(", ") & ")"
+    var args: seq[string]
+    for p in info.params:
+      args.add(if isCSeq(p.typ): t.seqHelper(p.typ, "of") & "(" & safeName(p.name) & ")"
+               else: safeName(p.name))
+    var call = info.twin & "(" & args.join(", ") & ")"
+    if isCSeq(info.ret): call = t.seqHelper(info.ret, "list") & "(" & call & ")"
     t.emit(ind + 1, (if info.ret == nil and not info.autoRet: call
                      else: "return " & call))
   else:
@@ -7620,6 +8171,7 @@ proc translate*(module: PNode; filename = "input.nim"; dir = "";
   for (_, decl) in typeDecls:
     if pxd.len > 0: pxd.add ""
     pxd.add decl
+  let seqAt = pxd.len   # (the classes of `seq`s, declared once all are known)
   var exportedProcs: seq[string]
   for p in t.procs:
     if not p.isMethod and p.exported and p.flavor != pfDef and
@@ -7707,6 +8259,16 @@ proc translate*(module: PNode; filename = "input.nim"; dir = "";
   proc usesWord(lines: seq[string]; word: string): bool =
     for line in lines:
       if word in line and word in line.split(wordSeps): return true
+  if t.seqItems.len > 0:
+    var decls: seq[string]
+    for name, item in t.seqItems:
+      decls.add ""
+      decls.add "cdef class " & name & ":"
+      decls.add "    cdef Py_ssize_t n, cap"
+      decls.add "    cdef " & cDecl(newPtr(item), "data")
+    if seqAt == 0: decls.delete(0)
+    if seqAt == 0 and pxd.len > 0: decls.add ""
+    pxd.insert(decls, seqAt)
   for module, names in t.twinImports:
     # (the .py's alone: no declaration of the .pxd calls them)
     t.cimportsPy.add "from cython.cimports." & module & " import " &

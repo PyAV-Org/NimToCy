@@ -1,0 +1,105 @@
+## Nim's `seq[T]` of a C type: a value of its own, a length and a pointer
+## to its items, which a `def` takes from a Python iterable and returns as
+## a list.
+
+type Color = enum red, green, blue
+
+proc squares(n: int): seq[int] =
+  result = newSeq[int](n)
+  for i in 0 ..< n: result[i] = i * i
+
+proc total(xs: seq[int]): int =
+  for x in xs: result += x
+
+proc grow(xs: var seq[int]; v: int) =
+  xs.add v
+
+proc replaced(xs: var seq[int]) =
+  xs = @[7, 8]   # (the caller's seq takes these items)
+
+proc api(n: int): seq[int] {.def.} =
+  var s = squares(n)
+  var t = s        # a copy: `s` is read again below
+  t.add 100
+  grow(s, total(t))
+  s.setLen(s.len + 1)
+  s[^1] = s.high
+  s
+
+proc weighted(xs: seq[float]): float {.def.} =
+  for i, x in xs: result += x * float(i)
+  if 2.5 in xs: result += 1000
+
+proc lit(): seq[int] {.def.} = @[3, 1, 2]
+
+proc ops(): PyList {.def.} =
+  var a = @[1, 2, 3]
+  let b = a & @[4]
+  a &= 9
+  a.add b
+  var c = newSeqOfCap[int](8)
+  c.add 5
+  let last = a.pop()
+  result = PyList()
+  result.add a.toPy
+  result.add b.toPy
+  result.add c.len
+  result.add last
+  result.add(a == @[1, 2, 3, 9, 1, 2, 3])
+  result.add(b != a)
+  result.add(4 in b)
+  result.add(4 notin a)
+  result.add a[1 .. 2].toPy
+  result.add a[^3 .. ^1].toPy
+  result.add a[2 ..< 4].toPy
+
+proc text(): PyStr {.def.} =
+  let flags = @[true, false]
+  let fs = @[1.5, 2.0]
+  $squares(3) & " " & $flags & " " & $fs & " " & $(@['a', 'b'])
+
+proc byRef(): seq[int] {.def.} =
+  var s = @[1]
+  replaced(s)
+  grow(s, 9)
+  s
+
+proc fromCalls(): int {.def.} =
+  # a seq a call makes: read once, then freed
+  result = squares(4)[3] + squares(5).len
+  for x in squares(3): result += x
+
+proc colors(): seq[Color] = @[blue, red]
+
+proc colorOrds(): PyList {.def.} =
+  result = PyList()
+  for c in colors(): result.add int(c)
+
+proc smalls(xs: seq[int32]): seq[int32] {.def.} =
+  result = xs
+  result.add int32(1)
+
+proc fromArray(): seq[cdouble] {.def.} =
+  let a = [0.5, 0.25]
+  @a
+
+proc emptyOps(): int {.def.} =
+  var s: seq[int]
+  for i in 0 ..< 3: s.add i
+  var e = newSeq[int]()
+  e.add s.len
+  e[0]
+
+proc readAt(xs: seq[int]; i: int): int {.def.} = xs[i]
+
+proc popEmpty(): int {.def.} =
+  var s: seq[int]
+  s.pop()
+
+proc shrinking(): int {.def.} =
+  # Nim's `items` reads each item when it gets to it: a seq that shrinks
+  # under the loop ends it with an IndexError, not a read past its end
+  var s = @[1, 2, 3]
+  for x in s:
+    result += x
+    s.setLen(1)
