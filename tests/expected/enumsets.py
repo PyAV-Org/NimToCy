@@ -14,6 +14,17 @@ def _ntc_str_Perm(bits: cython.ulonglong) -> str:
     return "{" + ", ".join([names[i] for i in range(3) if bits >> i & 1]) + "}"
 
 
+@cython.cfunc
+@cython.inline
+@cython.exceptval(check=False)
+def _ntc_card(x: cython.ulonglong) -> cython.Py_ssize_t:
+    c: cython.Py_ssize_t = 0
+    while x:
+        x &= x - 1
+        c += 1
+    return c
+
+
 def perms():
     result: list = list()
     p: uint8_t = 3
@@ -35,8 +46,8 @@ def compared():
     result.append(p == 5)
     result.append((1 & ~p) == 0)
     result.append((2 & ~p) == 0)
-    result.append(bin(p).count("1"))
-    result.append(bin(p).count("1"))
+    result.append(_ntc_card(p))
+    result.append(_ntc_card(p))
     result.append(_ntc_str_Perm(none))
     result.append(p)
     return result

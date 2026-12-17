@@ -103,3 +103,44 @@ proc shrinking(): int {.def.} =
   for x in s:
     result += x
     s.setLen(1)
+
+# a seq given a copy or a new seq again (in a loop) takes it into its own
+# memory, where nothing else holds that memory: what took it before keeps
+# its own
+proc keptEach(src: seq[int]): PyList {.def.} =
+  result = PyList()
+  for i in 0 ..< 3:
+    var t = src           # (a copy, each time)
+    t[0] = i
+    result.add t.toPy
+  for i in 0 ..< 3:
+    var z = newSeq[int](2)
+    z[1] = i
+    result.add z.toPy
+
+proc reused(src: seq[int]): PyList {.def.} =
+  result = PyList()
+  var t = newSeq[int](8)
+  for i in 0 ..< 3:
+    t = src               # (into `t`'s memory)
+    t[^1] = i
+    result.add t.toPy
+  result.add src.toPy     # (never changed)
+
+proc movedOut(): PyList {.def.} =
+  ## `t`, read for the last time, is moved into `keep`; the next `t` is
+  ## other memory, not what `keep` has
+  var keep: seq[int]
+  let src = @[1, 2]
+  for i in 0 ..< 3:
+    var t = src
+    t[0] = i
+    if i == 1: keep = t
+  result = PyList()
+  result.add keep.toPy
+  result.add src.toPy
+
+proc aliasCursor(xs: seq[int]): int {.def.} =
+  let c {.cursor.} = xs
+  for x in c: result += x
+  result += c[^1]

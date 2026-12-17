@@ -172,6 +172,7 @@ type
     active: bool
     targets: seq[Target]   ## the loops and blocks around the statement
     decls: seq[Hoisted]
+    noneInit: HashSet[string]  ## hoisted locals that start as None
     used: HashSet[string]
     globals: HashSet[string]   ## names declared `global`
     assignedGlobals: seq[string]
@@ -3057,12 +3058,16 @@ proc seqHelper(t: var Translator; ty: CyType; op: string): string =
   var code = ""
   case op
   of "ix":
-    code = inl & "@cython.exceptval(-1)\n" &
+    # (the check inline, small; the error, which no index is, apart)
+    code = fn & "@cython.exceptval(-1, check=False)\n" &
+      "def _ntc_ix_fail(n: cython.Py_ssize_t, i: cython.Py_ssize_t) -> cython.Py_ssize_t:\n" &
+      "    if n == 0:\n" &
+      "        raise IndexError(\"index out of bounds, the container is empty\")\n" &
+      "    raise IndexError(\"index \" + str(i) + \" not in 0 .. \" + str(n - 1))\n\n\n" &
+      inl & "@cython.exceptval(-1, check=False)\n" &
       "def _ntc_ix(n: cython.Py_ssize_t, i: cython.Py_ssize_t) -> cython.Py_ssize_t:\n" &
       "    if cython.cast(cython.size_t, i) >= cython.cast(cython.size_t, n):\n" &
-      "        if n == 0:\n" &
-      "            raise IndexError(\"index out of bounds, the container is empty\")\n" &
-      "        raise IndexError(\"index \" + str(i) + \" not in 0 .. \" + str(n - 1))\n" &
+      "        return _ntc_ix_fail(n, i)\n" &
       "    return i"
   of "new":
     t.mem("PyMem_Calloc")
@@ -3077,9 +3082,37 @@ proc seqHelper(t: var Translator; ty: CyType; op: string): string =
       "    s.n = n\n" &
       "    s.cap = n if n > 0 else 1\n" &
       "    return s"
+  of "copyto", "renew":
+    # (into `d`, the variable's own seq, where nothing else holds it, as
+    # Nim reuses a seq's memory: no new object)
+    t.twinImports.mgetOrPut("cpython.ref", initOrderedSet[string]()).incl "Py_REFCNT"
+    let rs = t.seqHelper(ty, "reserve")
+    if op == "copyto":
+      let cp = t.seqHelper(ty, "copy")
+      t.mem("memcpy")
+      code = fn &
+        "def " & result & "(d: " & c & " | None, s: " & c & ") -> " & c & ":\n" &
+        "    if d is None or Py_REFCNT(d) != 1:\n" &
+        "        return " & cp & "(s)\n" &
+        "    if d is not s:\n" &
+        "        " & rs & "(d, s.n)\n" &
+        "        memcpy(d.data, s.data, s.n * " & size & ")\n" &
+        "        d.n = s.n\n" &
+        "    return d"
+    else:
+      let nw = t.seqHelper(ty, "new")
+      t.mem("memset")
+      code = fn &
+        "def " & result & "(d: " & c & " | None, n: cython.Py_ssize_t) -> " & c & ":\n" &
+        "    if d is None or Py_REFCNT(d) != 1 or n < 0:\n" &
+        "        return " & nw & "(n)\n" &
+        "    " & rs & "(d, n)\n" &
+        "    memset(d.data, 0, n * " & size & ")\n" &
+        "    d.n = n\n" &
+        "    return d"
   of "reserve":
     t.mem("PyMem_Realloc")
-    code = fn & "@cython.exceptval(-1)\n" &
+    code = fn & "@cython.exceptval(-1, check=False)\n" &
       "def " & result & "(s: " & c & ", need: cython.Py_ssize_t) -> cython.int:\n" &
       "    cap: cython.Py_ssize_t = s.cap * 2\n" &
       "    p: cython.p_void\n" &
@@ -3103,7 +3136,7 @@ proc seqHelper(t: var Translator; ty: CyType; op: string): string =
       "    return s"
   of "add":
     let rs = t.seqHelper(ty, "reserve")
-    code = inl & "@cython.exceptval(-1)\n" &
+    code = inl & "@cython.exceptval(-1, check=False)\n" &
       "def " & result & "(s: " & c & ", v: " & a & ") -> cython.int:\n" &
       "    if s.n == s.cap:\n" &
       "        " & rs & "(s, s.n + 1)\n" &
@@ -3113,7 +3146,7 @@ proc seqHelper(t: var Translator; ty: CyType; op: string): string =
   of "extend":
     let rs = t.seqHelper(ty, "reserve")
     t.mem("memcpy")
-    code = fn & "@cython.exceptval(-1)\n" &
+    code = fn & "@cython.exceptval(-1, check=False)\n" &
       "def " & result & "(s: " & c & ", o: " & c & ") -> cython.int:\n" &
       "    n: cython.Py_ssize_t = o.n\n" &
       "    " & rs & "(s, s.n + n)\n" &
@@ -3123,7 +3156,7 @@ proc seqHelper(t: var Translator; ty: CyType; op: string): string =
   of "setlen":
     let rs = t.seqHelper(ty, "reserve")
     t.mem("memset")
-    code = fn & "@cython.exceptval(-1)\n" &
+    code = fn & "@cython.exceptval(-1, check=False)\n" &
       "def " & result & "(s: " & c & ", n: cython.Py_ssize_t) -> cython.int:\n" &
       "    if n < 0:\n" &
       "        raise ValueError(\"a seq's length is \" + str(n))\n" &
@@ -3133,17 +3166,22 @@ proc seqHelper(t: var Translator; ty: CyType; op: string): string =
       "    s.n = n\n" &
       "    return 0"
   of "copy":
-    let nw = t.seqHelper(ty, "new")
-    t.mem("memcpy")
+    # (of memory it fills, not zeroed first)
+    t.mem("PyMem_Malloc", "memcpy")
     code = fn &
       "def " & result & "(s: " & c & ") -> " & c & ":\n" &
-      "    r: " & c & " = " & nw & "(s.n)\n" &
+      "    r: " & c & " = " & c & ".__new__(" & c & ")\n" &
+      "    r.cap = s.n if s.n > 0 else 1\n" &
+      "    r.data = cython.cast(cython.pointer[" & a & "], PyMem_Malloc(r.cap * " & size & "))\n" &
+      "    if r.data == cython.NULL:\n" &
+      "        raise MemoryError()\n" &
       "    memcpy(r.data, s.data, s.n * " & size & ")\n" &
+      "    r.n = s.n\n" &
       "    return r"
   of "assign":
     let sl = t.seqHelper(ty, "setlen")
     t.mem("memmove")
-    code = fn & "@cython.exceptval(-1)\n" &
+    code = fn & "@cython.exceptval(-1, check=False)\n" &
       "def " & result & "(s: " & c & ", o: " & c & ") -> cython.int:\n" &
       "    n: cython.Py_ssize_t = o.n\n" &
       "    " & sl & "(s, n)\n" &
@@ -3187,7 +3225,7 @@ proc seqHelper(t: var Translator; ty: CyType; op: string): string =
       "    i: cython.Py_ssize_t\n" &
       "    return [s.data[i] for i in range(s.n)]"
   of "has":
-    code = fn &
+    code = inl & "@cython.exceptval(check=False)\n" &
       "def " & result & "(s: " & c & ", v: " & a & ") -> cython.bint:\n" &
       "    i: cython.Py_ssize_t\n" &
       "    for i in range(s.n):\n" &
@@ -3195,7 +3233,7 @@ proc seqHelper(t: var Translator; ty: CyType; op: string): string =
       "            return True\n" &
       "    return False"
   of "eq":
-    code = fn &
+    code = inl & "@cython.exceptval(check=False)\n" &
       "def " & result & "(s: " & c & ", o: " & c & ") -> cython.bint:\n" &
       "    i: cython.Py_ssize_t\n" &
       "    if s.n != o.n:\n" &
@@ -4566,6 +4604,56 @@ proc atSeqType(t: var Translator; n: PNode; expected: CyType): CyType =
     return t.seqType(ty.base)
   nil
 
+proc callArgs(code, name: string): string =
+  ## The arguments of `code` where it is one call of `name`, else "".
+  if not code.startsWith(name & "(") or not code.endsWith(")"): return ""
+  var depth = 0
+  for i in name.len ..< code.len:
+    case code[i]
+    of '(': inc depth
+    of ')':
+      dec depth
+      if depth == 0 and i != code.high: return ""
+    else: discard
+  code[name.len + 1 ..< code.high]
+
+proc seqInto(t: var Translator; dst: string; st: CyType; rhs: string): string =
+  ## `rhs`, a value for the local seq `dst`: a copy or a new seq made in the
+  ## memory `dst` has, where nothing else holds it (see `seqHelper`).
+  if not isCSeq(st) or not t.fn.active: return rhs
+  for (op, into) in [("copy", "copyto"), ("new", "renew")]:
+    let name = "_ntc_seq_" & op & seqKey(st)
+    if name in t.helpers:
+      let args = callArgs(rhs, name)
+      if args.len > 0:
+        return t.seqHelper(st, into) & "(" & dst & ", " & args & ")"
+  rhs
+
+proc plainIndex(n: PNode): bool =
+  ## Whether `n`, an index, may be worked out twice: names, fields, numbers
+  ## and arithmetic of them, which call nothing.
+  case n.kind
+  of nkIdent, nkAccQuoted, nkIntLit..nkInt64Lit: true
+  of nkDotExpr: plainIndex(n[0]) and n[1].kind in {nkIdent, nkAccQuoted}
+  of nkPar: n.len == 1 and plainIndex(n[0])
+  of nkInfix:
+    identText(n[0]) in ["+", "-", "*", "div", "mod", "shl", "shr", "and", "or"] and
+      plainIndex(n[1]) and plainIndex(n[2])
+  of nkPrefix: identText(n[0]) in ["-", "^"] and plainIndex(n[1])
+  else: false
+
+proc seqItemAt(t: var Translator; st: CyType; s, i: string): string =
+  ## `s.data[i]`, `i` checked against `s.n` where it is read (`i` and `s`
+  ## worked out twice): the check C's, inline, and the error apart, which
+  ## Cython would not inline with it.
+  discard t.seqHelper(st, "ix")
+  let k = if i.allCharsInSet(IdentChars + {'.'}): i else: "(" & i & ")"
+  let inRange =
+    if i.allCharsInSet(Digits): k & " < " & s & ".n"   # (never negative)
+    else: "cython.cast(cython.size_t, " & k & ") < cython.cast(cython.size_t, " &
+      s & ".n)"
+  s & ".data[" & k & " if " & inRange & " else _ntc_ix_fail(" & s & ".n, " & k & ")]"
+
 proc seqIndex(t: var Translator; n: PNode; st: CyType): (string, int) =
   ## `s[i]`, `s[^k]` or a slice `s[a..b]` of a `seq` of C values: its item,
   ## checked against its length, as Nim's.
@@ -4602,7 +4690,9 @@ proc seqIndex(t: var Translator; n: PNode; st: CyType): (string, int) =
           "`^1` is the last item")
       s & ".n - " & t.exPrec(idx[1], 10)
     else: t.ex(idx, intType)
-  if isPath(n[0]):
+  if isPath(n[0]) and plainIndex(idx):
+    (t.seqItemAt(st, s, i), atomPrec)
+  elif isPath(n[0]):
     (s & ".data[" & t.seqHelper(st, "ix") & "(" & s & ".n, " & i & ")]", atomPrec)
   else:
     (t.seqHelper(st, "at") & "(" & t.ex(n[0]) & ", " & i & ")", atomPrec)
@@ -5608,7 +5698,16 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
     let ty = if args.len == 1: t.typeOfExpr(args[0]) else: nil
     if isFlagSet(ty):
       # (a bit set's members: its bits that are set)
-      return ("bin(" & t.flagOperand(ty, args[0], 0) & ").count(\"1\")", atomPrec)
+      # (C's count, not `bin(x).count("1")`'s str)
+      t.stdHelper("_ntc_card", "@cython.cfunc\n@cython.inline\n" &
+        "@cython.exceptval(check=False)\n" &
+        "def _ntc_card(x: cython.ulonglong) -> cython.Py_ssize_t:\n" &
+        "    c: cython.Py_ssize_t = 0\n" &
+        "    while x:\n" &
+        "        x &= x - 1\n" &
+        "        c += 1\n" &
+        "    return c")
+      return ("_ntc_card(" & t.flagOperand(ty, args[0], 0) & ")", atomPrec)
   of "$":
     let ty = t.typeOfExpr(args[0])
     if isFlagSet(ty): return (t.setText(ty, t.ex(args[0])), atomPrec)
@@ -6134,6 +6233,17 @@ proc varSection(t: var Translator; n: PNode; ind: int) =
                   elif cursor: t.ex(value, typ)   # (borrowed, as in Nim: never copied)
                   elif d.len == 3 and t.sharedList(value, d, nd.name): t.ex(value, typ)
                   else: t.copied(value, t.ex(value, typ), typ)
+        if t.fn.active and cursor and n.kind == nkLetSection and
+            value.kind in {nkIdent, nkAccQuoted} and
+            (let o = t.lookup(identText(value)); o != nil and
+             o.kind in {syVar, syParam} and not o.typ.isNil and
+             (isCSeq(o.typ) or o.typ.kind in {tkPy, tkClass})):
+          # (a `let` cursor of a variable: that variable, by another name, as
+          # nothing changes the owner while a cursor reads it)
+          let src = t.lookup(identText(value))
+          t.scopes[^1][norm(nd.name)] = Sym(kind: syVar, outName: src.outName,
+            typ: src.typ, immutable: "a `let`", cursor: true)
+          continue
         if t.fn.active:
           var outName: string
           if typ == nil and isCSeq(inferred):
@@ -6150,7 +6260,12 @@ proc varSection(t: var Translator; n: PNode; ind: int) =
           if cursor: t.scopes[^1][norm(nd.name)].cursor = true
           # `var x = x` shadowing parameter x: Python's x already holds it.
           if rhs.len > 0 and rhs != outName:
-            t.emit(ind, outName & " = " & rhs)
+            # (in a loop, into the memory it had the time before)
+            var code = rhs
+            if t.fn.targets.anyIt(it.looped):
+              code = t.seqInto(outName, if typ != nil: typ else: inferred, rhs)
+              if code != rhs: t.fn.noneInit.incl outName
+            t.emit(ind, outName & " = " & code)
           elif rhs.len == 0 and typ != nil and "noinit" notin nd.pragmas and
               (stripConst(typ).kind in {tkPrim, tkPtr, tkNamed} or isCSeq(typ)):
             # Nim zeroes it, each time; Cython leaves a C local as it was
@@ -6385,8 +6500,7 @@ proc forStmt(t: var Translator; n: PNode; ind: int) =
         counter = if t.fn.active: t.declareLocal(i, intType).outName else: i
       let x = t.loopVar(vars[^1], stripConst(srcType).elem)
       t.emit(ind, "for " & counter & " in range(" & sq & ".n):")
-      t.emit(ind + 1, x & " = " & sq & ".data[" & t.seqHelper(srcType, "ix") &
-        "(" & sq & ".n, " & counter & ")]")
+      t.emit(ind + 1, x & " = " & t.seqItemAt(srcType, sq, counter))
       t.stmtBlock(n[^1], ind + 1)
       t.popScope()
       return
@@ -7133,7 +7247,12 @@ proc plainStmt(t: var Translator; n: PNode; ind: int) =
         (let s = t.lookup(identText(n[0])); s != nil and s.cursor):
       t.emit(ind, lhs & " = " & t.ex(rhs, lt))   # (a cursor borrows: no copy)
     else:
-      t.emit(ind, lhs & " = " & t.copied(rhs, t.ex(rhs, lt), lt))
+      var code = t.copied(rhs, t.ex(rhs, lt), lt)
+      if n[0].kind in {nkIdent, nkAccQuoted} and
+          (let s = t.lookup(identText(n[0])); s != nil and s.kind == syVar and
+           t.ownedSym(n[0]) != nil):
+        code = t.seqInto(lhs, lt, code)   # (into its own memory)
+      t.emit(ind, lhs & " = " & code)
   of nkInfix:
     let op = identText(n[0])
     if op in augOps:
@@ -7687,7 +7806,8 @@ proc emitProc(t: var Translator; info: ProcInfo; ind: int) =
       # declared one (it won't pass to a `const T[n]` parameter)
       t.emit(ind + 1, h.name & " = cython.declare(" & pyAnn(h.typ) & ")")
     else:
-      t.emit(ind + 1, h.name & ": " & pyAnn(h.typ))
+      t.emit(ind + 1, h.name & ": " & pyAnn(h.typ) &
+        (if h.name in t.fn.noneInit: " = None" else: ""))
   t.lines.add bodyLines
   if doc.len == 0 and bodyLines.len == 0 and not t.fn.usesResult and
       t.fn.decls.allIt(it.typ == nil):

@@ -6,7 +6,7 @@ is read.
 """
 
 import cython
-from cython.cimports.cpython.mem import PyMem_Free, PyMem_Calloc, PyMem_Realloc
+from cython.cimports.cpython.mem import PyMem_Free, PyMem_Calloc, PyMem_Realloc, PyMem_Malloc
 from cython.cimports.libc.string import memcpy
 from cython.cimports.libc.stdbool import bool as c_bool
 
@@ -33,7 +33,7 @@ def _ntc_seq_new_Py_ssize_t(n: cython.Py_ssize_t) -> _ntc_Seq_Py_ssize_t:
 
 
 @cython.cfunc
-@cython.exceptval(-1)
+@cython.exceptval(-1, check=False)
 def _ntc_seq_reserve_Py_ssize_t(s: _ntc_Seq_Py_ssize_t, need: cython.Py_ssize_t) -> cython.int:
     cap: cython.Py_ssize_t = s.cap * 2
     p: cython.p_void
@@ -51,7 +51,7 @@ def _ntc_seq_reserve_Py_ssize_t(s: _ntc_Seq_Py_ssize_t, need: cython.Py_ssize_t)
 
 @cython.cfunc
 @cython.inline
-@cython.exceptval(-1)
+@cython.exceptval(-1, check=False)
 def _ntc_seq_add_Py_ssize_t(s: _ntc_Seq_Py_ssize_t, v: cython.Py_ssize_t) -> cython.int:
     if s.n == s.cap:
         _ntc_seq_reserve_Py_ssize_t(s, s.n + 1)
@@ -61,13 +61,19 @@ def _ntc_seq_add_Py_ssize_t(s: _ntc_Seq_Py_ssize_t, v: cython.Py_ssize_t) -> cyt
 
 
 @cython.cfunc
+@cython.exceptval(-1, check=False)
+def _ntc_ix_fail(n: cython.Py_ssize_t, i: cython.Py_ssize_t) -> cython.Py_ssize_t:
+    if n == 0:
+        raise IndexError("index out of bounds, the container is empty")
+    raise IndexError("index " + str(i) + " not in 0 .. " + str(n - 1))
+
+
+@cython.cfunc
 @cython.inline
-@cython.exceptval(-1)
+@cython.exceptval(-1, check=False)
 def _ntc_ix(n: cython.Py_ssize_t, i: cython.Py_ssize_t) -> cython.Py_ssize_t:
     if cython.cast(cython.size_t, i) >= cython.cast(cython.size_t, n):
-        if n == 0:
-            raise IndexError("index out of bounds, the container is empty")
-        raise IndexError("index " + str(i) + " not in 0 .. " + str(n - 1))
+        return _ntc_ix_fail(n, i)
     return i
 
 
@@ -82,8 +88,13 @@ def _ntc_seq_of_Py_ssize_t(o: object) -> _ntc_Seq_Py_ssize_t:
 
 @cython.cfunc
 def _ntc_seq_copy_Py_ssize_t(s: _ntc_Seq_Py_ssize_t) -> _ntc_Seq_Py_ssize_t:
-    r: _ntc_Seq_Py_ssize_t = _ntc_seq_new_Py_ssize_t(s.n)
+    r: _ntc_Seq_Py_ssize_t = _ntc_Seq_Py_ssize_t.__new__(_ntc_Seq_Py_ssize_t)
+    r.cap = s.n if s.n > 0 else 1
+    r.data = cython.cast(cython.pointer[cython.Py_ssize_t], PyMem_Malloc(r.cap * cython.sizeof(cython.Py_ssize_t)))
+    if r.data == cython.NULL:
+        raise MemoryError()
     memcpy(r.data, s.data, s.n * cython.sizeof(cython.Py_ssize_t))
+    r.n = s.n
     return r
 
 
@@ -103,7 +114,7 @@ def total(xs: _ntc_Seq_Py_ssize_t | None) -> cython.Py_ssize_t:
     _i0: cython.Py_ssize_t
     x: cython.Py_ssize_t
     for _i0 in range(c.n):
-        x = c.data[_ntc_ix(c.n, _i0)]
+        x = c.data[_i0 if cython.cast(cython.size_t, _i0) < cython.cast(cython.size_t, c.n) else _ntc_ix_fail(c.n, _i0)]
         result += x
     return result
 
@@ -112,8 +123,8 @@ def total(xs: _ntc_Seq_Py_ssize_t | None) -> cython.Py_ssize_t:
 def writesThrough() -> cython.Py_ssize_t:
     a: _ntc_Seq_Py_ssize_t = _ntc_seq_of_Py_ssize_t((1, 2, 3))
     c: _ntc_Seq_Py_ssize_t = a
-    c.data[_ntc_ix(c.n, 0)] = 9
-    return a.data[_ntc_ix(a.n, 0)]
+    c.data[0 if 0 < c.n else _ntc_ix_fail(c.n, 0)] = 9
+    return a.data[0 if 0 < a.n else _ntc_ix_fail(a.n, 0)]
 
 
 @cython.cfunc
@@ -121,8 +132,8 @@ def copiedOut() -> tuple[cython.Py_ssize_t, cython.Py_ssize_t]:
     a: _ntc_Seq_Py_ssize_t = _ntc_seq_of_Py_ssize_t((1, 2))
     c: _ntc_Seq_Py_ssize_t = a
     b: _ntc_Seq_Py_ssize_t = _ntc_seq_copy_Py_ssize_t(c)
-    b.data[_ntc_ix(b.n, 0)] = 5
-    return (a.data[_ntc_ix(a.n, 0)], b.data[_ntc_ix(b.n, 0)])
+    b.data[0 if 0 < b.n else _ntc_ix_fail(b.n, 0)] = 5
+    return (a.data[0 if 0 < a.n else _ntc_ix_fail(a.n, 0)], b.data[0 if 0 < b.n else _ntc_ix_fail(b.n, 0)])
 
 
 @cython.cfunc
@@ -132,14 +143,14 @@ def rebound() -> cython.Py_ssize_t:
     n: cython.Py_ssize_t
     for n in range(1, 5):
         c = squares(n)
-        result += c.n * 10 + c.data[_ntc_ix(c.n, c.n - 1)]
+        result += c.n * 10 + c.data[(c.n - 1) if cython.cast(cython.size_t, (c.n - 1)) < cython.cast(cython.size_t, c.n) else _ntc_ix_fail(c.n, (c.n - 1))]
     return result
 
 
 @cython.cfunc
 def fromCall() -> cython.Py_ssize_t:
     c: _ntc_Seq_Py_ssize_t = squares(4)
-    return c.data[_ntc_ix(c.n, 3)] + c.n
+    return c.data[3 if 3 < c.n else _ntc_ix_fail(c.n, 3)] + c.n
 
 
 @cython.cfunc
@@ -149,7 +160,7 @@ def pick(
     b: _ntc_Seq_Py_ssize_t | None,
 ) -> cython.Py_ssize_t:
     c: _ntc_Seq_Py_ssize_t = a if flag else b
-    return c.data[_ntc_ix(c.n, 0)]
+    return c.data[0 if 0 < c.n else _ntc_ix_fail(c.n, 0)]
 
 
 def seqs():

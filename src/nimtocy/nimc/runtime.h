@@ -1800,9 +1800,16 @@ static int __ntc_seq_new(__ntc_seq *dst, Py_ssize_t n, size_t isz) {
   dst->p = p; dst->len = n;
   return 0;
 }
-/* `dst` becomes a copy of `src`'s items, which may be its own. */
+/* `dst` becomes a copy of `src`'s items, which may be its own: in the
+   memory it has, where that holds them, as Nim's. */
 static int __ntc_seq_assign(__ntc_seq *dst, __ntc_seq src, size_t isz) {
   __ntc_seq r = {0};
+  if (dst->p == src.p && dst->len == src.len) return 0;
+  if (dst->p != src.p && src.len <= __NTC_CAP(*dst)) {
+    if (src.len) memcpy(__NTC_ITEMS(char, *dst), __NTC_ITEMS(char, src), (size_t)src.len * isz);
+    dst->len = src.len;
+    return 0;
+  }
   if (__ntc_seq_new(&r, src.len, isz) < 0) return -1;
   if (src.len) memcpy(__NTC_ITEMS(char, r), __NTC_ITEMS(char, src), (size_t)src.len * isz);
   __ntc_seq_move(dst, &r);
