@@ -55,7 +55,7 @@ def _Counter_tick(self: Counter, times: cython.int = 1) -> cython.int:
 
 @cython.cfunc
 def _Counter_seen(self: Counter) -> list:
-    return list(self.items)
+    return self.items
 
 
 @cython.cfunc

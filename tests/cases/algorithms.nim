@@ -10,11 +10,11 @@ proc named(xs: PyObject): PyList {.def.} = sorted(xs, order = SortOrder.Descendi
 proc backward(xs: PyObject): PyList {.def.} = reversed(xs)
 proc backwardList(xs: PyList): PyList {.def.} = xs.reversed
 proc sortedIn(xs: PyList; down: bool): PyList {.def.} =
-  var ys = xs   # (a parameter's list is not changed, as in Nim: a copy)
+  var ys = PyList(xs)   # (a copy: a `PyList` is a reference)
   if down: ys.sort(Descending) else: ys.sort()
-  ys            # (moved: no copy)
-proc sortedOwn(xs: sink PyList): PyList {.def.} =
-  xs.sort()     # (a `sink` one is the proc's own)
+  ys
+proc sortedOwn(xs: PyList): PyList {.def.} =
+  xs.sort()     # (the caller's list, sorted)
   xs
 proc reversedIn(xs: PyList): PyList {.def.} =
   var ys = xs

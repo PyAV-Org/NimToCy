@@ -97,15 +97,15 @@ assert f.kwargLengths(ab=1, c=234) == 21 + 13
 assert f.tagKind(int.from_bytes(b"avc1", "little")) == 1
 assert f.tagKind(int.from_bytes(b"hvc1", "little")) == 2 and f.tagKind(0) == 0
 src, rows = [0], [[5]]
-assert f.copiedList(src, rows) == [0, 2] and src == [0] and rows == [[5]]
-assert f.sameList(src) == src and f.sameList(src) is not src
+assert f.copiedList(src, rows) == [0, 1, 2] and src == [0, 1, 2] and rows == [[5, 3, 4]]
+assert f.sameList(src) is src
 assert f.copiedBytes(bytearray(b"x")) == bytearray(b"x")
 src = [1]
 shelf = f.shelved(src)
-assert src == [1] and shelf.held() == [9, 0]
-assert shelf.held() is shelf.held() and shelf.heldCopy() is not shelf.held()
+assert src == [1, 0] and shelf.held() == [9, 0]
+assert shelf.held() is shelf.held() and shelf.heldCopy() is shelf.held()
 shelf.hold(src)
-assert src == [1, 0] and shelf.held() is src   # Python's call: no copy
+assert src == [1, 0, 0] and shelf.held() is src
 assert list(f.Countdown(3)) == [3, 2, 1]
 assert f.Countdown(4)(2) == 8 and f.Countdown(7) // 2 == 3
 assert format(f.Countdown(1), "x") == "countdown:x"

@@ -120,7 +120,7 @@ def sortedOwn(xs: list):
 
 
 def reversedIn(xs: list):
-    ys = list(xs)
+    ys = xs
     ys.reverse()
     return ys
 
@@ -172,7 +172,7 @@ def scaledSorted(xs: object, k: cython.Py_ssize_t):
 
 
 def lenSortedIn(xs: list):
-    ys = list(xs)
+    ys = xs
     ys.sort(key=_ntc_cmpKey(lambda x, y: byLen(x, y)), reverse=True)
     return ys
 

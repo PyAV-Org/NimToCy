@@ -1068,7 +1068,10 @@ proc resolveType(t: var Translator; n: PNode): CyType =
           "already")
       let inner = t.resolveType(n[1])
       if inner == nil: newPy("object | None") else: orNoneOf(inner)
-    of "seq": listType
+    of "seq":
+      let ty = newPy("list")
+      ty.valueSeq = true
+      ty
     of "set", "Hashset":
       let bits = t.flagSetType(n)
       if bits != nil: bits else: setType
@@ -2909,11 +2912,12 @@ proc isPyKind(ty: CyType; name: string): bool =
     (ty.pyName == name or ty.pyName.startsWith(name & "["))
 
 proc copyKind(ty: CyType): string =
-  ## "list" or "bytearray" for a type Nim holds by value, as a `seq`: what
-  ## a copy of one is made with. "" for any other.
+  ## "list" or "bytearray" for a type Nim holds by value, a `seq` (not a
+  ## `PyList`, a reference): what a copy of one is made with. "" for any
+  ## other.
   let ty = stripConst(ty)
   if ty == nil: ""
-  elif isPyKind(ty, "list"): "list"
+  elif isPyKind(ty, "list") and ty.valueSeq: "list"
   elif ty.kind in {tkPy, tkNamed} and ty.pyName == "bytearray": "bytearray"
   else: ""
 
@@ -4764,13 +4768,14 @@ proc stdCall(t: var Translator; k: string; args: seq[PNode]): (string, int) =
       return (t.exPrec(arg, atomPrec) & "[::-1]", atomPrec)
     return ("list(reversed(" & t.ex(arg) & "))", atomPrec)
   of "sort":
-    t.checkAssignable(arg)   # (as in Nim, a parameter's or a `let`'s is not changed)
+    if copyKind(t.typeOfExpr(arg)).len > 0:
+      t.checkAssignable(arg)   # (as in Nim, a parameter's `seq` is not changed)
     var rev = if t.descending(args): "reverse=True" else: ""
     let c = cmpArg(args, 1)
     if c != nil: rev = "key=" & t.cmpKey(c) & (if rev.len > 0: ", " & rev else: "")
     return (t.exPrec(arg, atomPrec) & ".sort(" & rev & ")", atomPrec)
   of "reverse":
-    t.checkAssignable(arg)
+    if copyKind(t.typeOfExpr(arg)).len > 0: t.checkAssignable(arg)
     return (t.exPrec(arg, atomPrec) & ".reverse()", atomPrec)
   of "issorted":
     let c = cmpArg(args, 1)
@@ -4895,9 +4900,11 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
     of "len":
       if args.len == 0: return ("len(" & t.ex(recv) & ")", atomPrec)
     of "add":
-      if copyKind(t.typeOfExpr(recv)) == "list" and args.len == 1 and
+      if isPyKind(t.typeOfExpr(recv), "list") and args.len == 1 and
           args[0].kind != nkExprEqExpr:
-        t.checkAssignable(recv)
+        # (a `seq` of a parameter or a `let` is not changed; a `PyList`,
+        # a reference, may be)
+        if copyKind(t.typeOfExpr(recv)).len > 0: t.checkAssignable(recv)
         return (t.exPrec(recv, atomPrec) & ".append(" &
           t.copied(args[0], t.ex(args[0])) & ")", atomPrec)
     of "contains":
@@ -6126,9 +6133,9 @@ proc callStmt(t: var Translator; n: PNode; ind: int) =
     if args.len == 2 and t.typeOfExpr(args[0]) == strType:
       t.checkAssignable(args[0])   # a Nim string is a value
       t.emit(ind, t.ex(args[0]) & " += " & t.ex(args[1]))
-    elif args.len == 2 and copyKind(t.typeOfExpr(args[0])) == "list":
+    elif args.len == 2 and isPyKind(t.typeOfExpr(args[0]), "list"):
       # Nim's `add` takes a `sink` item, and changes the list
-      t.checkAssignable(args[0])
+      if copyKind(t.typeOfExpr(args[0])).len > 0: t.checkAssignable(args[0])
       t.emit(ind, t.exPrec(args[0], atomPrec) & ".append(" &
         t.copied(args[1], t.ex(args[1])) & ")")
     else:

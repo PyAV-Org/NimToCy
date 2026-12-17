@@ -289,8 +289,9 @@ class I(int):
 assert m.divModBy(I(5), 2) == ("fd", "md")
 xs = [1, 2]
 assert m.sharedLen(xs) == 5 and xs == [1, 2]
-assert m.changedCopy(xs) == [5, 2, 6] and xs == [1, 2]
-assert m.storedCopy(xs, m.ListBox()) == [1, 2, 7] and xs == [1, 2]
+assert m.changedCopy(xs) is xs and xs == [5, 2, 6]
+xs = [1, 2]
+assert m.storedCopy(xs, m.ListBox()) is xs and xs == [1, 2, 7]
 rows = [[1], [2]]
-assert m.itemChanged(rows) == [9, [2]] and rows == [[1], [2]]
+assert m.itemChanged(rows) is rows and rows == [9, [2]]
 print("fastpaths ok")

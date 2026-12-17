@@ -739,6 +739,8 @@ proc tagKind(tag: cint): cint {.def.} =
 # A list is a value, as a `seq` is: `var b = a`, `b = a` and returning a
 # parameter or a field copy it.
 proc copiedList(a: PyList; rows: PyListOf[PyList]): PyList {.def.} =
+  # (a `PyList` is a reference, as Python's list is: each name holds the
+  # same list)
   var b = a
   b.add 1
   var a = a
@@ -775,8 +777,8 @@ proc shelved(a: PyList): Shelf2 {.def.} =
   result = Shelf2()
   var mine = PyList()
   mine.add 9
-  result.hold(a)      # a parameter: copied
-  result.hold(mine)   # last read: moved
+  result.hold(a)      # a parameter's list: the same one (a reference)
+  result.hold(mine)
 
 # Python's special names: `=x` is `__x__`.
 type Countdown* = ref object of RootObj

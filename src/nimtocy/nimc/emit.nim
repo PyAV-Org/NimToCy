@@ -3687,7 +3687,7 @@ proc needsCopy(e: Emitter; value: PNode; dest: PType): bool =
   ## Whether storing `value` (as a `dest`; nil, as its own type) takes a
   ## copy of it.
   proc copied(t: PType): bool =
-    builtinOf(t) == "list" or isByteArray(t)
+    isByteArray(t)   # (a `PyList` is a reference, as Python's list is)
   if dest != nil and not copied(dest): return false
   var v = value
   while v.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and v.len == 2:

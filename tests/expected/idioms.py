@@ -323,7 +323,6 @@ def dropped(d: dict, key: str, o: object):
 
 
 def droppedFirst(xs: list):
-    xs = list(xs)
     del xs[0]
     del xs[-1]
     return xs

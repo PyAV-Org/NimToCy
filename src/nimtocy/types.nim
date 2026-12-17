@@ -40,6 +40,9 @@ type
       ## bit `1 shl i` of this unsigned integer
     flagNames*: seq[string]   ## and their names, as declared
     flagEnum*: string         ## and E's name
+    valueSeq*: bool
+      ## tkPy: a list that is Nim's `seq[T]`, a value (copied where stored);
+      ## a `PyList` is a reference, as Python's list is
 
 proc prim(c, py: string; isInt = false; isFloat = false): CyType =
   CyType(kind: tkPrim, cName: c, pyName: py, isInt: isInt, isFloat: isFloat)

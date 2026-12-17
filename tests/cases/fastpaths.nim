@@ -262,8 +262,8 @@ proc starred(a: PyObject; rest: varargs[PyObject]): PyTuple {.def.} = (a, rest)
 # `div` and `mod` of an object by a C integer: Python's, rounded down
 proc divModBy(a: PyObject; c: int): PyTuple {.def.} = (a div c, a mod c)
 
-# a list that a parameter or a `let` holds, given to a local that only
-# reads it: shared, where Nim's copy could never be seen; else copied
+# a `PyList` is a reference, as Python's list is: a local, a field or an
+# item that takes one holds the same list
 type ListBox* = ref object
   items: PyList
 proc sharedLen(xs: PyList): int {.def.} =

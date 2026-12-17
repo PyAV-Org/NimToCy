@@ -496,20 +496,20 @@ def sharedLen(xs: list) -> cython.Py_ssize_t:
 
 
 def changedCopy(xs: list):
-    ys = list(xs)
+    ys = xs
     ys[0] = 5
     ys.append(6)
     return ys
 
 
 def storedCopy(xs: list, b: ListBox):
-    ys: list = list(xs)
+    ys: list = xs
     b.items = ys
     b.items.append(7)
-    return list(b.items)
+    return b.items
 
 
 def itemChanged(rows: list):
-    ys = list(rows)
+    ys = rows
     ys[0] = 9
     return ys

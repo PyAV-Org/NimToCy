@@ -96,7 +96,6 @@ def collected(n: cython.Py_ssize_t):
     i: cython.Py_ssize_t
     seen = list()
     def hit(x: object):
-        nonlocal seen
         seen.append(x)
     for i in range(n):
         hit(i * i)

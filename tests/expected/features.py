@@ -599,7 +599,7 @@ def shelfCount(ws: list[Widget]) -> cython.Py_ssize_t:
     result: cython.Py_ssize_t = 0
     w: Widget
     shelf = Shelf()
-    shelf.stock = list(ws)
+    shelf.stock = ws
     for w in shelf:
         w.touch()
     for w in shelf.dirtyOnes():
@@ -884,7 +884,7 @@ def slotOf(n: cython.int):
 
 def rackOf(slots: list[Slot]):
     result: Rack = Rack()
-    result.items = list(slots)
+    result.items = slots
     return result
 
 
@@ -990,11 +990,10 @@ def tagKind(tag: cython.int) -> cython.int:
 
 
 def copiedList(a: list, rows: list[list]):
-    b = list(a)
+    b = a
     b.append(1)
-    a = list(a)
     a.append(2)
-    row = list(rows[0])
+    row = rows[0]
     row.append(3)
     b = row
     b.append(4)
@@ -1003,7 +1002,7 @@ def copiedList(a: list, rows: list[list]):
 
 
 def sameList(a: list):
-    return list(a)
+    return a
 
 
 def copiedBytes(a: bytearray) -> bytearray:
@@ -1043,14 +1042,14 @@ def _Shelf2_held(self: Shelf2 | None) -> list:
 
 @cython.cfunc
 def _Shelf2_heldCopy(self: Shelf2 | None) -> list:
-    return list(self.stock)
+    return self.stock
 
 
 def shelved(a: list):
     result: Shelf2 = Shelf2()
     mine = list()
     mine.append(9)
-    _Shelf2_hold(result, list(a))
+    _Shelf2_hold(result, a)
     _Shelf2_hold(result, mine)
     return result
 
@@ -1494,7 +1493,7 @@ class Roster:
 
 def newRoster(names: list):
     result: Roster = Roster()
-    result.names = list(names)
+    result.names = names
     return result
 
 

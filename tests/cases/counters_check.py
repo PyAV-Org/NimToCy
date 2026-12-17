@@ -35,10 +35,9 @@ assert m.Counter.__name__ == "Counter" and m.Counter.__module__ == "counters"
 before = m.lives()
 cyc = m.Counter()
 cyc.hold(cyc)
-copy = cyc.seen()
-copy.append(1)
-assert cyc.seen() == [cyc]   # (a copy)
-del cyc, copy
+same = cyc.seen()
+assert same is cyc.seen() and same == [cyc]   # (the list itself)
+del cyc, same
 gc.collect()
 assert m.lives() == before, (m.lives(), before)
 del c, f, s

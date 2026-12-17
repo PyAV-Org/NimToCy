@@ -4,8 +4,3 @@ lent_sink.nim(8, 45) Error: `PyList()` has no address: a `lent` result is a loca
 lent_sink.nim(9, 40) Error: `a[0 .. 1]` has no address: a `lent` result is a location (a field or an item of the first parameter), not a new value; return `T` for a copy
 lent_sink.nim(10, 16) Error: `sink T` is a parameter's type: the proc takes the value over
 lent_sink.nim(11, 24) Error: `lent T` is a return type: the proc returns a location its first parameter holds
-lent_sink.nim(15, 3) Error: parameter a is immutable, as in Nim; to change a copy, declare one first: `var a = a`
-lent_sink.nim(16, 3) Error: parameter a is immutable, as in Nim; to change a copy, declare one first: `var a = a`
-lent_sink.nim(17, 4) Error: parameter a is immutable, as in Nim, and so is this part of its value; to change a copy, declare one first: `var a = a`
-lent_sink.nim(18, 8) Error: parameter a is immutable, as in Nim, and so is this part of its value; to change a copy, declare one first: `var a = a`
-lent_sink.nim(20, 3) Error: xs, a `let`, is immutable, as in Nim; to change a copy, declare one first: `var xs = xs`
