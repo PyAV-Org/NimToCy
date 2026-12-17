@@ -34,7 +34,7 @@ def wrapCodecContext(
     hwaccel: HWAccel,
 ) -> CodecContext:
     """Build an av.CodecContext for an existing AVCodecContext."""
-    pyCtx: CodecContext
+    pyCtx: CodecContext = None
     if c_ctx.codec_type == lib.AVMEDIA_TYPE_VIDEO:
         pyCtx = VideoCodecContext()
     else:

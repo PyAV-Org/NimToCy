@@ -8,6 +8,7 @@ import math
 from builtins import print
 from typing import TypeAlias
 from cython.cimports.cpython.memoryview import PyMemoryView_FromObject, PyMemoryView_Check
+from cython.cimports.libc.string import memset
 from cython.cimports.libc.stdbool import bool as c_bool
 from cython.cimports.libc.stdint import int8_t, uint8_t, int16_t, uint16_t, int32_t, uint32_t, int64_t, uint64_t, UINT8_MAX, INT16_MAX, INT32_MIN, INT32_MAX, PTRDIFF_MAX
 from cython.cimports.libc.math import INFINITY, NAN
@@ -95,6 +96,7 @@ def pointDist(
 ) -> cython.double:
     b: Point
     a = Point(x=ax, y=ay)
+    memset(cython.address(b), 0, cython.sizeof(b))
     b.x = bx
     b.y = by
     dx: cython.double = a.x - b.x

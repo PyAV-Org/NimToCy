@@ -43,4 +43,8 @@ assert s.bigShift(40) == 2**40 and s.bigShift64(40) == 2**40
 assert s.allOnes() == 2**64 - 1
 assert s.intLimits() == (2**63 - 1, -2**63)
 assert s.fmodOf(-7.5, 2) == -1.5 and s.fmodOf(7.5, -2) == 1.5
+assert s.zeroes() == [(0, 0.0, 0, 0, 0), (1, 0.0, 0, 1, 0), (2, 0.0, 0, 2, 0),
+                     (3, 0.0)]
+assert s.emptyStarts(False) == (None, "!", [1], [2])
+assert s.emptyStarts(True) == ("set", "set!", [1], [2])
 print("scalars: all checks passed")

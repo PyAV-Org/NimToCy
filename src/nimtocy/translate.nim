@@ -880,6 +880,7 @@ proc anyMember(t: Translator; name: string): Sym =
 proc exprCode(t: var Translator; n: PNode): string
 proc typeOfExpr(t: var Translator; n: PNode): CyType
 proc emit(t: var Translator; ind: int; line: string)
+proc zeroed(t: var Translator; name: string; typ: CyType): string
 proc returning(t: Translator; value: string): string
 proc stdProc(t: var Translator; fname: string; args: seq[PNode]): string
 proc stdType(t: var Translator; k: string; args: seq[PNode]): CyType
@@ -6652,11 +6653,15 @@ proc varSection(t: var Translator; n: PNode; ind: int) =
               if code != rhs: t.fn.noneInit.incl outName
             t.emit(ind, outName & " = " & code)
           elif rhs.len == 0 and typ != nil and "noinit" notin nd.pragmas and
-              (stripConst(typ).kind in {tkPrim, tkPtr, tkNamed} or isCSeq(typ)):
-            # Nim zeroes it, each time; Cython leaves a C local as it was
-            # (cast for a named type: a C enum takes no `0`)
+              (stripConst(typ).kind in {tkPrim, tkPtr, tkNamed, tkArray, tkPy,
+                tkClass} or isCSeq(typ)):
+            # Nim zeroes it, each time; Cython leaves a C local as it was,
+            # and a Python one unbound (cast for a named type: a C enum
+            # takes no `0`)
             let dv = defaultValue(typ)
-            if dv.len > 0:
+            let z = t.zeroed(outName, typ)
+            if z.len > 0: t.emit(ind, z)
+            elif dv.len > 0:
               t.emit(ind, outName & " = " & (if stripConst(typ).kind == tkNamed:
                 "cython.cast(" & pyAnn(stripConst(typ)) & ", " & dv & ")" else: dv))
         else:
@@ -6673,6 +6678,19 @@ proc varSection(t: var Translator; n: PNode; ind: int) =
               (if rhs.len > 0: ", " & rhs else: "") & ")")
     else:
       t.fail(d, "unsupported declaration: " & $d.kind)
+
+proc zeroed(t: var Translator; name: string; typ: CyType): string =
+  ## The statement that zeroes `name`, a struct or an array, as Nim starts
+  ## every variable: "" of any other type.
+  let s = stripConst(typ)
+  if s == nil: return ""
+  var struct = s.kind == tkArray
+  if s.kind == tkNamed and not s.isInt and not s.isFloat:
+    let ti = t.typeInfoOf(s)
+    struct = ti != nil and ti.kind == okStruct
+  if not struct: return ""
+  t.twinImports.mgetOrPut("libc.string", initOrderedSet[string]()).incl "memset"
+  "memset(cython.address(" & name & "), 0, cython.sizeof(" & name & "))"
 
 proc loopVar(t: var Translator; n: PNode; typ: CyType): string =
   ## A loop variable: new in the loop's scope, as in Nim, and immutable.
@@ -8253,6 +8271,8 @@ proc emitProc(t: var Translator; info: ProcInfo; ind: int) =
     let dv = defaultValue(info.ret)
     t.emit(ind + 1, "result: " & pyAnn(info.ret) &
       (if dv.len > 0: " = " & dv else: ""))
+    let z = t.zeroed("result", info.ret)
+    if z.len > 0: t.emit(ind + 1, z)
   for h in t.fn.decls:
     if h.typ == nil or h.name in folded: continue
     if stripConst(h.typ).kind == tkArray:

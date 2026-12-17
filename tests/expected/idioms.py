@@ -14,6 +14,7 @@ from cython.cimports.libc.stdlib import malloc, free
 from cython.cimports.libc.stdio import SEEK_SET, SEEK_CUR, SEEK_END
 from cython.cimports.cpython.unicode import PyUnicode_AsUTF8AndSize
 from cython.cimports.cpython.bytes import PyBytes_AsString
+from cython.cimports.libc.string import memset
 from cython.cimports.libc.stdbool import bool as c_bool
 from cython.cimports.libc.stdint import uint8_t, int64_t, uint64_t
 from cython.cimports.libc.limits import INT_MAX
@@ -106,6 +107,7 @@ def magic():
 
 def stored(b: Box) -> cython.int:
     raw: Raw
+    memset(cython.address(raw), 0, cython.sizeof(raw))
     p: cython.pointer[cython.int] = cython.address(raw.values[0])
     p[2] = 7
     raw.values[1] = p[2] + 1
@@ -156,8 +158,8 @@ def split(key: str):
 
 
 def swapped(pair: object):
-    a: object
-    b: object
+    a: object = None
+    b: object = None
     (a, b) = pair
     return (b, a)
 
@@ -193,6 +195,7 @@ def nameOf():
 
 def listed():
     raw: Raw
+    memset(cython.address(raw), 0, cython.sizeof(raw))
     raw.values[1] = 0
     raw.values[2] = 5
     result: list = list()
@@ -573,7 +576,7 @@ def waitedFree(flag: object, spins: cython.Py_ssize_t) -> c_bool:
 
 
 def gilTaken(n: cython.int):
-    got: list
+    got: list = []
     k: cython.int
     with cython.nogil:
         k = n * 2

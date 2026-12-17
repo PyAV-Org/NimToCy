@@ -2,6 +2,7 @@
 """C's structs, enums and constants, and loops, called from Python."""
 
 import cython
+from cython.cimports.libc.string import memset
 
 
 limit = 10
@@ -65,6 +66,7 @@ def sumRow() -> cython.int:
     i: cython.Py_ssize_t
     _i0: cython.Py_ssize_t
     p: Pt
+    memset(cython.address(row), 0, cython.sizeof(row))
     for i in range(3):
         row[i].x = cython.cast(cython.int, i)
         row[i].y = cython.cast(cython.int, i * i)

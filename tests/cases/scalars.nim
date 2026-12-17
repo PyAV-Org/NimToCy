@@ -59,3 +59,36 @@ proc bigShift64*(n: int): int64 {.def.} = 1'i64 shl n
 proc allOnes*(): uint64 {.def.} = 0xFFFFFFFFFFFFFFFF'u64
 proc intLimits*(): PyTuple {.def.} = (high(int), low(int))
 proc fmodOf*(a, b: float): float {.def.} = a mod b
+
+# Nim's variables start zeroed, each time: a struct, an array, a struct
+# result; and an object's is None, a string's "", a seq's and a list's empty
+type Pair = object
+  a: int
+  b: float
+
+proc zeroStruct(): Pair =
+  result.a = 3
+
+proc zeroes*(): PyList {.def.} =
+  result = PyList()
+  for i in 0 ..< 3:
+    var p: Pair
+    var arr: array[3, int32]
+    p.a += i
+    arr[1] += int32(i)
+    result.add (p.a, p.b, arr[0], arr[1], arr[2])
+  let r = zeroStruct()
+  result.add (r.a, r.b)
+
+proc emptyStarts*(c: bool): PyTuple {.def.} =
+  var o: PyObject
+  var s: string
+  var xs: seq[PyObject]
+  var l: PyList
+  if c:
+    o = "set"
+    s = "set"
+  s &= "!"
+  xs.add 1
+  l.add 2
+  (o, s, xs, l)

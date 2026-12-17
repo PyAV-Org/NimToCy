@@ -2,6 +2,7 @@
 """Procs of C's numbers, called from Python."""
 
 import cython
+from cython.cimports.libc.string import memset
 from cython.cimports.libc.stdbool import bool as c_bool
 from cython.cimports.libc.stdint import int8_t, uint8_t, int16_t, uint16_t, int32_t, uint32_t, int64_t, uint64_t, PTRDIFF_MIN, PTRDIFF_MAX
 
@@ -111,3 +112,41 @@ def intLimits():
 
 def fmodOf(a: cython.double, b: cython.double) -> cython.double:
     return cython.cmod(a, b)
+
+
+@cython.cfunc
+def zeroStruct() -> Pair:
+    result: Pair
+    memset(cython.address(result), 0, cython.sizeof(result))
+    result.a = 3
+    return result
+
+
+def zeroes():
+    result: list = list()
+    i: cython.Py_ssize_t
+    p: Pair
+    arr = cython.declare(int32_t[3])
+    for i in range(3):
+        memset(cython.address(p), 0, cython.sizeof(p))
+        memset(cython.address(arr), 0, cython.sizeof(arr))
+        p.a += i
+        arr[1] += cython.cast(int32_t, i)
+        result.append((p.a, p.b, arr[0], arr[1], arr[2]))
+    r: Pair = zeroStruct()
+    result.append((r.a, r.b))
+    return result
+
+
+def emptyStarts(c: c_bool):
+    o: object = None
+    s: str = ""
+    xs: list = []
+    l: list = []
+    if c:
+        o = "set"
+        s = "set"
+    s += "!"
+    xs.append(1)
+    l.append(2)
+    return (o, s, xs, l)

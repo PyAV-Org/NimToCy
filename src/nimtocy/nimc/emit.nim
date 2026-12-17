@@ -924,6 +924,7 @@ proc backwardsOf(n: PNode): PNode =
 proc dotBefore(e: Emitter; n: PNode): bool
 proc obj(e: var Emitter; n: PNode): string
 proc classObj(e: var Emitter; t: PType; n: PNode): string
+proc localDefault(e: var Emitter; t: PType; n: PNode): string
 proc setObj(e: var Emitter; dst, c: string)
 proc branches(e: var Emitter; n: PNode; each: proc (e: var Emitter; b: PNode))
 proc sourceName(e: Emitter; name: string): string
@@ -4119,7 +4120,7 @@ proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
   if s.id in e.envField:
     # (one that closures share: its env's field, declared there)
     if isPy(s.typ):
-      if value == nil or value.kind == nkEmpty: e.setObj(name, "Py_None")
+      if value == nil or value.kind == nkEmpty: e.setObj(name, e.localDefault(s.typ, n))
       else: e.assignInto(name, s.typ, value)
     elif value == nil or value.kind == nkEmpty:
       e.ln "memset(&" & name & ", 0, sizeof(" & name & "));"
@@ -4133,7 +4134,7 @@ proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
         (e.fn.resultSym == nil or s.id != e.fn.resultSym.id):
       e.fn.decls.add "PyObject *" & name & " = NULL;"
       e.fn.objVars.add name
-    if value == nil or value.kind == nkEmpty: e.setObj(name, "Py_None")
+    if value == nil or value.kind == nkEmpty: e.setObj(name, e.localDefault(s.typ, n))
     else: e.assignInto(name, s.typ, value)
     return
   if s.kind == skLet and t.kind == tyTuple and value != nil:
@@ -5948,10 +5949,17 @@ proc settle*(run: Run) =
 proc defaultObj(e: var Emitter; t: PType; n: PNode): string =
   ## What a `result` of objects starts as, as the translator has it (see
   ## `defaultValue`): Nim's containers and strings start empty.
+  if t.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind == tySequence:
+    return e.objTmp("PyList_New(0)", n)   # (a `seq` of objects: a list)
   case builtinOf(t)
   of "str": e.konst('s', "")
   of "list", "dict", "set": e.made(n, t)
   else: "Py_None"
+
+proc localDefault(e: var Emitter; t: PType; n: PNode): string =
+  ## What a variable of objects declared with no value starts as: Nim's
+  ## string and containers empty, as `defaultObj`'s (but `OrNone[T]`'s nil).
+  if typeToString(t).startsWith("OrNone"): "Py_None" else: e.defaultObj(t, n)
 
 proc assignsFirst(body: PNode; sym: PSym): bool =
   ## Whether a body's first statement gives `sym` its value.
