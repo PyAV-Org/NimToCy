@@ -6450,14 +6450,20 @@ proc varSection(t: var Translator; n: PNode; ind: int) =
             vt.elems.allIt(it != nil and it.kind != tkPy and it.kind != tkVoid and
               t.spellable(it)):
           items = vt.elems
-      var names: seq[string]
-      for i, it in d.sons[0..^3]:
-        let ty = if items.len > 0: items[i] else: nil
-        let name = if t.fn.active: t.declareLocal(identText(it), ty).outName
-                   else: t.declareModule(identText(it), nil)
+      proc target(t: var Translator; it: PNode; ty: CyType): string =
+        if it.kind in {nkVarTuple, nkTupleConstr, nkPar}:
+          # (`let (a, (b, c)) = x`: a nested pattern, Python's too)
+          var inner: seq[string]
+          for x in it:
+            if x.kind != nkEmpty: inner.add t.target(x, nil)
+          return "(" & inner.join(", ") & ")"
+        result = if t.fn.active: t.declareLocal(identText(it), ty).outName
+                 else: t.declareModule(identText(it), nil)
         if n.kind == nkLetSection and t.fn.active:
           t.scopes[^1][norm(identText(it))].immutable = "a `let`"
-        names.add name
+      var names: seq[string]
+      for i, it in d.sons[0..^3]:
+        names.add t.target(it, if items.len > 0: items[i] else: nil)
       t.emit(ind, names.join(", ") & " = " & t.ex(value))
     of nkIdentDefs, nkConstDef:
       let declared = d[^2].kind != nkEmpty

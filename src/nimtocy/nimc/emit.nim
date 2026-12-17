@@ -431,6 +431,18 @@ proc isOutVar(t: PType): bool =
   ## variable, a `PyObject **`, which owns its reference.
   t != nil and t.kind == tyVar and isPy(t.elementType)
 
+proc pyItems(t: PType; at = ""): seq[string] =
+  ## The objects of a C tuple of type `t`, by their paths in its struct
+  ## (`.f0`, `.f1.f0`). A tuple that a variable holds owns them; one that
+  ## an expression gives (a call's, an object's converted) is held until
+  ## the statement ends; a tuple's literal lends its items.
+  if t == nil or isPy(t): return
+  let tt = t.skipTypes(abstractRange + {tyGenericInst, tyAlias})
+  if tt.kind != tyTuple: return
+  for i in 0 ..< tt.kidsLen:
+    if isPy(tt[i]): result.add at & ".f" & $i
+    else: result.add pyItems(tt[i], at & ".f" & $i)
+
 proc isCSeq(t: PType): bool =
   ## Whether `t` is Nim's `seq` of C values (past `var`): a `__ntc_seq`.
   if t == nil or isPy(t): return false
@@ -765,7 +777,7 @@ proc pop(e: var Emitter) =
   ## The end of a statement: its temporaries' objects are given back.
   for t in e.fn.scopes.pop:
     e.ln "Py_CLEAR(" & t & ");"
-    e.fn.freeObj.add t
+    if '.' notin t: e.fn.freeObj.add t   # (not a tuple's item: see `tupleTmp`)
 
 proc objTmp(e: var Emitter; code: string; n: PNode): string =
   ## A new reference that `code` gives (NULL when it raised), held until the
@@ -783,6 +795,57 @@ proc heldTmp(e: var Emitter; r: string): string =
   e.fn.scopes[^1].add r
   for t in e.fn.touched.mitems: t.add r
   r
+
+proc tupleTmp(e: var Emitter; t: PType; code: string; n: PNode): string =
+  ## A tuple of objects that `code` gives, new references (a call's
+  ## result): held until the statement ends, as `objTmp`'s object is.
+  inc e.fn.tmps
+  result = "__ntc_tt" & $e.fn.tmps
+  e.fn.decls.add e.cType(t, n) & " " & result & " = {0};"
+  if code.len > 0: e.ln result & " = " & code & ";"
+  for p in pyItems(t):
+    e.fn.objVars.add result & p   # (and as the function ends, if it raised)
+    e.fn.scopes[^1].add result & p
+    for x in e.fn.touched.mitems: x.add result & p
+
+proc tupleLocal(e: var Emitter; name: string; t: PType; n: PNode; owns = true) =
+  ## A variable of a tuple of objects, declared first, zeroed: it owns them,
+  ## and gives them back as the function ends (but the result, which its
+  ## caller takes).
+  if name & pyItems(t)[0] in e.fn.objVars: return
+  if name notin e.fn.seqDecl:
+    e.fn.seqDecl.incl name
+    e.fn.decls.add e.cType(t, n) & " " & name & " = {0};"
+  if owns:
+    for p in pyItems(t): e.fn.objVars.add name & p
+
+proc copyTuple(e: var Emitter; dst, src: string; t: PType; n: PNode) =
+  ## `dst = src`, of a tuple of objects: `dst` takes references of its own,
+  ## then gives back its old ones. A tuple the statement holds (see
+  ## `tupleTmp`) is taken over instead.
+  let ps = pyItems(t)
+  let ct = e.cType(t, n)
+  var held = true
+  for p in ps:
+    if e.fn.scopes[^1].find(src & p) < 0: held = false
+  e.ln "{ " & ct & " __ntc_tn = " & src & ", __ntc_to = " & dst & ";"
+  if held and src != dst:
+    for p in ps:
+      e.fn.scopes[^1].delete e.fn.scopes[^1].find(src & p)
+      e.ln "  " & src & p & " = NULL;"
+  else:
+    for p in ps: e.ln "  Py_XINCREF(__ntc_tn" & p & ");"
+  e.ln "  " & dst & " = __ntc_tn;"
+  for p in ps: e.ln "  Py_XDECREF(__ntc_to" & p & ");"
+  e.ln "}"
+
+proc unboxTuple(e: var Emitter; t: PType; o, dst, fail: string; n: PNode): string
+proc clearTuple(e: var Emitter; dst: string; t: PType; n: PNode) =
+  ## `dst`, a tuple of objects, zeroed: its old ones given back.
+  e.ln "{ " & e.cType(t, n) & " __ntc_to = " & dst & ";"
+  e.ln "  memset(&" & dst & ", 0, sizeof(" & dst & "));"
+  for p in pyItems(t): e.ln "  Py_XDECREF(__ntc_to" & p & ");"
+  e.ln "}"
 
 proc capture(e: var Emitter; body: proc (e: var Emitter): string):
     (seq[string], string) =
@@ -1138,10 +1201,15 @@ proc obj(e: var Emitter; n: PNode): string =
 
 proc unboxed(e: var Emitter; t: PType; o: string; n: PNode): string =
   ## The object `o` as a C value of `t`, converted as Cython converts it.
+  ## (A tuple's objects are `o`'s items, lent by it.)
   result = e.cVar(e.cType(t, n))
   e.ln e.unbox(t, o, result, e.failGoto(n), n)
 
 proc castTo(e: var Emitter; t: PType; c: string; n: PNode): string =
+  # (a struct, a tuple's: C has no cast of one, as MSVC holds, but Nim's
+  # conversions of one are to its own type)
+  if t != nil and t.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind == tyTuple:
+    return c
   "((" & e.cType(t, n) & ")(" & c & "))"
 
 proc isUnsigned(t: PType): bool =
@@ -3414,8 +3482,13 @@ proc resultOf(e: var Emitter; call: string; s: PSym; n: PNode): string =
     e.ln "{ __ntc_seq __r = " & call & "; __ntc_seq_move(&" & r & ", &__r); }"
     if s.id in e.fallible: e.chk("PyErr_Occurred()", n)
     return r
-  if s.id notin e.fallible: return call
   let ret = s.typ.returnType
+  if pyItems(ret).len > 0:
+    # (a tuple of objects, which its caller holds until the statement ends)
+    let r = e.tupleTmp(ret, call, n)
+    if s.id in e.fallible: e.chk("PyErr_Occurred()", n)
+    return r
+  if s.id notin e.fallible: return call
   if isPy(ret): e.objTmp(call, n)
   elif ret.isVoid:
     e.chk(call & " < 0", n)
@@ -3775,19 +3848,8 @@ proc expr(e: var Emitter; n: PNode): string =
     var items: seq[string]
     for it in n:
       let v = if it.kind == nkExprColonExpr: it[1] else: it
-      var c = e.expr(v)
-      var src = v
-      while src.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and src.len == 2:
-        src = src[1]
-      let rebindable = src.kind in {nkHiddenDeref, nkDerefExpr, nkDotExpr,
-          nkCheckedFieldExpr, nkBracketExpr} or src.kind == nkSym and
-        src.sym.kind in {skParam, skVar, skLet, skForVar, skResult, skTemp}
-      if isPy(v.typ) and not isPy(n.typ) and rebindable:
-        # (an object of a C tuple: held by the function, so that it outlives
-        # what it was read from, as `(a, b) = (b, a)` rebinds `a` first)
-        let h = e.objVar
-        e.ln "__NTC_SET(" & h & ", Py_XNewRef(" & c & "));"
-        c = h
+      let c = e.expr(v)
+      # (lent: a variable that holds the tuple takes references of its own)
       items.add c
     "((" & e.cType(n.typ, n) & "){" & items.join(", ") & "})"
   of nkBracket:
@@ -3993,9 +4055,10 @@ proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
     # (`let (a, b) = obj`, which Nim reads from a tuple: Python's unpacking,
     # of exactly as many items, each held by the tuple to the end)
     let k = t.kidsLen
-    if name & ".f0" notin e.fn.objVars:
+    if pyItems(t).len > 0: e.tupleLocal(name, s.typ, n)
+    elif name notin e.fn.seqDecl:
+      e.fn.seqDecl.incl name
       e.fn.decls.add e.cType(t, n) & " " & name & " = {0};"
-      for i in 0 ..< k: e.fn.objVars.add name & ".f" & $i
     inc e.fn.tmps
     let u = "__ntc_u" & $e.fn.tmps
     e.ln "{ PyObject *" & u & "[" & $k & "];"
@@ -4003,7 +4066,13 @@ proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
     e.push
     e.chk("__ntc_unpack(" & e.obj(value[1]) & ", " & $k & ", " & u & ") < 0", n)
     e.pop
-    for i in 0 ..< k: e.ln "__NTC_SET(" & name & ".f" & $i & ", " & u & "[" & $i & "]);"
+    for i in 0 ..< k:
+      let f = name & ".f" & $i
+      if isPy(t[i]): e.ln "__NTC_SET(" & f & ", " & u & "[" & $i & "]);"
+      else:
+        # (a C item: converted, its object given back)
+        e.ln "{ int __r = 0; " & e.unboxTuple(t[i], u & "[" & $i & "]", f, "__r = -1", n) &
+          " Py_DECREF(" & u & "[" & $i & "]); if (__r < 0) " & e.failGoto(n) & " }"
     dec e.fn.ind
     e.ln "}"
     return
@@ -4052,6 +4121,16 @@ proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
   if s.kind == skLet and t.kind == tyTuple and value != nil:
     let k = e.constTuple(value)
     if k.len > 0: e.fn.constTuples[s.id] = k
+  if pyItems(t).len > 0 and s.id notin e.fn.constTuples:
+    # (a tuple of objects: they are its own; but a `let` of literals', the
+    # module's constants, lent)
+    if s.id in e.envField:
+      e.fail(n, "a tuple of objects that a closure shares is not done yet")
+    e.tupleLocal(name, s.typ, n,
+      owns = e.fn.resultSym == nil or s.id != e.fn.resultSym.id)
+    if value == nil or value.kind == nkEmpty: e.clearTuple(name, s.typ, n)
+    else: e.assignInto(name, s.typ, value)
+    return
   if value == nil or value.kind == nkEmpty:
     # Nim's variables start out zeroed
     if t.kind in {tyArray, tyObject, tyTuple}: e.ln e.hoist(e.decl(s.typ, name, n), "{0}")
@@ -4289,6 +4368,8 @@ proc assignInto(e: var Emitter; dst: string; t: PType; src: PNode) =
       e.ln "memcpy(" & dst & ", " & e.expr(src) & ", sizeof(" & dst & "));"
     elif isCSeq(t):
       e.seqAssign(dst, t, src)
+    elif pyItems(t).len > 0:
+      e.copyTuple(dst, e.expr(src), t, src)
     elif isPy(t):
       let c = e.stored(src, t)
       let k = e.fn.scopes[^1].find(c)
@@ -4607,6 +4688,11 @@ proc assignPattern(e: var Emitter; o: string; pats: seq[PNode]; n: PNode) =
       let h = e.ownedLocal(v)
       e.ln "__NTC_SET(" & h & ", " & o & ");"
       e.checked(h, v.typ, n)
+    elif pyItems(v.typ).len > 0:
+      # (a tuple of objects: references of its own, as `o` goes)
+      e.tupleLocal(e.localName(v), v.typ, n)
+      e.ln "{ int __r = 0; " & e.unboxTuple(v.typ, o, e.localName(v), "__r = -1", n) &
+        " Py_DECREF(" & o & "); if (__r < 0) " & e.failGoto(n) & " }"
     else:
       e.ln e.hoist(e.decl(v.typ, e.localName(v), n), "")
       e.ln "{ int __r = 0; " & e.unbox(v.typ, o, e.localName(v), "__r = -1", n) &
@@ -5480,6 +5566,11 @@ proc stmt0(e: var Emitter; n: PNode) =
             e.ln "Py_DECREF(" & u & "[" & $i & "]);"
           elif isPy(v.typ):
             e.ln "__NTC_SET(" & e.ownedLocal(v) & ", " & u & "[" & $i & "]);"
+          elif pyItems(v.typ).len > 0:
+            e.tupleLocal(e.localName(v), v.typ, d)
+            e.ln "{ int __r = 0; " & e.unboxTuple(v.typ, u & "[" & $i & "]", e.localName(v),
+              "__r = -1", d) & " Py_DECREF(" & u & "[" & $i & "]); if (__r < 0) " &
+              e.failGoto(d) & " }"
           else:
             e.ln e.hoist(e.decl(v.typ, e.localName(v), d), "")
             e.ln "{ int __r = 0; " & e.unbox(v.typ, u & "[" & $i & "]", e.localName(v),
@@ -5500,7 +5591,13 @@ proc stmt0(e: var Emitter; n: PNode) =
           if d[i].kind != nkSym: e.fail(d, "a tuple's item into no symbol")
           let v = d[i].sym
           if v.name.s == "_": continue
-          e.ln e.hoist(e.decl(v.typ, e.localName(v), d), t & ".f" & $i)
+          if isPy(v.typ):
+            # (the value's item, lent: the variable's own reference)
+            e.ln "__NTC_SET(" & e.ownedLocal(v) & ", Py_XNewRef(" & t & ".f" & $i & "));"
+          elif pyItems(v.typ).len > 0:
+            e.tupleLocal(e.localName(v), v.typ, d)
+            e.copyTuple(e.localName(v), t & ".f" & $i, v.typ, d)
+          else: e.ln e.hoist(e.decl(v.typ, e.localName(v), d), t & ".f" & $i)
         continue
       if d.kind != nkIdentDefs or d.len != 3:
         e.fail(d, "unpacking in a declaration is not done yet")
@@ -5715,6 +5812,8 @@ proc touchesPython(n: PNode): bool =
       n.kind == nkSym and n.sym.kind in {skParam, skVar, skLet, skResult,
         skForVar, skTemp, skConst} and isPy(n.sym.typ):
     return true
+  if n.typ != nil and n.kind != nkType and pyItems(n.typ).len > 0:
+    return true   # (a tuple of objects)
   if n.typ != nil and isCSeq(n.typ) and n.kind != nkType or
       n.kind == nkSym and n.sym.kind in {skParam, skVar, skLet, skResult,
         skForVar, skTemp} and isCSeq(n.sym.typ):
@@ -6008,7 +6107,7 @@ proc overrideCheck(e: var Emitter; s: PSym) =
     if isPy(ret):
       e.checked(r, ret, s.ast)
       e.ln "__NTC_SET(" & res & ", Py_NewRef(" & r & "));"
-    else: e.ln e.unbox(ret, r, res, e.failGoto(s.ast), s.ast)
+    else: e.ln e.unboxTuple(ret, r, res, e.failGoto(s.ast), s.ast)
   e.ln "goto __ntc_Lend;"
   dec e.fn.ind
   e.ln "}"
@@ -6215,7 +6314,7 @@ proc tupleHelpers(e: var Emitter; t: PType; n: PNode): string =
     "  if (__ntc_ctuple_check(o, " & $k & ") < 0) return -1;"]
   for i in 0 ..< k:
     if isPy(tt[i]):
-      u.add "  out->f" & $i & " = Py_NewRef(PyTuple_GetItem(o, " & $i & "));"
+      u.add "  out->f" & $i & " = PyTuple_GetItem(o, " & $i & ");   /* (lent by o) */"
     else:
       u.add "  " & e.unbox(tt[i], "PyTuple_GetItem(o, " & $i & ")", "out->f" & $i,
         "return -1", n)
@@ -6299,6 +6398,18 @@ proc box(e: var Emitter; t: PType; c: string; n: PNode): string =
       return (if e.run.cStringUtf8: "PyUnicode_FromString((const char *)"
               else: "PyBytes_FromString((const char *)") & c & ")"
     e.fail(n, "a `" & typeToString(t) & "` for Python is not done yet")
+
+proc unboxTuple(e: var Emitter; t: PType; o, dst, fail: string; n: PNode): string =
+  ## `o` converted into `dst`, a variable that owns a tuple's objects (see
+  ## `tupleLocal`): references of its own, its old ones given back.
+  if pyItems(t).len == 0: return e.unbox(t, o, dst, fail, n)
+  let ct = e.cType(t, n)
+  var s = "{ " & ct & " __ntc_tn, __ntc_to = " & dst & "; " &
+    e.unbox(t, o, "__ntc_tn", fail, n)
+  for p in pyItems(t): s.add " Py_XINCREF(__ntc_tn" & p & ");"
+  s.add " " & dst & " = __ntc_tn;"
+  for p in pyItems(t): s.add " Py_XDECREF(__ntc_to" & p & ");"
+  s & " }"
 
 proc unbox(e: var Emitter; t: PType; o, dst, fail: string; n: PNode): string =
   ## The statement that converts the object `o` to `dst`, as Cython does,
@@ -6493,12 +6604,15 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
     body.add "  __ntc_res = " & call & ";"   # (a generator's maker: its object)
   else:
     body.add "  { " & e.decl(ret, "__ntc_r", s.ast) & " = " & call & ";"
+    # (a tuple of objects: its references, the proc's result's, given back)
+    var drop = ""
+    for p in pyItems(ret): drop.add " Py_XDECREF(__ntc_r" & p & ");"
     if fallible:
       body.add "    if (" & (case kindOf(ret)
         of kInt, kFloat: "__ntc_r == " & e.castTo(ret, "-1", s.ast) & " && PyErr_Occurred()"
-        else: "PyErr_Occurred()") & ") goto __ntc_Ldone;"
+        else: "PyErr_Occurred()") & ") {" & drop & " goto __ntc_Ldone; }"
     body.add "    __ntc_res = " & e.box(ret, "__ntc_r", s.ast) & ";" &
-      (if isCSeq(ret): " __ntc_seq_free(&__ntc_r);" else: "") & " }"
+      (if isCSeq(ret): " __ntc_seq_free(&__ntc_r);" else: "") & drop & " }"
   body.add "  goto __ntc_Ldone;"
   body.add "  __ntc_Lerr:;"
   body.add "  __ntc_traceback(" & cstr(pyMethodName(s)) & ", " & line & ");"
