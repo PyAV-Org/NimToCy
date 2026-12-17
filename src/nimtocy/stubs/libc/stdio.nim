@@ -17,3 +17,21 @@ proc fclose*(stream: ptr FILE): cint {.discardable.} = discard
 proc fflush*(stream: ptr FILE): cint {.discardable.} = discard
 proc fread*(p: pointer; size, count: csize_t; stream: ptr FILE): csize_t = discard
 proc fwrite*(p: pointer; size, count: csize_t; stream: ptr FILE): csize_t {.discardable.} = discard
+proc sprintf*(buf: ptr cchar; format: cstring): cint {.varargs, discardable,
+  importc, nodecl.}
+proc sscanf*(s: cstring; format: cstring): cint {.varargs, discardable,
+  importc, nodecl.}
+proc fputc*(c: cint; stream: ptr FILE): cint {.discardable.} = discard
+proc putchar*(c: cint): cint {.discardable.} = discard
+proc fseek*(stream: ptr FILE; offset: clong; whence: cint): cint {.discardable.} = discard
+proc ftell*(stream: ptr FILE): clong = discard
+proc feof*(stream: ptr FILE): cint = discard
+proc ferror*(stream: ptr FILE): cint = discard
+proc perror*(s: cstring) = discard
+
+# (C's: a back end must not fold them)
+let
+  EOF* {.importc, header: "<stdio.h>".}: cint
+  SEEK_SET* {.importc, header: "<stdio.h>".}: cint
+  SEEK_CUR* {.importc, header: "<stdio.h>".}: cint
+  SEEK_END* {.importc, header: "<stdio.h>".}: cint

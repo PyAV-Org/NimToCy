@@ -116,6 +116,7 @@ The example is [`examples/codec_context.nim`](examples/codec_context.nim), and i
 | `type X = ref object [of B]` | `cdef class X(B)` | `@cython.cclass class X(B)` |
 | `type X = object` | `cdef struct X` | used via the `.pxd` |
 | `type X = enum` | `cdef enum X` | |
+| `type X {.size: 1.} = enum` | `cdef enum:` of its values and `ctypedef unsigned char X` | Kept in that many bytes, as Nim keeps it, so a struct with one has C's layout (`{.size: 2.}` `unsigned short`, `8` `unsigned long long`, signed where a value is negative; `4` stays C's enum) |
 | `set[E]`, `E` an enum of the module's (no explicit values, at most 64 members) | a bit set, as in Nim: `uint8_t` for up to 8 members, then `uint16_t`, `uint32_t`, `uint64_t` | the same. `s.incl a` is `s \|= 1`, `s.excl a` is `s &= ~1`, `a in s` is `(s & 1) != 0`, `{a, b}` is `3`, `{}` is `0`; `+`, `*`, `-` are `\|`, `&`, `& ~` |
 | `type X = cint` | `ctypedef int X` | |
 

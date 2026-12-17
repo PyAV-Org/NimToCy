@@ -56,3 +56,23 @@ proc names*(k: cint): PyTuple {.def.} =
   ($p, $Shade(k + 2), ord(p), ord(light))
 
 proc echoed*(): PyStr {.def.} = $Exec & "/" & $mid
+
+# `{.size.}`: an enum kept in that many bytes, as Nim's C keeps it (a
+# struct of one has C's layout: DLPack's `DLDataType`)
+type Code* {.size: 1.} = enum
+  cA = 0, cB = 1, cC = 7
+type Wide* {.size: sizeof(int16).} = enum
+  wA, wB
+type DType* = object
+  code*: Code
+  bits*: uint8
+  w*: Wide
+
+proc isB(d: DType): bool = d.code == cB
+
+proc sizes*(): PyTuple {.def.} = (sizeof(Code), sizeof(DType), sizeof(Wide))
+
+proc dtype*(k: cint): PyTuple {.def.} =
+  let c = if k == 1: cB elif k == 7: cC else: cA
+  var d = DType(code: c, bits: 3, w: wB)
+  (isB(d), $d.code, ord(d.code), int(d.bits), $d.w)

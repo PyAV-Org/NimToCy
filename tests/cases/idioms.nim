@@ -3,6 +3,7 @@
 ## class, C strings of Python's, and the C functions Cython declares.
 from libc/string import strlen, memcpy
 from libc/stdlib import malloc, free
+from libc/stdio import SEEK_SET, SEEK_CUR, SEEK_END
 from cpython/unicode import PyUnicode_AsUTF8AndSize
 from cpython/bytes import PyBytes_AsString
 from py/typing import Literal, get_args
@@ -505,3 +506,7 @@ proc earlyOut*(): int {.def.} =
 proc unsetMood*(): cint {.def.} =
   var m: Mood
   result = (if m == Mood.low: 1 else: 2)
+
+# libc's constants: C's, as its header has them
+proc whence*(k: cint): cint {.def.} =
+  if k == 0: SEEK_SET elif k == 1: SEEK_CUR else: SEEK_END

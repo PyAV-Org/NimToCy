@@ -11,6 +11,7 @@ from decimal import Decimal
 from dataclasses import dataclass
 from cython.cimports.libc.string import strlen, memcpy
 from cython.cimports.libc.stdlib import malloc, free
+from cython.cimports.libc.stdio import SEEK_SET, SEEK_CUR, SEEK_END
 from cython.cimports.cpython.unicode import PyUnicode_AsUTF8AndSize
 from cython.cimports.cpython.bytes import PyBytes_AsString
 from cython.cimports.libc.stdbool import bool as c_bool
@@ -681,3 +682,12 @@ def unsetMood() -> cython.int:
     m: Mood = cython.cast(Mood, 0)
     result: cython.int = 1 if m == Mood.low else 2
     return result
+
+
+def whence(k: cython.int) -> cython.int:
+    if k == 0:
+        return SEEK_SET
+    elif k == 1:
+        return SEEK_CUR
+    else:
+        return SEEK_END

@@ -145,6 +145,8 @@ type
     exported: bool         ## `Name*`: declared in the .pxd
     pyclass: bool          ## `{.pyclass.}`: a plain Python class
     final, anonymous, cpdefEnum, incomplete: bool
+    storage: string        ## an enum's `{.size.}`: the C integer it is kept
+                           ## in (its values a nameless `cdef enum`); ""
     noGcClear: bool        ## `@cython.no_gc_clear`: the GC leaves its fields
     pragmas: seq[PNode]    ## the type's own pragma list, in order
     fieldDocs: Table[string, string]
@@ -1583,6 +1585,41 @@ proc registerTypeName(t: var Translator; td: PNode;
     t.fail(td, "{.noGcClear.} is for a class")
   ti.anonymous = "anonymous" in pr
   ti.cpdefEnum = "cpdef" in pr
+  if kind == okEnum and "size" in pr and ti.extern == nil:
+    # `{.size: 1.}`: stored in that many bytes, as Nim's C has it (in a
+    # struct, as C's struct it mirrors); C's enum is an `int`
+    let sz = pr["size"]
+    var bytes = -1
+    if sz != nil and sz.kind in {nkIntLit..nkInt64Lit}: bytes = int(sz.intVal)
+    elif sz != nil and sz.kind in {nkCall, nkCommand} and sz.len == 2 and
+        identText(sz[0]) == "sizeof":
+      bytes = case norm(identText(sz[1]))
+        of "int8", "uint8", "cchar", "cuchar", "cschar", "char", "byte", "bool": 1
+        of "int16", "uint16", "cshort", "cushort": 2
+        of "int32", "uint32", "cint", "cuint", "float32", "cfloat": 4
+        of "int64", "uint64", "clonglong", "culonglong", "float64", "cdouble",
+            "int", "uint", "csize_t", "pointer": 8
+        else: -1
+    if bytes notin [1, 2, 4, 8]:
+      t.fail(td, "an enum's {.size.} is 1, 2, 4 or 8 (or `sizeof` of a " &
+        "type of that many bytes)")
+    elif bytes != 4:
+      if ti.cpdefEnum or ti.anonymous:
+        t.fail(td, "a " & (if ti.cpdefEnum: "{.cpdef.}" else: "{.anonymous.}") &
+          " enum is C's `int`: drop {.size.}, or the other pragma")
+      else:
+        var negative = false
+        for f in body.sons[1..^1]:
+          if f.kind == nkEnumFieldDef:
+            var v = f[1]
+            if v.kind in {nkPar, nkTupleConstr} and v.len == 2: v = v[0]
+            if v.kind == nkPrefix and identText(v[0]) == "-": negative = true
+            elif v.kind in {nkIntLit..nkInt64Lit} and v.intVal < 0: negative = true
+        ti.storage = (if negative: "" else: "unsigned ") &
+          (case bytes
+           of 1: (if negative: "signed char" else: "char")
+           of 2: "short"
+           else: "long long")
   ti.incomplete = "incompletestruct" in pr
   if ti.pyclass:
     ti.typ = newPy(nd.name)
@@ -8056,7 +8093,12 @@ proc alignRank(t: var Translator; ty: CyType; depth = 0): int =
       elif norm(ty.cName) in t.types:
         info = t.types[norm(ty.cName)]
       if info == nil: widest
-      elif info.kind == okEnum: 4
+      elif info.kind == okEnum:
+        case info.storage
+        of "": 4
+        of "unsigned char", "signed char": 6
+        of "unsigned short", "short": 5
+        else: wide64
       elif info.kind == okAlias and info.typ != nil and info.typ != ty:
         t.alignRank(info.typ, depth + 1)
       elif info.kind == okStruct and info.fields.len > 0:
@@ -8089,6 +8131,12 @@ proc pxdType(t: var Translator; ti: TypeInfo): seq[string] =
     if ti.typ.kind == tkNamed and ti.typ.base != nil:
       result.add "ctypedef " & cDecl(ti.typ.base, ti.name)
   of okEnum:
+    if ti.storage.len > 0:
+      # (its values C's, the type the integer of its `{.size.}`)
+      result.add "cdef enum:"
+      result.add t.enumItems(ti)
+      result.add "ctypedef " & ti.storage & " " & ti.name
+      return
     if ti.anonymous: result.add (if ti.cpdefEnum: "cpdef enum:" else: "cdef enum:")
     else:
       result.add (if ti.cpdefEnum: "cpdef enum " elif ctypedef: "ctypedef enum "

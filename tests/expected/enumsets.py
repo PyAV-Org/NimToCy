@@ -39,6 +39,24 @@ def _ntc_enumstr_Shade(e: cython.longlong) -> str:
     return str(e) + " (invalid data!)"
 
 
+@cython.cfunc
+def _ntc_enumstr_Code(e: cython.longlong) -> str:
+    if e == 0:
+        return "cA"
+    if e == 1:
+        return "cB"
+    if e == 7:
+        return "cC"
+    return str(e) + " (invalid data!)"
+
+
+@cython.cfunc
+def _ntc_enumstr_Wide(e: cython.longlong) -> str:
+    if 0 <= e < 2:
+        return ("wA", "wB")[e - 0]
+    return str(e) + " (invalid data!)"
+
+
 def perms():
     result: list = list()
     p: uint8_t = 3
@@ -92,3 +110,18 @@ def names(k: cython.int):
 
 def echoed():
     return _ntc_enumstr_Perm(Exec) + "/" + _ntc_enumstr_Shade(mid)
+
+
+@cython.cfunc
+def isB(d: DType) -> c_bool:
+    return d.code == cB
+
+
+def sizes():
+    return (cython.sizeof(Code), cython.sizeof(DType), cython.sizeof(Wide))
+
+
+def dtype(k: cython.int):
+    c = cB if k == 1 else cC if k == 7 else cA
+    d = DType(code=c, bits=3, w=wB)
+    return (isB(d), _ntc_enumstr_Code(d.code), cython.cast(cython.Py_ssize_t, d.code), cython.cast(cython.Py_ssize_t, d.bits), _ntc_enumstr_Wide(d.w))

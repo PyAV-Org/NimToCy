@@ -168,3 +168,4 @@ assert idioms.nestedOver() == [7, 34]
 assert idioms.earlyOut() == 1
 assert idioms.unsetMood() == 1
 print("idioms: decorators, views and loops passed")
+assert (idioms.whence(0), idioms.whence(1), idioms.whence(2)) == (0, 1, 2)
