@@ -345,4 +345,6 @@ else:
     raise AssertionError
 assert m.viewOf(b"ab").tobytes() == b"ab"
 assert m.sortedItems("cab") == ["a", "b", "c"] and m.sortedItems((2, 1)) == [1, 2]
+assert m.rgbLike("bgr24") and not m.rgbLike("gray") and not m.rgbLike(1)
+assert m.notRgb("gray") and not m.notRgb("rgb24")
 print("fastpaths ok")

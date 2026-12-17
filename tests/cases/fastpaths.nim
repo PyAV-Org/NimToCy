@@ -330,3 +330,6 @@ proc zerosWide(n: uint64): PyObject {.def.} = bytearray(n)   # (Python's)
 proc viewOf(o: PyObject): PyObject {.def.} = memoryview(o)
 proc sortedItems(o: PyObject): PyList {.def.} = sorted(o)
 
+# `x in {"a", "b"}` of literals: a frozenset made once, not a set each time
+proc rgbLike(f: PyObject): bool {.def.} = f in {"rgb24", "bgr24"}
+proc notRgb(f: PyObject): bool {.def.} = f notin {"rgb24", "bgr24"}

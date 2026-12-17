@@ -2544,7 +2544,8 @@ typedef struct { PyObject **dst; char kind; const char *s; Py_ssize_t n; } __ntc
 /* kinds: 'n' an interned name, 's' a str, 'b' bytes, 'i' an int (decimal),
    'f' a float (repr), 'B' a builtin of that name, as Cython takes one once
    (NULL where this Python has none: see __ntc_builtin_at), 'U' a builtin
-   type's method (NULL where it has none: see __ntc_call_meth) */
+   type's method (NULL where it has none: see __ntc_call_meth), 'T' a tuple
+   and 'F' a frozenset of other constants */
 static int __ntc_make_consts(__ntc_const *c) {
   for (; c->dst; c++) {
     PyObject *o = NULL;
@@ -2575,6 +2576,15 @@ static int __ntc_make_consts(__ntc_const *c) {
         o = PyTuple_New(c->n);
         for (i = 0; o && i < c->n; i++)
           if (PyTuple_SetItem(o, i, Py_NewRef(*xs[i])) < 0) Py_CLEAR(o);
+        break;
+      }
+      case 'F': {   /* (nimc's: a frozenset of the constants made before it,
+                       for `x in {"a", "b"}`, as Cython has one) */
+        PyObject **const *xs = (PyObject **const *)(const void *)c->s;
+        Py_ssize_t i;
+        o = PyFrozenSet_New(NULL);
+        for (i = 0; o && i < c->n; i++)
+          if (PySet_Add(o, *xs[i]) < 0) Py_CLEAR(o);
         break;
       }
     }

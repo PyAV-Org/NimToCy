@@ -664,6 +664,48 @@ proc constTuple(e: var Emitter; n: PNode): string =
   e.constDefs.add "{&" & result & ", 'T', (const char *)(PyObject **[]){" &
     ptrs.join(", ") & "}, " & $items.len & "},"
 
+proc constSet(e: var Emitter; n: PNode): string =
+  ## `{"a", "b"}` of str or int literals, where `x in` it asks: a frozenset
+  ## made once, as the module starts (as Cython makes one), whose members
+  ## are the same; else "".
+  var n = n
+  while n.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv, nkHiddenCallConv} and
+      n.len == 2: n = n[1]
+  if n.kind notin nkCallKinds or n.len != 3 or n[0].kind != nkSym or
+      n[0].sym.name.s != "pyLit" or builtinOf(n.typ) != "set":
+    return ""
+  var b = n[2]
+  while b.kind in {nkHiddenStdConv, nkHiddenSubConv} and b.len == 2: b = b[1]
+  if b.kind != nkBracket or b.len == 0: return ""
+  var items: seq[string]
+  for it0 in b:
+    var it = it0
+    while it.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv, nkHiddenCallConv} and
+        it.len == 2: it = it[1]
+    if it.kind in nkCallKinds and it.len == 2 and it[0].kind == nkSym and
+        it[0].sym.name.s in ["pyArg", "toPy"]:
+      it = it[1]
+      while it.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and it.len == 2: it = it[1]
+    case it.kind
+    of nkStrLit .. nkTripleStrLit:
+      if it.typ == nil or not (it.typ.skipTypes(abstractRange).kind == tyString or
+          builtinOf(it.typ) == "str"):
+        return ""
+      items.add e.konst('s', it.strVal)
+    of nkIntLit .. nkInt64Lit:
+      if it.typ == nil or it.typ.skipTypes(abstractRange).kind notin {tyInt .. tyInt64}:
+        return ""
+      items.add e.konst('i', $it.intVal)
+    else: return ""
+  let key = 'F' & items.join(",")
+  if key in e.consts: return e.consts[key]
+  result = "__ntc_k" & $e.consts.len
+  e.consts[key] = result
+  var ptrs: seq[string]
+  for x in items: ptrs.add "&" & x
+  e.constDefs.add "{&" & result & ", 'F', (const char *)(PyObject **[]){" &
+    ptrs.join(", ") & "}, " & $items.len & "},"
+
 # ---------------------------------------------------------------------------
 # names
 
@@ -2158,9 +2200,12 @@ proc capiCall(e: var Emitter; n: PNode; s: PSym; pattern: string): string =
     var d = n[1]
     while d.kind in {nkHiddenSubConv, nkHiddenStdConv, nkConv, nkHiddenCallConv} and
         d.len == 2: d = d[1]   # (and cy.nim's `toPy` of a `str`)
+    let lit = e.constSet(d)
     case builtinOf(d.typ)
     of "dict": pattern = "PyDict_Contains(#1, #2)"
-    of "set", "frozenset": pattern = "PySet_Contains(#1, #2)"
+    of "set", "frozenset":
+      pattern = if lit.len > 0: "PySet_Contains(" & lit & ", #2)"
+                else: "PySet_Contains(#1, #2)"
     of "str": pattern = "__ntc_str_contains(#1, #2)"
     else: discard
   if s.name.s == "mod" and n.len == 3 and pattern == "PyNumber_Remainder(#1, #2)":
@@ -3537,8 +3582,10 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
             of "dict": "PyDict_Contains("
             of "set", "frozenset": "PySet_Contains("
             else: "PySequence_Contains("
+    let lit = if f == "PySet_Contains(": e.constSet(d) else: ""
     let r = e.cVar("int")
-    e.ln r & " = " & f & e.obj(n[1]) & ", " & e.obj(n[2]) & ");"
+    e.ln r & " = " & f & (if lit.len > 0: lit else: e.obj(n[1])) & ", " &
+      e.obj(n[2]) & ");"
     e.chk(r & " < 0", n)
     return r
   if sfImportc notin s.flags and home != e.ownFile and home in e.run.modules and

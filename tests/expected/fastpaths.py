@@ -622,3 +622,11 @@ def viewOf(o: object):
 
 def sortedItems(o: object):
     return sorted(o)
+
+
+def rgbLike(f: object) -> c_bool:
+    return f in {"rgb24", "bgr24"}
+
+
+def notRgb(f: object) -> c_bool:
+    return f not in {"rgb24", "bgr24"}
