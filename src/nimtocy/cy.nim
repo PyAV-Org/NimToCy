@@ -1163,8 +1163,23 @@ type PyClassOf*[T] = object
 proc pyMadeBy*[T](cls: typedesc[T]; call: PyDyn): T {.discardable.} = discard
   ## `C(args)`: `call`, the class's call, which makes a `C`. (It keeps the
   ## arguments, for a back end to pass.)
-template `()`*[T](c: PyClassOf[T]; args: varargs[untyped]): T =
+template pyClassCall*[T](c: PyClassOf[T]; args: varargs[untyped]): T =
   pyMadeBy(T, pyOp(3, c, _, args))
+template pyClassOne*[T](c: PyClassOf[T]; x: untyped): T =
+  ## `C(x)`: Nim's conversion where `x` is of a class `C` derives from, or
+  ## one that derives from `C` (the object itself, as one or the other);
+  ## else the class's call.
+  when typeof(x) isnot PyObject and typeof(x) is ref and T is ref and
+      (typeof(x) is T or T is typeof(x)):
+    T(x)
+  else:
+    pyClassCall(c, x)
+macro `()`*[T](c: PyClassOf[T]; args: varargs[untyped]): untyped =
+  if args.len == 1 and args[0].kind != nnkExprEqExpr:
+    result = newCall(bindSym"pyClassOne", c, args[0])
+  else:
+    result = newCall(bindSym"pyClassCall", c)
+    for a in args: result.add a
 # (What a class's attribute or method gives is taken for an instance, as an
 # enum's member or an alternate constructor is: still any Python object.
 # One of Python's special names, `C.`=qualname``, is any Python object.)

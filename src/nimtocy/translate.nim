@@ -6262,6 +6262,23 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
 
   if t.looksLikeType(callee):
     let ty = t.resolveType(callee)
+    if ty.kind == tkClass and args.len == 1 and args[0].kind != nkExprEqExpr:
+      # `B(a)`, `a` of a class `B` derives from (or one that derives from
+      # `B`): Nim's conversion, the object itself, checked where it goes
+      # down (nil passes); not the class's call
+      let at = stripConst(t.typeOfExpr(args[0]))
+      if at != nil and at.kind == tkClass:
+        let (a, b) = (t.typeInfoOf(at), t.typeInfoOf(ty))
+        if a != nil and b != nil and t.isSubclass(a.name, b.name):
+          return t.expr(args[0])
+        if a != nil and b != nil and t.isSubclass(b.name, a.name):
+          let name = "_ntc_as_" & ty.pyName.replace(".", "_")
+          if name notin t.helpers:
+            t.helpers[name] = "@cython.cfunc\n@cython.inline\n" &
+              "def " & name & "(x: object) -> " & ty.pyName & ":\n" &
+              "    return None if x is None else cython.cast(" & ty.pyName &
+              ", x, typecheck=True)"
+          return (name & "(" & t.ex(args[0]) & ")", atomPrec)
     if args.len == 0 or ty.kind in {tkPy, tkClass}:
       # a class's `=init` says which of its parameters are `sink`
       let ti = if ty.kind == tkClass: t.typeInfoOf(ty) else: nil

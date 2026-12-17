@@ -2084,15 +2084,27 @@ proc cNumber(t: PType): int =
   of tyFloat .. tyFloat64: 2
   else: 0
 
+proc chosen(n: PNode): bool =
+  ## Whether `n` is what a `when` chose, a statement list of empties and
+  ## its value (cy.nim's `C(x)`: a conversion, or the class's call).
+  if n.kind != nkStmtListExpr or n.len == 0: return false
+  for i in 0 ..< n.len - 1:
+    if n[i].kind != nkEmpty: return false
+  true
+
 proc peeled(n: PNode): PNode =
   ## `n` without Nim's conversions of one object type to another.
   result = n
   while result.kind in {nkHiddenSubConv, nkHiddenStdConv} and result.len == 2 and
-      isPy(result.typ) and isPy(result[1].typ):
-    result = result[1]
+      isPy(result.typ) and isPy(result[1].typ) or
+      chosen(result):
+    # (and of what a `when` chose: cy.nim's `C(x)`, a conversion or a call)
+    result = result[^1]
 
 proc floatArg(n: PNode): PNode =
   ## `x` of `PyFloat(x)`, Python's `float(x)` of a C number; or nil.
+  var n = n
+  while chosen(n): n = n[^1]
   if n.kind in nkCallKinds and n.len == 3 and n[0].kind == nkSym and
       n[0].sym.name.s == "pyMadeBy" and
       typeToString(n.typ.skipTypes({tyAlias, tyGenericInst})) == "PyFloat" and
@@ -3959,7 +3971,14 @@ proc expr(e: var Emitter; n: PNode): string =
     let src = n[1]
     let src0 = src.typ.skipTypes({tyGenericInst, tyAlias, tySink, tyRange})
     let to = n.typ.skipTypes({tyGenericInst, tyAlias, tySink, tyRange})
-    if isPy(src.typ) and isPy(n.typ): return e.expr(src)
+    if isPy(src.typ) and isPy(n.typ):
+      if n.kind == nkConv and e.typeTest(n.typ) != e.typeTest(src.typ):
+        # (`B(a)` of a class: the object itself, checked as a `B` when `B`
+        # derives from `a`'s class, as Nim's conversion is; nil passes)
+        let x = e.expr(src)
+        e.checked(x, n.typ, n)
+        return x
+      return e.expr(src)
     if src.kind in {nkStrLit .. nkTripleStrLit} and to.kind == tyCstring:
       return cstr(src.strVal)   # (a literal, C's own)
     if n.kind == nkCast and typeToString(src.typ.skipTypes({tyAlias, tyVar})) == "PyFloat" and

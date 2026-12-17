@@ -25,3 +25,22 @@ proc isMode(x: PyObject): bool {.def.} =
 
 proc make(sides: PyInt): Shape {.def.} =
   return Shape(sides)
+
+# `Base(x)` and `Derived(x)` of a class: Nim's conversions, the object
+# itself (checked going down; nil passes), not a call of the class
+type
+  Piece* = ref object of RootObj
+    tag* {.public.}: PyObject
+  Block* = ref object of Piece
+
+proc newBlock*(): Block {.def.} = Block()
+proc newPiece*(): Piece {.def.} = Piece()
+proc converted*(s: Block; p: Piece): PyTuple {.def.} =
+  var a: Piece = p
+  var b: Block = s
+  (a, b) = (Piece(b), Block(a))
+  (a, b)
+proc narrowed*(p: Piece): Block {.def.} = Block(p)
+proc noPiece*(): Block {.def.} =
+  let p: Piece = nil
+  Block(p)

@@ -7,6 +7,12 @@ from fractions import Fraction
 from cython.cimports.libc.stdbool import bool as c_bool
 
 
+@cython.cfunc
+@cython.inline
+def _ntc_as_Block(x: object) -> Block:
+    return None if x is None else cython.cast(Block, x, typecheck=True)
+
+
 class Mode(IntEnum):
     FAST = 1
     SLOW: "takes its time" = 2
@@ -39,3 +45,37 @@ def isMode(x: object) -> c_bool:
 
 def make(sides: int):
     return Shape(sides)
+
+
+@cython.cclass
+class Piece:
+    pass
+
+
+@cython.cclass
+class Block(Piece):
+    pass
+
+
+def newBlock():
+    return Block()
+
+
+def newPiece():
+    return Piece()
+
+
+def converted(s: Block, p: Piece):
+    a: Piece = p
+    b: Block = s
+    (a, b) = (b, _ntc_as_Block(a))
+    return (a, b)
+
+
+def narrowed(p: Piece):
+    return _ntc_as_Block(p)
+
+
+def noPiece():
+    p: Piece = None
+    return _ntc_as_Block(p)
