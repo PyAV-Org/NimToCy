@@ -565,8 +565,16 @@ static PyObject *__ntc_seq_own(int list, PyObject *const *items, Py_ssize_t n,
 }
 
 static PyObject *__ntc_tuple(PyObject *const *items, Py_ssize_t n) {
-  PyObject *t = PyTuple_New(n);
+  PyObject *t;
   Py_ssize_t i;
+  /* (a few: in one call, not two calls of each item's) */
+  switch (n) {
+  case 1: return PyTuple_Pack(1, items[0]);
+  case 2: return PyTuple_Pack(2, items[0], items[1]);
+  case 3: return PyTuple_Pack(3, items[0], items[1], items[2]);
+  case 4: return PyTuple_Pack(4, items[0], items[1], items[2], items[3]);
+  }
+  t = PyTuple_New(n);
   if (!t) return NULL;
   for (i = 0; i < n; i++) PyTuple_SetItem(t, i, Py_NewRef(items[i]));
   return t;
@@ -1004,11 +1012,13 @@ static inline PyObject *__ntc_items_iter(PyObject *o, PyObject *meth, Py_ssize_t
   return it;
 }
 
-/* its next key and value: 1, or 0 at the end, or -1 */
+/* its next key and value: 1, or 0 at the end, or -1 (of `keys()` or
+   `values()`, the one asked for: the other NULL) */
 static inline int __ntc_items_next(PyObject *src, Py_ssize_t len, Py_ssize_t *pos,
                             PyObject **k, PyObject **v) {
   PyObject *kk, *vv;
   int r;
+  if (len < 0 && (!k || !v)) return PyIter_NextItem(src, k ? k : v);
   if (len < 0) {
     PyObject *item, *u[2];
     r = PyIter_NextItem(src, &item);
@@ -1024,8 +1034,8 @@ static inline int __ntc_items_next(PyObject *src, Py_ssize_t len, Py_ssize_t *po
     /* (the GIL is held: nothing runs until they are taken) */
     if (PyDict_Size(src) != len) r = -1;
     else if ((r = PyDict_Next(src, pos, &kk, &vv))) {
-      *k = Py_NewRef(kk);
-      *v = Py_NewRef(vv);
+      if (k) *k = Py_NewRef(kk);
+      if (v) *v = Py_NewRef(vv);
     }
   } else {
     /* (under the dict's lock, which a free-threaded Python asks of
@@ -1035,8 +1045,8 @@ static inline int __ntc_items_next(PyObject *src, Py_ssize_t len, Py_ssize_t *po
     else {
       r = PyDict_Next(src, pos, &kk, &vv);
       if (r) {
-        *k = Py_NewRef(kk);
-        *v = Py_NewRef(vv);
+        if (k) *k = Py_NewRef(kk);
+        if (v) *v = Py_NewRef(vv);
       }
     }
     Py_END_CRITICAL_SECTION();
@@ -1145,6 +1155,27 @@ static PyObject *__ntc_add_ll(PyObject *o, long long c, int sub, int c_first) {
   if (!k) return NULL;
   if (c_first) r = sub ? PyNumber_Subtract(k, o) : PyNumber_Add(k, o);
   else r = sub ? PyNumber_Subtract(o, k) : PyNumber_Add(o, k);
+  Py_DECREF(k);
+  return r;
+}
+
+/* o // c and o % c (mod) of an object and a C integer, as Cython has
+   them: an exact int in C, rounded down as Python's; anything else (or a
+   0 divisor, for Python's error) as Python divides it */
+static PyObject *__ntc_divmod_ll(PyObject *o, long long c, int mod) {
+  PyObject *k, *r;
+  if (PyLong_CheckExact(o) && c != 0) {
+    int ov = 0;
+    long long v = PyLong_AsLongLongAndOverflow(o, &ov);
+    if (!ov && !(c == -1 && v == LLONG_MIN)) {
+      long long q = v / c, m = v % c;
+      if (m != 0 && ((m < 0) != (c < 0))) { q -= 1; m += c; }
+      return __NTC_FROM_LL(mod ? m : q);
+    }
+  }
+  k = __NTC_FROM_LL(c);
+  if (!k) return NULL;
+  r = mod ? PyNumber_Remainder(o, k) : PyNumber_FloorDivide(o, k);
   Py_DECREF(k);
   return r;
 }

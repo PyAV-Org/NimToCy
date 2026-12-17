@@ -226,3 +226,38 @@ proc bitsOf(xs: PyList): PyList {.def.} =
   for x in xs:
     result.add PyBool(cint(x) and cint(BIT_TWO))
     result.add cint(x) or cint(BIT_ONE)
+
+# a conversion the source writes, `int(a) + int(b)`: each converted, as the
+# translator's casts, and C's `+`; of no conversion written, Python's
+proc convAdd(a, b: PyObject): int {.def.} = int(a) + int(b)
+proc convHalf(x: PyObject): float {.def.} = float(x) * 0.5
+proc convDiv(a: PyObject): int {.def.} = int(a div 7) + int(a mod 7)
+proc implicitAdd(n: int; o: PyObject): PyObject {.def.} = n + o
+
+# a list's `reverse`; a dict's `values()` and `keys()` walked
+proc reversedOf(xs: PyList): PyList {.def.} =
+  var ys = PyList(xs)
+  ys.reverse()
+  ys
+proc valuesSum(d: PyDict): int {.def.} =
+  for v in d.values(): result += int(v)
+proc keysOf(d: PyDict): PyList {.def.} =
+  result = PyList()
+  for k in d.keys(): result.add k
+proc valuesOfMade(f: PyObject): int {.def.} =
+  let d: PyDict = f()   # (a subclass: its own `values()`)
+  for v in d.values(): result += int(v)
+proc valuesGrow(d: PyDict): int {.def.} =
+  for v in d.values():
+    d[result + 100] = v
+    result += 1
+
+# isinstance of Python's types, a subclass's too
+proc numberish(o: PyObject): bool {.def.} = isinstance(o, (PyInt, PyFloat))
+proc listish(o: PyObject): bool {.def.} = isinstance(o, PyList) or isinstance(o, PyDict)
+
+# `*args` of positional arguments
+proc starred(a: PyObject; rest: varargs[PyObject]): PyTuple {.def.} = (a, rest)
+
+# `div` and `mod` of an object by a C integer: Python's, rounded down
+proc divModBy(a: PyObject; c: int): PyTuple {.def.} = (a div c, a mod c)

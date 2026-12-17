@@ -412,3 +412,69 @@ def bitsOf(xs: list):
         result.append(bool(cython.cast(cython.int, x) & cython.cast(cython.int, BIT_TWO)))
         result.append(cython.cast(cython.int, x) | cython.cast(cython.int, BIT_ONE))
     return result
+
+
+def convAdd(a: object, b: object) -> cython.Py_ssize_t:
+    return cython.cast(cython.Py_ssize_t, a) + cython.cast(cython.Py_ssize_t, b)
+
+
+def convHalf(x: object) -> cython.double:
+    return cython.cast(cython.double, x) * 0.5
+
+
+def convDiv(a: object) -> cython.Py_ssize_t:
+    return cython.cast(cython.Py_ssize_t, a // 7) + cython.cast(cython.Py_ssize_t, a % 7)
+
+
+def implicitAdd(n: cython.Py_ssize_t, o: object):
+    return n + o
+
+
+def reversedOf(xs: list):
+    ys = list(xs)
+    ys.reverse()
+    return ys
+
+
+def valuesSum(d: dict) -> cython.Py_ssize_t:
+    result: cython.Py_ssize_t = 0
+    for v in d.values():
+        result += cython.cast(cython.Py_ssize_t, v)
+    return result
+
+
+def keysOf(d: dict):
+    result: list = [k for k in d.keys()]
+    return result
+
+
+def valuesOfMade(f: object) -> cython.Py_ssize_t:
+    d: dict = f()
+    result: cython.Py_ssize_t = 0
+    for v in d.values():
+        result += cython.cast(cython.Py_ssize_t, v)
+    return result
+
+
+def valuesGrow(d: dict) -> cython.Py_ssize_t:
+    result: cython.Py_ssize_t = 0
+    for v in d.values():
+        d[result + 100] = v
+        result += 1
+    return result
+
+
+def numberish(o: object) -> c_bool:
+    return isinstance(o, (int, float))
+
+
+def listish(o: object) -> c_bool:
+    return isinstance(o, list) or isinstance(o, dict)
+
+
+def starred(a: object, *rest):
+    return (a, rest)
+
+
+def divModBy(a: object, c: cython.Py_ssize_t):
+    return (a // c, a % c)

@@ -861,10 +861,42 @@ proc nilBranch(n: PNode): bool =
     if v.kind == nkNilLit: return true
   false
 
-proc pyArith(n: PNode): string =
+proc convWritten(e: Emitter; conv: PNode): bool =
+  ## Whether the source writes the conversion of the object `conv` converts,
+  ## `float(x)` or `int(a)`, which Nim's tree does not tell from its own.
+  var x = conv[1]
+  while true:   # (the expression's first token: `a` of `a div 7`)
+    if x.kind in {nkHiddenSubConv, nkHiddenStdConv, nkHiddenCallConv} and x.len == 2: x = x[1]
+    elif x.kind == nkInfix and x.len == 3: x = x[1]
+    elif x.kind in {nkCall, nkCommand, nkDotExpr, nkBracketExpr, nkCallStrLit} and
+        x.len > 0 and x[0].kind != nkSym:
+      x = x[0]
+    elif x.kind in {nkCall, nkCommand} and x.len > 1 and x[0].kind == nkSym and
+        x[0].info.line == x[1].info.line and x[1].info.col < x[0].info.col:
+      x = x[1]   # (a method call's object, `s.f()`, or an operator's left side)
+    elif x.kind in {nkCall, nkCommand} and x.len > 0: x = x[0]
+    else: break
+  if e.fmtText.len > 0 or x.kind notin {nkSym, nkIdent}: return false
+  let info = x.info
+  let path = toFullPath(e.conf, info.fileIndex)
+  let line = info.line.int
+  if path notin e.sources or line notin 1 .. e.sources[path].len: return false
+  let text = e.sources[path][line - 1]
+  var c = min(info.col.int, text.len) - 1
+  while c >= 0 and text[c] == ' ': dec c
+  if c < 0 or text[c] != '(': return false
+  dec c
+  let stop = c
+  while c >= 0 and text[c] in IdentChars: dec c
+  text[c + 1 .. stop] in ["int", "float", "cint", "cdouble", "cfloat", "clong",
+    "clonglong", "cuint", "culong", "float32", "float64", "int8", "int16",
+    "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "csize_t"]
+
+proc pyArith(e: Emitter; n: PNode): string =
   ## Python's operation (`PyNumber_Add`) for Nim's `a + b` of numbers where
   ## Nim converted an object to one: the translator's, Python's (which a
-  ## big int does not overflow); else "".
+  ## big int does not overflow); else "". (Where the source converts each
+  ## object, `float(x) * 0.5`, the translator's casts and C's operation.)
   if n.kind notin nkCallKinds or n.len != 3 or n[0].kind != nkSym: return ""
   let op = case n[0].sym.magic
     of mAddI, mAddF64: "PyNumber_Add"
@@ -872,9 +904,12 @@ proc pyArith(n: PNode): string =
     of mMulI, mMulF64: "PyNumber_Multiply"
     else: ""
   if op.len == 0: return ""
+  var converted, written = 0
   for i in 1 .. 2:
-    if n[i].kind == nkHiddenCallConv and n[i].len == 2 and isPy(n[i][1].typ): return op
-  ""
+    if n[i].kind == nkHiddenCallConv and n[i].len == 2 and isPy(n[i][1].typ):
+      inc converted
+      if e.convWritten(n[i]): inc written
+  if converted > 0 and written < converted: op else: ""
 
 proc isAsciiCase(s: PSym): bool
 proc fromCy(s: PSym): bool
@@ -937,8 +972,21 @@ proc obj(e: var Emitter; n: PNode): string =
     let c = e.expr(sc)
     return e.objTmp("PyUnicode_FromOrdinal(" & (if isPy(src.typ): c
       else: "(unsigned char)(" & c & ")") & ")", n)
-  if pyArith(n).len > 0:
-    return e.objTmp(pyArith(n) & "(" & e.obj(n[1]) & ", " & e.obj(n[2]) & ")", n)
+  block:
+    # (Python's `n + o`, wanted as an object, where Nim makes it a number
+    # and that an object again: the object Python's `+` makes, as the
+    # translator's, never a C number, which a big one would overflow)
+    var a = n
+    while true:
+      if a.kind == nkHiddenCallConv and a.len == 2 and a[0].kind == nkSym and
+          a[0].sym.name.s == "toPy" and fromCy(a[0].sym): a = a[1]
+      elif a.kind == nkStmtListExpr and a.len > 0 and
+          a.sons[0 ..< a.len - 1].allIt(it.kind == nkEmpty or
+            it.kind == nkDiscardStmt and (it.len == 0 or it[0].kind in nkLiterals + {nkEmpty})):
+        a = a[^1]
+      else: break
+    if e.pyArith(a).len > 0:
+      return e.objTmp(e.pyArith(a) & "(" & e.obj(a[1]) & ", " & e.obj(a[2]) & ")", n)
   if n.kind == nkBracket and n.typ != nil and n.typ.skipTypes(abstractInst).kind == tyArray:
     var mixed = false
     for it in n:
@@ -1145,6 +1193,17 @@ proc instanceCheck(e: var Emitter; n: PNode): string =
   let o = e.obj(n[1])
   let c = e.classObj(n[2].typ, n)
   if not c.startsWith("__ntc_py_"):
+    # (of one of Python's types that has its own check: Python's, which
+    # reads the type's flags where a subclass has them, as Cython's)
+    const own = {"(PyObject *)&PyLong_Type": "PyLong_Check",
+      "(PyObject *)&PyFloat_Type": "PyFloat_Check",
+      "(PyObject *)&PyUnicode_Type": "PyUnicode_Check",
+      "(PyObject *)&PyBytes_Type": "PyBytes_Check",
+      "(PyObject *)&PyList_Type": "PyList_Check",
+      "(PyObject *)&PyTuple_Type": "PyTuple_Check",
+      "(PyObject *)&PyDict_Type": "PyDict_Check",
+      "(PyObject *)&PyType_Type": "PyType_Check"}.toTable
+    if c in own: return own[c] & "(" & o & ")"
     return "PyObject_TypeCheck(" & o & ", (PyTypeObject *)" & c & ")"
   let r = e.cVar("int")
   e.ln r & " = PyObject_IsInstance(" & o & ", " & c & ");"
@@ -1161,7 +1220,7 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
   template arg(i: int): string = e.expr(n[i])
   proc bin(e: var Emitter; op: string): string =
     "(" & e.expr(n[1]) & " " & op & " " & e.expr(n[2]) & ")"
-  if pyArith(n).len > 0:
+  if e.pyArith(n).len > 0:
     # (of an object Nim converts: Python's, as a C number)
     return e.unboxed(n.typ, e.obj(n), n)
   if m in {mEqI, mEqF64, mLtI, mLtF64, mLeI, mLeF64, mLtU, mLeU} and n.len == 3:
@@ -1558,6 +1617,13 @@ proc capiCall(e: var Emitter; n: PNode; s: PSym; pattern: string): string =
     of "set", "frozenset": pattern = "PySet_Contains(#1, #2)"
     of "str": pattern = "__ntc_str_contains(#1, #2)"
     else: discard
+  if s.name.s in ["div", "mod"] and n.len == 3 and
+      pattern in ["PyNumber_FloorDivide(#1, #2)", "PyNumber_Remainder(#1, #2)"] and
+      not isPy(n[2].typ) and n[2].typ.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind in
+        {tyInt .. tyInt64, tyUInt8 .. tyUInt32}:
+    # (an object by a C integer: an exact int's in C, as Cython's)
+    return e.objTmp("__ntc_divmod_ll(" & e.obj(n[1]) & ", (long long)(" & e.expr(n[2]) &
+      "), " & (if s.name.s == "mod": "1" else: "0") & ")", n)
   if s.name.s == "[]" and n.len == 3 and pattern == "PyObject_GetItem(#1, #2)":
     # (`d[k]` of a dict: its own lookup, as Cython's of a typed one)
     var d = n[1]
@@ -1837,8 +1903,8 @@ proc callMethod(e: var Emitter; n: PNode): string =
     # (as `append` of a list: C's, as Cython's)
     e.chk("PySet_Add(" & o & ", " & args[0].value & ") < 0", n)
     return "Py_None"
-  if name == "sort" and bt == "list" and args.len == 0:
-    e.chk("PyList_Sort(" & o & ") < 0", n)
+  if name in ["sort", "reverse"] and bt == "list" and args.len == 0:
+    e.chk((if name == "sort": "PyList_Sort(" else: "PyList_Reverse(") & o & ") < 0", n)
     return "Py_None"
   const types = {"str": ('s', "PyUnicode_Type"), "list": ('l', "PyList_Type"),
     "dict": ('d', "PyDict_Type"), "set": ('S', "PySet_Type"),
@@ -3669,12 +3735,13 @@ proc ownedLocal(e: var Emitter; s: PSym): string =
     e.fn.objVars.add result
 
 proc pyLoop(e: var Emitter; src: PNode; vars: seq[PSym]; body, n: PNode; srcC = "";
-            counter: PSym = nil; dictItems = false) =
+            counter: PSym = nil; dictWalk = "") =
   ## A `for` over a Python object, as Python's: an iterator, and each item
   ## it gives, unpacked into several names (each converted to its type).
   ## With `counter`, `enumerate`'s: it counts the items from 0. With
-  ## `dictItems`, a key and a value of `src.items()`: an exact dict's own,
-  ## by PyDict_Next, as Cython walks one.
+  ## `dictWalk`, "items" (a key and a value), "keys" or "values" of `src`:
+  ## an exact dict's own, by PyDict_Next, as Cython walks one.
+  let dictItems = dictWalk.len > 0
   if vars.len == 1 and not isPy(vars[0].typ) and builtinOf(src.typ) == "str" and
       vars[0].typ.skipTypes(abstractRange).kind == tyChar and srcC.len == 0:
     # (a str's characters: `Py_UCS4`s, as Cython infers them, which a
@@ -3745,7 +3812,7 @@ proc pyLoop(e: var Emitter; src: PNode; vars: seq[PSym]; body, n: PNode; srcC = 
   e.push
   if dictItems:
     e.ln pos & " = 0;"
-    e.ln "__NTC_SET(" & iter & ", __ntc_items_iter(" & o & ", " & e.konst('n', "items") &
+    e.ln "__NTC_SET(" & iter & ", __ntc_items_iter(" & o & ", " & e.konst('n', dictWalk) &
       ", &" & size & "));"
   elif mode.len > 0:
     e.ln mode & " = PyList_CheckExact(" & o & ") ? 1 : PyTuple_CheckExact(" & o & ") ? 2 : 0;"
@@ -3765,8 +3832,12 @@ proc pyLoop(e: var Emitter; src: PNode; vars: seq[PSym]; body, n: PNode; srcC = 
   if dictItems:
     let u = e.tmp
     e.ln "PyObject *" & u & "[2];"
-    e.ln "{ int __r = __ntc_items_next(" & iter & ", " & size & ", &" & pos & ", &" & u &
-      "[0], &" & u & "[1]);"
+    let (kp, vp) = case dictWalk
+                   of "keys": ("&" & u & "[0]", "NULL")
+                   of "values": ("NULL", "&" & u & "[0]")
+                   else: ("&" & u & "[0]", "&" & u & "[1]")
+    e.ln "{ int __r = __ntc_items_next(" & iter & ", " & size & ", &" & pos & ", " & kp &
+      ", " & vp & ");"
     e.ln "  if (__ntc_unlikely(__r < 0)) " & e.failGoto(n)
     e.ln "  if (!__r) break;"
     e.ln "}"
@@ -3921,6 +3992,19 @@ proc forStmt(e: var Emitter; n: PNode) =
       let g = e.objTmp(e.procName(call[0].sym) & "(" & e.callArgs(call) & ")", n)
       e.pyLoop(call, vars, n[^1], n, g)
       return
+    if vars.len == 1 and n.len == 3 and call.kind in nkCallKinds and call.len == 2 and
+        call[0].kind == nkSym and call[0].sym.name.s == "items" and fromCy(call[0].sym):
+      # (`for v in d.values()` and `for k in d.keys()` of a dict: by
+      # PyDict_Next, as Cython walks one, with no list made)
+      var part = call[1]
+      while part.kind in {nkHiddenStdConv, nkHiddenSubConv} and part.len == 2: part = part[1]
+      if part.kind in nkCallKinds and part.len == 2 and part[0].kind == nkSym and
+          part[0].sym.name.s in ["values", "keys"] and fromCy(part[0].sym):
+        var d = part[1]
+        while d.kind in {nkHiddenStdConv, nkHiddenSubConv} and d.len == 2: d = d[1]
+        if builtinOf(d.typ) == "dict":
+          e.pyLoop(d, vars, n[^1], n, dictWalk = part[0].sym.name.s)
+          return
     if vars.len == n.len - 2 and call.kind in nkCallKinds and call.len == 2 and
         call[0].kind == nkSym and isPy(call[1].typ) and
         call[0].sym.name.s in ["items", "mitems", "pairs", "pyEach"] and
@@ -3935,7 +4019,7 @@ proc forStmt(e: var Emitter; n: PNode) =
         let b = builtinOf(src.typ)
         let t = src.typ.skipTypes({tyVar, tyLent, tySink, tyAlias})
         if b == "dict":
-          e.pyLoop(src, vars, n[^1], n, dictItems = true)
+          e.pyLoop(src, vars, n[^1], n, dictWalk = "items")
           return
         if b == "str" and not isPy(vars[1].typ) and
             vars[1].typ.skipTypes(abstractRange).kind == tyChar and not isPy(vars[0].typ):
@@ -5580,7 +5664,15 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
     cstr(required.join) & ", __ntc_a, " & (if star: "&__ntc_va" else: "NULL") &
     ", " & (if starKw: "&__ntc_kw" else: "NULL") & ") < 0"
   var body = head & L
-  if star or starKw or nkwonly > 0:
+  if star and not starKw and nkwonly == 0 and '0' notin required.join:
+    # (`*args`, of positional arguments only: at once, its tuple of the rest)
+    body.add "  if (__ntc_likely(!__ntc_kwnames && __ntc_nargs >= " & $n & ")) {"
+    for i in 0 ..< n: body.add "    __ntc_a[" & $i & "] = __ntc_args[" & $i & "];"
+    body.add "    __ntc_va = __ntc_nargs > " & $n & " ? __ntc_tuple(__ntc_args + " & $n &
+      ", __ntc_nargs - " & $n & ") : Py_NewRef(__ntc_empty_tuple);"
+    body.add "    if (__ntc_unlikely(!__ntc_va)) goto __ntc_Lerr;"
+    body.add "  } else if (__ntc_unlikely(" & parse & ")) goto __ntc_Lerr;"
+  elif star or starKw or nkwonly > 0:
     body.add "  if (" & parse & ") goto __ntc_Lerr;"
   elif n == 0:
     body.add "  if (__ntc_unlikely((__ntc_kwnames || __ntc_nargs != 0) && " & parse & ")) goto __ntc_Lerr;"

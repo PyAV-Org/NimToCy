@@ -254,4 +254,37 @@ assert m.charFmt("éy", False) == "é.y" and m.charList("abc") == ["b"]
 assert m.charIs("abc", "a") and not m.charIs("abc", 97)
 assert m.charA("abc") and not m.charA("bc") and not m.charA("abd")
 assert m.bitsOf([0, 2, 3, 4]) == [False, 1, True, 3, True, 3, False, 5]
+assert m.convAdd(2, 3) == 5 and m.convHalf(3) == 1.5 and m.convDiv(100) == 16
+raises(OverflowError, m.convAdd, 2**70, 1)
+assert m.implicitAdd(1, 2**70) == 2**70 + 1
+assert m.reversedOf([1, 2, 3]) == [3, 2, 1]
+assert m.valuesSum({"a": 1, "b": 2}) == 3 and m.keysOf({"a": 1, "b": 2}) == ["a", "b"]
+class D(dict):
+    def values(self):
+        return [10, 20]
+    def keys(self):
+        return ["z"]
+try:   # (Cython refuses the subclass)
+    assert m.valuesOfMade(lambda: D(a=1)) == 30
+except TypeError:
+    assert not m.__file__.endswith(".abi3t.so")
+raises(RuntimeError, m.valuesGrow, {1: 1})
+assert m.numberish(1) and m.numberish(1.5) and m.numberish(True) and not m.numberish("1")
+class F(float): pass
+assert m.numberish(F(1)) and m.listish([]) and m.listish({}) and not m.listish(())
+class L(list): pass
+assert m.listish(L())
+assert m.starred(1) == (1, ()) and m.starred(1, 2, 3) == (1, (2, 3))
+assert m.starred(1, 2, 3, 4, 5, 6) == (1, (2, 3, 4, 5, 6))
+raises(TypeError, m.starred)
+raises(TypeError, lambda: m.starred(1, x=2))
+for a in (17, -17, 0, 2**70, -2**70, 7.5, True):
+    for c in (5, -5, 1, -1):
+        assert m.divModBy(a, c) == (a // c, a % c), (a, c)
+raises(ZeroDivisionError, m.divModBy, 5, 0)
+assert m.divModBy(-2**63, -1) == (2**63, 0)
+class I(int):
+    def __floordiv__(self, o): return "fd"
+    def __mod__(self, o): return "md"
+assert m.divModBy(I(5), 2) == ("fd", "md")
 print("fastpaths ok")
