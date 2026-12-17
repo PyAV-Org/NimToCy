@@ -86,3 +86,26 @@ proc varArgs*(): PyTuple {.def.} =
   var g: PyObject = 0
   let g1 = rebound(g, 4)
   (r, total, x, y, h.held, e1, e, f1, f, g1, g)
+
+# Nim's order, left to right: of arguments (named ones in the order of the
+# parameters), of an operator's sides, and of an index before the value
+# stored there
+var ticks: array[1, int]
+
+proc tick(): int =
+  ticks[0] += 1
+  ticks[0]
+
+proc digits3(a, b, c: int): int = a * 100 + b * 10 + c
+
+proc inOrder*(): PyTuple {.def.} =
+  ticks[0] = 0
+  let call = digits3(tick(), tick(), tick())
+  ticks[0] = 0
+  let named = digits3(c = tick(), a = tick(), b = tick())
+  ticks[0] = 0
+  let ops = tick() * 100 + tick() * 10 + tick()
+  ticks[0] = 0
+  var at: array[4, int]
+  at[tick()] = tick()
+  (call, named, ops, at[1], at[2])

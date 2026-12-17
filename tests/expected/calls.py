@@ -4,6 +4,7 @@ parameters, `*args` and `**kwargs`, taken and passed on; `+=` of objects.
 """
 
 import cython
+from cython.cimports.libc.string import memset
 from cython.cimports.libc.stdbool import bool as c_bool
 
 
@@ -132,3 +133,36 @@ def varArgs():
     _r4, g = rebound(g, 4)
     g1: cython.Py_ssize_t = _r4
     return (r, total, x, y, h.held, e1, e, f1, f, g1, g)
+
+
+ticks = cython.declare(cython.Py_ssize_t[1])
+
+
+@cython.cfunc
+def tick() -> cython.Py_ssize_t:
+    ticks[0] += 1
+    return ticks[0]
+
+
+@cython.cfunc
+def digits3(
+    a: cython.Py_ssize_t,
+    b: cython.Py_ssize_t,
+    c: cython.Py_ssize_t,
+) -> cython.Py_ssize_t:
+    return a * 100 + b * 10 + c
+
+
+def inOrder():
+    at = cython.declare(cython.Py_ssize_t[4])
+    ticks[0] = 0
+    call: cython.Py_ssize_t = digits3(tick(), tick(), tick())
+    ticks[0] = 0
+    named: cython.Py_ssize_t = digits3(a=tick(), b=tick(), c=tick())
+    ticks[0] = 0
+    ops: cython.Py_ssize_t = tick() * 100 + tick() * 10 + tick()
+    ticks[0] = 0
+    memset(cython.address(at), 0, cython.sizeof(at))
+    _ix0: cython.Py_ssize_t = tick()
+    at[_ix0] = tick()
+    return (call, named, ops, at[1], at[2])

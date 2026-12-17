@@ -3500,6 +3500,20 @@ proc argList(t: var Translator; args: openArray[PNode];
           parts.add "cython.address(" & t.ex(a) & ")"
       else:
         parts.add t.ex(a, exp)
+  # (named ones in the order of the parameters, as Nim computes them;
+  # Python's is the order written)
+  var named: seq[int]
+  for i, a in args:
+    if a.kind == nkExprEqExpr: named.add i
+  if named.len > 1 and callee != nil and callee.info != nil:
+    let names = callee.info.params.mapIt(norm(it.name))
+    var keyed: seq[(int, int)]   # (its parameter's place, where it is)
+    for i in named:
+      let k = names.find(norm(identText(args[i][0])))
+      keyed.add ((if k < 0: high(int) else: k), i)
+    keyed.sort(proc (x, y: (int, int)): int = cmp(x, y))
+    let was = parts
+    for j, i in named: parts[i] = was[keyed[j][1]]
   parts.join(", ")
 
 proc lateChange(n: PNode; names: seq[string]; late: bool): PNode =
@@ -7735,7 +7749,27 @@ proc plainStmt(t: var Translator; n: PNode; ind: int) =
         t.emit(ind, twin & "(" & t.ex(n[0][0]) & ", " &
           t.argList([n[1]], setter.params, setter) & ")")
         return
-    let lhs = t.ex(n[0])
+    proc calls(t: var Translator; n: PNode): bool =
+      ## (whether `n` calls a proc: a conversion is none)
+      if n.kind in {nkCall, nkCommand, nkCallStrLit} and n.len > 0 and
+          not t.namesType(n[0]):
+        return true
+      for i in 0 ..< n.safeLen:
+        if t.calls(n[i]): return true
+    var target = n[0]
+    if target.kind == nkBracketExpr and target.len == 2 and
+        not (target[1].kind == nkInfix and identText(target[1][0]) in ["..", "..<", "..^", "..<^"]) and
+        t.fn.active and t.calls(target[1]) and t.calls(n[1]):
+      # (`a[f()] = g()`: the index first, as Nim's order is; Python's
+      # assignment computes its value first)
+      let it = t.typeOfExpr(target[1])
+      let tmp = "_ix" & $t.fn.tmpCounter
+      inc t.fn.tmpCounter
+      let held = t.declareLocal(tmp, if it != nil and t.spellable(it): it else: nil).outName
+      t.emit(ind, held & " = " & t.ex(target[1]))
+      target = copyTree(target)
+      target[1] = newIdentNode(PIdent(s: tmp), target[1].info)
+    let lhs = t.ex(target)
     let rhs = n[1]
     if rhs.kind in nkCallKinds and rhs.len == 3 and rhs[0].kind == nkIdent and
         norm(identText(rhs[0])) in ["bitand", "bitor", "bitxor"] and

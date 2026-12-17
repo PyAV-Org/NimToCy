@@ -60,6 +60,8 @@ type
     seqTmps: HashSet[string]  ## those of them that hold a value made here
     seqDecl: HashSet[string]  ## the seqs it declares
     cBytes: Table[int, string]  ## loop variables over bytes kept as C bytes
+    held: Table[pointer, string]  ## parts of a statement already computed,
+                                  ## in Nim's order (see `nkAsgn`)
 
   BlockAt = object
     ## A `block` a `break` may leave: what was open as it began.
@@ -770,6 +772,41 @@ proc cVar(e: var Emitter; ctype: string): string =
   inc e.fn.tmps
   result = "__ntc_c" & $e.fn.tmps
   e.fn.decls.add ctype & " " & result & ";"
+
+proc hasCall(n: PNode): bool =
+  ## Whether `n` calls a proc (not a magic of Nim's or a conversion).
+  case n.kind
+  of nkCallKinds:
+    if n[0].kind != nkSym: return true   # (a proc as a value)
+    if n[0].sym.kind != skType and n[0].sym.magic == mNone: return true
+    for i in 1 ..< n.len:
+      if hasCall(n[i]): return true
+    false
+  of nkCharLit .. nkNilLit, nkSym, nkType, nkEmpty: false
+  else:
+    for c in n:
+      if hasCall(c): return true
+    false
+
+proc ordered(e: var Emitter; nodes: openArray[PNode]; codes: var seq[string];
+             marks: openArray[int]) =
+  ## Nim's order, left to right, of the parts of one C expression: `codes`
+  ## of `nodes`, the statements of each made from `marks[i]` on. A part
+  ## that calls a proc is held first, after its own statements, where a
+  ## later part calls one too or has statements of its own: C leaves the
+  ## order of an expression's parts to the compiler. (As Nim's C does.)
+  var later = false
+  for i in countdown(nodes.high, 0):
+    let stop = if i < nodes.high: marks[i + 1] else: e.fn.lines.len
+    let t = nodes[i].typ
+    if later and hasCall(nodes[i]) and '(' in codes[i] and t != nil and
+        t.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind in
+          {tyBool, tyChar, tyEnum, tyInt .. tyUInt64, tyFloat .. tyFloat128,
+           tyPtr, tyPointer, tyCstring, tyRef} + (if isPy(t): {t.kind} else: {}):
+      let v = e.cVar(e.cType(t, nodes[i]))
+      e.fn.lines.insert("  ".repeat(e.fn.ind) & v & " = " & codes[i] & ";", stop)
+      codes[i] = v
+    if hasCall(nodes[i]) or stop > marks[i]: later = true
 
 proc push(e: var Emitter) = e.fn.scopes.add @[]
 
@@ -1589,7 +1626,12 @@ proc seqCall(e: var Emitter; n: PNode; s: PSym): (bool, string) =
 proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
   template arg(i: int): string = e.expr(n[i])
   proc bin(e: var Emitter; op: string): string =
-    "(" & e.expr(n[1]) & " " & op & " " & e.expr(n[2]) & ")"
+    var marks = @[e.fn.lines.len]
+    var codes = @[e.expr(n[1])]
+    marks.add e.fn.lines.len
+    codes.add e.expr(n[2])
+    e.ordered([n[1], n[2]], codes, marks)
+    "(" & codes[0] & " " & op & " " & codes[1] & ")"
   if e.pyArith(n).len > 0:
     # (of an object Nim converts: Python's, as a C number)
     return e.unboxed(n.typ, e.obj(n), n)
@@ -3223,9 +3265,13 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
 
 proc callArgs(e: var Emitter; n: PNode): string =
   var args: seq[string]
+  var nodes: seq[PNode]
+  var marks: seq[int]
   let ft = if n[0].typ != nil: n[0].typ.skipTypes(abstractInst) else: nil
   for i in 1 ..< n.len:
     if isMarker(n[i].typ): continue
+    nodes.add n[i]
+    marks.add e.fn.lines.len
     if ft != nil and ft.kind == tyProc and ft.n != nil and i < ft.n.len and
         typeToString(ft.n[i].typ) == "PyKwargs" and
         unwrapArg(n[i]).kind in {nkNilLit, nkEmpty}:
@@ -3245,6 +3291,7 @@ proc callArgs(e: var Emitter; n: PNode): string =
       args.add "&(" & e.expr(x) & ")"
       continue
     args.add e.expr(n[i])
+  e.ordered(nodes, args, marks)
   args.join(", ")
 
 proc convert(e: var Emitter; src: PNode; to: PType; n: PNode): string =
@@ -3279,10 +3326,22 @@ proc methodCall(e: var Emitter; n: PNode; s: PSym): string =
     e.fail(n, "the method `" & s.name.s & "` of a class nimc did not read")
   let (intro, i) = e.run.slotOf[s.id]
   discard e.classOfType(intro.t)   # (one of another module's: it uses it)
-  let self = e.expr(n[1])
-  var args = @[self]
+  var marks = @[e.fn.lines.len]
+  var args = @[e.expr(n[1])]
+  var nodes = @[n[1]]
   for j in 2 ..< n.len:
-    if not isMarker(n[j].typ): args.add e.expr(n[j])
+    if not isMarker(n[j].typ):
+      marks.add e.fn.lines.len
+      nodes.add n[j]
+      args.add e.expr(n[j])
+  e.ordered(nodes, args, marks)
+  if hasCall(n[1]) and '(' in args[0]:
+    # (read twice, for its class and as the argument: once)
+    let v = e.cVar(e.cType(n[1].typ, n[1]))
+    e.fn.lines.insert("  ".repeat(e.fn.ind) & v & " = " & args[0] & ";",
+      if marks.len > 1: marks[1] else: e.fn.lines.len)
+    args[0] = v
+  let self = args[0]
   if e.run.isCpdef(s): args.add "0"
   e.resultOf("((struct __ntc_vt_" & intro.mang & " *)" & vtab(intro, self) &
     ")->" & slotName(intro.slots[i]) & "(" & args.join(", ") & ")", s, n)
@@ -3624,6 +3683,8 @@ proc onlyCNumber(body: PNode; s: PSym): bool =
   ok
 
 proc expr(e: var Emitter; n: PNode): string =
+  if e.fn.held.len > 0 and cast[pointer](n) in e.fn.held:
+    return e.fn.held[cast[pointer](n)]
   block:
     let b = e.cByteRead(n)
     if b.len > 0: return e.castTo(n.typ, b, n)
@@ -5688,7 +5749,26 @@ proc stmt0(e: var Emitter; n: PNode) =
       if target.kind != nkSym: e.fail(d, "a declaration of no symbol")
       e.declareLocal(target.sym, d[2], d)
   of nkAsgn, nkFastAsgn, nkSinkAsgn:
+    # (`a[f()] = g()`: the index first, as Nim's order is; C's is the
+    # compiler's)
+    var chain: seq[PNode]
+    var x = n[0]
+    while x.kind in {nkBracketExpr, nkHiddenDeref, nkCheckedFieldExpr, nkDotExpr} and x.len > 0:
+      if x.kind == nkBracketExpr: chain.add x
+      x = x[0]
+    var keys: seq[pointer]
+    if hasCall(n[1]):
+      for i in countdown(chain.high, 0):
+        for k in 1 ..< chain[i].len:
+          let ix = chain[i][k]
+          let t = if ix.typ != nil: ix.typ.skipTypes(abstractRange + {tyGenericInst, tyAlias}) else: nil
+          if hasCall(ix) and t != nil and t.kind in {tyBool, tyChar, tyEnum, tyInt .. tyUInt64}:
+            let v = e.cVar(e.cType(ix.typ, ix))
+            e.ln v & " = " & e.expr(ix) & ";"
+            e.fn.held[cast[pointer](ix)] = v
+            keys.add cast[pointer](ix)
     e.assign(n[0], n[1])
+    for k in keys: e.fn.held.del k
   of nkYieldStmt:
     # (a generator's: its value given, and its body left, to go on here)
     if not e.fn.gen: e.fail(n, "a `yield` outside a class's `items`")
