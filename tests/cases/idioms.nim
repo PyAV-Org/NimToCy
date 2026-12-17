@@ -546,3 +546,14 @@ proc pairsSwapped*(xs: PyObject): PyObject {.def.} =
 
 proc present*(a: PyObject) {.def.} =
   doAssert a != nil, &"missing {a}"
+
+# A module's variable of no type is Python's global, the module's attribute:
+# a proc that only gives it a new value may fail (nimc stores it in the
+# module's dict too)
+var ticks = 0
+proc tick() = ticks += 1
+proc setTicks*(n: int) {.cpdef.} = ticks = n
+proc ticked*(): int {.def.} =
+  tick()
+  tick()
+  ticks

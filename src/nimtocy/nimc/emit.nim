@@ -895,6 +895,7 @@ proc capture(e: var Emitter; body: proc (e: var Emitter): string):
 
 proc expr(e: var Emitter; n: PNode): string
 proc stmt(e: var Emitter; n: PNode)
+proc varArg(n: PNode; i: int): PNode
 proc stored(e: var Emitter; value: PNode; dest: PType): string
 proc assignInto(e: var Emitter; dst: string; t: PType; src: PNode)
 
@@ -6015,6 +6016,11 @@ proc stmt0(e: var Emitter; n: PNode) =
       if c.len > 0 and not c.startsWith("__ntc_o") and c != "Py_None" and
           not c.startsWith("__ntc_c"):
         e.ln c & ";"
+    # (a Python global the call changed, `inc g` or `g += 1`: the module's
+    # attribute too, as an assignment gives it)
+    for i in 1 ..< n.len:
+      let a = varArg(n, i)
+      if a != nil and a.sym.id in e.pyGlobals: e.mirrorGlobal(a.sym, a)
   else: e.fail(n, "no C yet for the statement " & $n.kind)
 
 # ---------------------------------------------------------------------------
@@ -6092,6 +6098,42 @@ proc loopsGenerator(e: Emitter; n: PNode): bool =
   for i in 0 ..< n.safeLen:
     if e.loopsGenerator(n[i]): return true
 
+proc varArg(n: PNode; i: int): PNode =
+  ## The variable that argument `i` of the call `n` passes to a `var`
+  ## parameter (`inc g`, `g += 1`), or nil.
+  var a = n[i]
+  let byAddr = a.kind in {nkHiddenAddr, nkAddr}
+  if byAddr: a = a[0]
+  if a.kind != nkSym: return nil
+  if byAddr: return a
+  if n[0].kind == nkSym and n[0].sym.typ != nil and n[0].sym.typ.n != nil and
+      i < n[0].sym.typ.n.len and n[0].sym.typ.n[i].typ != nil and
+      n[0].sym.typ.n[i].typ.kind == tyVar:
+    return a
+
+proc writesPyGlobal(n: PNode): bool =
+  ## Whether code gives a new value to a module's variable declared without
+  ## a type: Python's global to the translator, which nimc stores in the
+  ## module's dict too, and that may fail (see `mirrorGlobal`).
+  if n == nil: return false
+  case n.kind
+  of nkProcDef, nkFuncDef, nkLambda, nkIteratorDef, nkTemplateDef,
+     nkMacroDef, nkConverterDef, nkType, nkTypeSection: return false
+  else: discard
+  proc pyGlobal(x: PNode): bool =
+    x.kind == nkSym and x.sym.kind == skVar and x.sym.owner != nil and
+      x.sym.owner.kind == skModule and x.sym.ast != nil and
+      x.sym.ast.kind == nkIdentDefs and x.sym.ast[^2].kind == nkEmpty
+  if n.kind in {nkAsgn, nkFastAsgn} and pyGlobal(n[0]) or
+      n.kind in {nkHiddenAddr, nkAddr} and pyGlobal(n[0]):
+    return true
+  if n.kind in nkCallKinds:
+    for i in 1 ..< n.len:
+      let a = varArg(n, i)
+      if a != nil and pyGlobal(a): return true
+  for i in 0 ..< n.safeLen:
+    if writesPyGlobal(n[i]): return true
+
 proc findFallible(e: var Emitter; procs: seq[PSym]; groups: seq[seq[PSym]]) =
   ## The procs that may raise: those that work with Python, or call one
   ## that may, unless they say `{.raises: [].}`. The methods of a `group`,
@@ -6104,7 +6146,7 @@ proc findFallible(e: var Emitter; procs: seq[PSym]; groups: seq[seq[PSym]]) =
   for s in procs:
     if noRaise(s): continue
     if touchesPython(s.ast[bodyPos]) or e.run.isCpdef(s) or
-        e.loopsGenerator(s.ast[bodyPos]):
+        e.loopsGenerator(s.ast[bodyPos]) or writesPyGlobal(s.ast[bodyPos]):
       e.fallible.incl s.id
     var acc: seq[PSym]
     callees(s.ast[bodyPos], acc)
@@ -6380,7 +6422,8 @@ proc emitProc(e: var Emitter; s: PSym) =
   let sig = e.signature(s, name)
   e.protos.add "static " & sig & ";"
   let fallible = s.id in e.fallible
-  e.fn.full = fallible or touchesPython(s.ast[bodyPos]) or s.id in e.envVars
+  e.fn.full = fallible or touchesPython(s.ast[bodyPos]) or s.id in e.envVars or
+    writesPyGlobal(s.ast[bodyPos])
   if s.hasPragma(["nogil"]):
     let p = withPython(s.ast[bodyPos])
     if p != nil: e.fail(p, "Python's object, or error, without the GIL (in " &

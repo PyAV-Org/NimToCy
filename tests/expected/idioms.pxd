@@ -53,6 +53,8 @@ cdef enum Mood:
 cdef class Counted:
     cdef int n
 
+cpdef void setTicks(Py_ssize_t n)
+
 cdef extern from *:
     """
     #if !CYTHON_UPDATE_DESCRIPTOR_DOC && defined(__GNUC__) && \

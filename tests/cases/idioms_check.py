@@ -220,3 +220,5 @@ assert idioms.addChr("x", 200) == "x\xc8"
 assert idioms.ordAt("h\u20acllo", 1) == 0x20ac
 assert idioms.pairsSwapped([(1, 2), (3, 4)]) == [[2, 1], [4, 3]]
 assert failure(idioms.present, None) == ("missing None",)
+idioms.setTicks(5)
+assert idioms.ticked() == 7 and idioms.ticks == 7

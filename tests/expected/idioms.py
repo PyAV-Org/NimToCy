@@ -738,3 +738,24 @@ def pairsSwapped(xs: object):
 def present(a: object):
     if not (a is not None):
         raise AssertionError(f"missing {a}")
+
+
+ticks = 0
+
+
+@cython.cfunc
+def tick() -> cython.void:
+    global ticks
+    ticks += 1
+
+
+@cython.ccall
+def setTicks(n: cython.Py_ssize_t) -> cython.void:
+    global ticks
+    ticks = n
+
+
+def ticked() -> cython.Py_ssize_t:
+    tick()
+    tick()
+    return ticks
