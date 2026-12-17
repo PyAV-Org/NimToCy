@@ -26,8 +26,14 @@
 ##    Cython), is timed in one process; nimc's must be no more than
 ##    `$NIMTOCY_BENCH_LIMIT` (1.2) times slower at any case. Set
 ##    `NIMTOCY_BENCH=0` to skip it.
+##
+## What runs another program (`nim check`, Cython, nimc, the C compiler,
+## Python) runs as many at once as there are processors, and its results
+## are shown in order. nimc is built only when a source of it is newer
+## than the last build. The builds are in the temp dir, shared by testers:
+## a second one stops while one runs.
 
-import std/[os, osproc, strutils, algorithm, tables]
+import std/[os, osproc, strutils, algorithm, tables, times, exitprocs]
 import ../src/nimtocy/[parse, translate, check]
 
 let root = currentSourcePath.parentDir.parentDir
@@ -58,6 +64,50 @@ proc golden(path, actual: string) =
 proc sources(dir: string): seq[string] =
   for f in walkFiles(root / dir / "*.nim"): result.add f
   result.sort()
+
+# (one tester at a time: the builds below are in shared directories)
+let lockFile = getTempDir() / "nimtocy_tester.lock"
+if fileExists(lockFile):
+  let pid = readFile(lockFile).strip
+  if pid.len > 0 and pid != $getCurrentProcessId() and
+      execCmdEx("kill -0 " & pid).exitCode == 0:
+    echo "another tester (process ", pid, ") is running; its builds are in ",
+      getTempDir()
+    quit 1
+writeFile(lockFile, $getCurrentProcessId())
+addExitProc(proc () = removeFile(lockFile))
+
+let jobsDir = getTempDir() / "nimtocy_jobs"
+removeDir(jobsDir)
+createDir(jobsDir)
+var jobCount = 0
+
+proc runAll(cmds: seq[string]): seq[(string, int)] =
+  ## Shell commands, as many at once as there are processors: what each
+  ## printed (its output and errors) and its exit code, in the order given.
+  result.newSeq(cmds.len)
+  let n = max(1, countProcessors())
+  var running: seq[(int, Process, string)]
+  var next = 0
+  while next < cmds.len or running.len > 0:
+    while next < cmds.len and running.len < n:
+      let log = jobsDir / $jobCount & ".log"
+      inc jobCount
+      running.add (next, startProcess("(" & cmds[next] & ") >" & quoteShell(log) &
+        " 2>&1", options = {poEvalCommand}), log)
+      inc next
+    var finished = false
+    var i = 0
+    while i < running.len:
+      let code = running[i][1].peekExitCode
+      if code == -1:
+        inc i
+        continue
+      running[i][1].close()
+      result[running[i][0]] = (readFile(running[i][2]), code)
+      running.del i
+      finished = true
+    if not finished: sleep 5
 
 echo "golden files"
 var generated: seq[(string, TranslateResult)]
@@ -95,35 +145,71 @@ for file in sources("tests/errors"):
 
 echo "nim checker"
 let examples = root / "examples"
-proc checkOne(file: string; defines: seq[string]): (string, int) =
-  ## As the command line checks a file: with the modules it imports, and
-  ## which of them import each other, as the translator found them.
-  let res = checkFiles(@[file], importedModules(), @[examples], defines,
-    cache = false, imports = moduleImports())
-  (res.output, res.code)
+type CheckJob = object
+  ## One `nim check`, as the command line checks its files: with the
+  ## modules they import, and which of them import each other, as the
+  ## translator found them by then.
+  files, modules, defines: seq[string]
+  imports: Imports
+  cmd: string
+var checkJobs: seq[CheckJob]
 
+proc checkLater(files, defines: seq[string]): int =
+  ## A check to run with the others (see `checkResult`): its number.
+  result = checkJobs.len
+  var job = CheckJob(files: files, modules: importedModules(), defines: defines,
+    imports: moduleImports())
+  var cmd = ""
+  discard checkFiles(files, job.modules, @[examples], defines, cache = false,
+    imports = job.imports, runName = "job" & $result, keep = true,
+    runner = proc (nim: string; args: seq[string]): (string, int) =
+      cmd = quoteShell(nim)
+      for a in args: cmd.add " " & quoteShell(a)
+      ("", 0))
+  job.cmd = cmd
+  checkJobs.add job
+
+var checkOutputs: seq[(string, int)]
+proc checkResult(k: int): CheckResult =
+  ## What check `k` found, of what its `nim check` printed.
+  let job = checkJobs[k]
+  let printed = checkOutputs[k]
+  checkFiles(job.files, job.modules, @[examples], job.defines, cache = false,
+    imports = job.imports, runName = "job" & $k,
+    runner = proc (nim: string; args: seq[string]): (string, int) = printed)
+
+var eachCase: seq[(string, int)]
 for (file, _) in generated:
-  let (output, code) = checkOne(file, @["nimtocyTest"])
-  check code == 0 and output.len == 0, "check " & file.relativePath(root)
-  if code != 0 or output.len > 0: echo output.indent(8)
+  eachCase.add (file, checkLater(@[file], @["nimtocyTest"]))
+let bad = sources("tests/checkerrors")
+for file in bad:
+  # (for the translator to see what they import; their mistakes are the
+  # checker's to find)
+  try:
+    discard translate(parseNim(readFile(file), file).tree,
+      file.extractFilename, dir = file.parentDir)
+  except TranslateError: discard
+var all: seq[string]
+for (file, _) in generated: all.add file
+# (one `nim check` for many files, which says which of them have errors)
+let together = checkLater(all & bad, @["nimtocyTest"])
+var eachBad: seq[(string, int)]
+for file in bad: eachBad.add (file, checkLater(@[file], @[]))
+var cmds: seq[string]
+for job in checkJobs: cmds.add job.cmd
+checkOutputs = runAll(cmds)
+
+for (file, k) in eachCase:
+  let res = checkResult(k)
+  check res.code == 0 and res.output.len == 0, "check " & file.relativePath(root)
+  if res.code != 0 or res.output.len > 0: echo res.output.indent(8)
 block:
-  # One `nim check` for many files, which says which of them have errors.
-  let bad = sources("tests/checkerrors")
-  var files: seq[string]
-  for (file, _) in generated: files.add file
-  for file in bad:
-    # (for the translator to see what they import; their mistakes are the
-    # checker's to find)
-    try:
-      discard translate(parseNim(readFile(file), file).tree,
-        file.extractFilename, dir = file.parentDir)
-    except TranslateError: discard
-  let res = checkFiles(files & bad, importedModules(), @[examples],
-    @["nimtocyTest"], cache = false, imports = moduleImports())
+  let res = checkResult(together)
   check res.code != 0 and res.failed == bad, "check all the files in one run"
   if res.failed != bad: echo res.output.indent(8)
-for file in sources("tests/checkerrors"):
-  let (output, code) = checkOne(file, @[])
+for (file, k) in eachBad:
+  let res = checkResult(k)
+  let (output, code) = (res.output, res.code)
   let expectedPath = file.changeFileExt("expected")
   if update:
     var lines: seq[string]
@@ -161,21 +247,36 @@ else:
     let name = file.splitFile.name
     if res.py.len > 0: writeFile(build / name & ".py", res.py)
     if res.pxd.len > 0: writeFile(build / name & ".pxd", res.pxd)
+  # Every module is built before any check runs: a check may import the
+  # others.
+  var names, cmds, checks: seq[string]
   for (file, res) in generated:
     if res.py.len == 0: continue   # declarations only: used via cimport
     let name = file.splitFile.name
     let checkScript = file.parentDir / name & "_check.py"
-    var cmd: string
     if fileExists(checkScript):
       copyFile(checkScript, build / name & "_check.py")
-      cmd = "cd " & quoteShell(build) & " && " & quoteShell(python) &
+      cmds.add "cd " & quoteShell(build) & " && " & quoteShell(python) &
         " -m Cython.Build.Cythonize -3 -q -i " & name &
-        ".py >/dev/null 2>build_" & name & ".log && " & quoteShell(python) &
+        ".py >/dev/null 2>build_" & name & ".log"
+      checks.add "cd " & quoteShell(build) & " && " & quoteShell(python) &
         " " & name & "_check.py"
     else:
-      cmd = "cd " & quoteShell(build) & " && " & quoteShell(python) &
+      cmds.add "cd " & quoteShell(build) & " && " & quoteShell(python) &
         " -m cython -3 -I . " & name & ".py"
-    let (output, code) = execCmdEx(cmd)
+      checks.add ""
+    names.add name
+  let builds = runAll(cmds)
+  var checkCmds: seq[string]
+  for i, c in checks:
+    if c.len > 0 and builds[i][1] == 0: checkCmds.add c
+  let checked = runAll(checkCmds)
+  var k = 0
+  for i, name in names:
+    var (output, code) = builds[i]
+    if checks[i].len > 0 and code == 0:
+      (output, code) = checked[k]
+      inc k
     check code == 0, "cython " & name
     if code != 0:
       echo output.indent(8)
@@ -197,35 +298,53 @@ block nimcStep:
   let nbuild = getTempDir() / "nimtocy_nimc"
   removeDir(nbuild)
   createDir(nbuild / "out")
-  let nimcExe = nbuild / "nimc"
-  let (bout, bcode) = execCmdEx("nim c --hints:off -d:release -o:" &
-    quoteShell(nimcExe) & " " & quoteShell(root / "src/nimc.nim"))
-  check bcode == 0, "build nimc"
-  if bcode != 0:
-    echo bout.indent(8)
-    break nimcStep
+  # (built again only when a source of it is newer: it takes a while)
+  let nimcExe = getTempDir() / ("nimtocy_nimc_bin-" & NimVersion) / "nimc"
+  var stale = not fileExists(nimcExe)
+  if not stale:
+    let built = getLastModificationTime(nimcExe)
+    for f in walkDirRec(root / "src"):
+      if getLastModificationTime(f) > built:
+        stale = true
+        break
+  if stale:
+    createDir(nimcExe.parentDir)
+    let (bout, bcode) = execCmdEx("nim c --hints:off -d:release -o:" &
+      quoteShell(nimcExe) & " " & quoteShell(root / "src/nimc.nim"))
+    check bcode == 0, "build nimc"
+    if bcode != 0:
+      echo bout.indent(8)
+      break nimcStep
+  else: check true, "nimc built already"
   let nimRoot = findExe("nim").expandFilename.parentDir.parentDir
   var compiler = ""   # the nimble package of the compiler's sources
   for d in walkDirs(getHomeDir() / ".nimble/pkgs2/nim-" & NimVersion & "-*"):
     compiler = d
   let env = if compiler.len > 0 and not dirExists(nimRoot / "dist"):
               "NIMROOT=" & quoteShell(compiler) & " " else: ""
-  for ex in ["libav", "codec_context", "filters"]:
-    let (xout, xcode) = execCmdEx(env & quoteShell(nimcExe) &
-      " -d:nimtocyTest -p:" & quoteShell(examples) & " --outdir:" &
-      quoteShell(nbuild / "examples") & " " & quoteShell(examples / ex & ".nim"))
-    check xcode == 0, "nimc " & ex
-    if xcode != 0: echo xout.indent(8)
+  const exampleNames = ["libav", "codec_context", "filters"]
   var groups: seq[seq[string]]
   for name in nimcCases: groups.add @[name]
   groups.add nimcGroups
-  var cases: seq[string]   # (those whose C nimc wrote)
+  var nimcCmds: seq[string]
+  for ex in exampleNames:
+    nimcCmds.add env & quoteShell(nimcExe) &
+      " -d:nimtocyTest -p:" & quoteShell(examples) & " --outdir:" &
+      quoteShell(nbuild / "examples") & " " & quoteShell(examples / ex & ".nim")
   for group in groups:
     var srcs = ""
     for name in group:
       srcs.add " " & quoteShell(root / "tests/cases" / name & ".nim")
-    let (gout, gcode) = execCmdEx(env & quoteShell(nimcExe) &
-      " -d:nimtocyTest --outdir:" & quoteShell(nbuild / "out") & srcs)
+    nimcCmds.add env & quoteShell(nimcExe) &
+      " -d:nimtocyTest --outdir:" & quoteShell(nbuild / "out") & srcs
+  let nimcRuns = runAll(nimcCmds)
+  for i, ex in exampleNames:
+    let (xout, xcode) = nimcRuns[i]
+    check xcode == 0, "nimc " & ex
+    if xcode != 0: echo xout.indent(8)
+  var cases: seq[string]   # (those whose C nimc wrote)
+  for i, group in groups:
+    let (gout, gcode) = nimcRuns[exampleNames.len + i]
     check gcode == 0, "nimc " & group.join(" ")
     if gcode == 0: cases.add group
     else: echo gout.indent(8)
@@ -251,23 +370,33 @@ block nimcStep:
     break nimcStep
   let shared = when defined(macosx): "-shared -undefined dynamic_lookup"
                else: "-shared -fPIC"
-  var built: seq[string]
+  const x86 = defined(macosx) and hostCPU == "arm64"
+    # (and as x86-64's compiler sees it, whose C differs: a `va_list` is an
+    # array there)
+  var ccCmds: seq[string]
   for name in cases:
     let c = nbuild / "out" / name & ".c"
-    let (cout, ccode) = execCmdEx(quoteShell(cc) & " " & shared &
+    ccCmds.add quoteShell(cc) & " " & shared &
       " -O1 -Wall -Wsign-compare -Wunreachable-code -Werror -Wno-unused -I" & quoteShell(includeDir) &
-      " -o " & quoteShell(nbuild / "out" / name & ".abi3t.so") & " " & quoteShell(c))
+      " -o " & quoteShell(nbuild / "out" / name & ".abi3t.so") & " " & quoteShell(c)
+    if x86:
+      ccCmds.add quoteShell(cc) & " -arch x86_64 " &
+        "-fsyntax-only -Wall -Wsign-compare -Wunreachable-code -Werror -Wno-unused -I" & quoteShell(includeDir) &
+        " " & quoteShell(c)
+  let ccRuns = runAll(ccCmds)
+  var built: seq[string]
+  let per = if x86: 2 else: 1
+  for i, name in cases:
+    let (cout, ccode) = ccRuns[i * per]
     check ccode == 0, "cc " & name
     if ccode == 0: built.add name
     else: echo cout.indent(8)
-    when defined(macosx) and hostCPU == "arm64":
-      # and as x86-64's compiler sees it, whose C differs (a `va_list` is an
-      # array there)
-      let (xout, xcode) = execCmdEx(quoteShell(cc) & " -arch x86_64 " &
-        "-fsyntax-only -Wall -Wsign-compare -Wunreachable-code -Werror -Wno-unused -I" & quoteShell(includeDir) &
-        " " & quoteShell(c))
+    if x86:
+      let (xout, xcode) = ccRuns[i * per + 1]
       check xcode == 0, "cc x86_64 " & name
       if xcode != 0: echo xout.indent(8)
+  var runs: seq[(string, string)]   # (a Python, a module)
+  var runCmds: seq[string]
   for python in pythons:
     for name in built:
       let checkScript = root / "tests/cases" / name & "_check.py"
@@ -275,10 +404,12 @@ block nimcStep:
         if fileExists(checkScript): quoteShell(python) & " " & quoteShell(checkScript)
         else: quoteShell(python) & " -c \"import " & name & "\""
       # (the check script is not in the build directory, the modules are)
-      let (output, code) = execCmdEx("cd " & quoteShell(nbuild / "out") &
-        " && PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 " & cmd)
-      check code == 0, python.extractFilename & " " & name
-      if code != 0: echo output.indent(8)
+      runs.add (python, name)
+      runCmds.add "cd " & quoteShell(nbuild / "out") &
+        " && PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 " & cmd
+  for i, (output, code) in runAll(runCmds):
+    check code == 0, runs[i][0].extractFilename & " " & runs[i][1]
+    if code != 0: echo output.indent(8)
 
   echo "speed"
   if getEnv("NIMTOCY_BENCH") == "0":

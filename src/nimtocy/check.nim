@@ -2480,7 +2480,8 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
                  defines: seq[string] = @[]; cache = true;
                  imports: Imports = initTable[string, seq[(int, string)]](),
                  runner: CheckRunner = nil;
-                 topLevelProcs = false): CheckResult =
+                 topLevelProcs = false; runName = "";
+                 keep = false): CheckResult =
   ## Runs one `nim check` over `files`. `modules` are the other `.nim` files
   ## they import, directly or not: the checker reads a copy of each file, in
   ## which `import py/...` is rewritten (see `rewritePyImports`), and an
@@ -2494,7 +2495,10 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
   ## cycle are checked as one module (see `mergeCycle`).
   ##
   ## `runner`, if given, runs the checker in place of `nim check` (and the
-  ## cache is not used).
+  ## cache is not used). `runName` names the tree of copies Nim reads (else
+  ## one for the process), which `keep` leaves: a runner may then hand the
+  ## command to be run later, and a second call, of the same tree, read what
+  ## it printed (the tester runs many at once so).
   ##
   ## With `topLevelProcs`, each top-level statement other than a declaration
   ## is a proc's body (`topLevelProc`), so that Nim's check keeps it typed,
@@ -2527,11 +2531,12 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
   if cached and fileExists(passed): return
 
   # A tree of its own for each run: nothing stale can satisfy an import.
-  let root = support / ("run" & $getCurrentProcessId())
+  let root = support / (if runName.len > 0: runName else: "run" & $getCurrentProcessId())
   removeDir(root)
   defer:
     # (`NIMTOCY_KEEP_CHECK=1` leaves what Nim read, to look at.)
-    if getEnv("NIMTOCY_KEEP_CHECK").len == 0: removeDir(root)
+    if keep: discard
+    elif getEnv("NIMTOCY_KEEP_CHECK").len == 0: removeDir(root)
     else: stderr.writeLine "nimtocy: the checker's files are in " & root
   # The copy Nim reads of each file, and where each of its lines is from.
   var origins: Table[string, seq[Origin]]
