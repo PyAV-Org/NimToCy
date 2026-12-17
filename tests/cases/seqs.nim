@@ -169,3 +169,22 @@ proc tupleCopy*(a: seq[PyObject]): PyTuple {.def.} =
   let t = (a, 1)
   a.add 2
   (t[0], a)
+
+# A seq whose type Nim infers (of an `if`, a slice, an item of a seq of
+# seqs, a loop's item, a tuple's) is still a seq: `add` appends
+proc inferredSeqs*(c: bool; a: seq[PyObject]; xss: seq[seq[PyObject]]): PyTuple {.def.} =
+  var r = (if c: a else: @[])
+  r.add 1
+  var s = a[0 .. ^1]
+  s.add 2
+  var firsts: seq[PyObject] = @[]
+  for x in xss:
+    var y = x
+    y.add 3
+    firsts.add y[0]
+  var both = @[a, a]
+  both[0].add 4
+  var (p, q) = (a, a)
+  p.add 5
+  q.add 6
+  (a, r, s, xss, firsts, both, p, q)

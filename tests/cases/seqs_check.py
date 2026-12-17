@@ -53,3 +53,5 @@ assert m.arrayCopies() == (1, 100, 0, 7)
 assert m.branchCopy(True, [1], [2]) == ([1], [2], [1, 0])
 assert m.branchCopy(False, [1], [2]) == ([1], [2], [2, 0])
 assert m.tupleCopy([0]) == ([0], [0, 2])
+assert m.inferredSeqs(True, [0], [[7], [8]]) == (
+    [0], [0, 1], [0, 2], [[7], [8]], [7, 8], [[0, 4], [0]], [0, 5], [0, 6])

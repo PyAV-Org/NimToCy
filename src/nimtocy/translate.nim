@@ -1062,6 +1062,11 @@ proc flagOperand(t: var Translator; ty: CyType; n: PNode; need: int): string =
   let mask = t.flagMask(ty, n)
   if mask.len > 0: mask else: t.exPrec(n, need)
 
+proc isPyKind(ty: CyType; name: string): bool =
+  ## `ty` is the Python type `name`, typed (`list[T]`) or not.
+  ty != nil and ty.kind == tkPy and
+    (ty.pyName == name or ty.pyName.startsWith(name & "["))
+
 proc resolveType(t: var Translator; n: PNode): CyType =
   case n.kind
   of nkEmpty: nil
@@ -1161,6 +1166,9 @@ proc resolveType(t: var Translator; n: PNode): CyType =
       if item != nil and t.seqItemOk(item): return t.seqType(item)
       let ty = newPy("list")
       ty.valueSeq = true
+      if item != nil and (isPyKind(stripConst(item), "list") or
+          stripConst(item).pyName == "bytearray"):
+        ty.elem = item   # (`seq[seq[T]]`: its items are values too)
       ty
     of "set", "Hashset":
       let bits = t.flagSetType(n)
@@ -2719,15 +2727,21 @@ proc typeOfExpr(t: var Translator; n: PNode): CyType =
     nil
   of nkPar:
     if n.len == 1: t.typeOfExpr(n[0]) else: nil
-  of nkIfExpr:
+  of nkIfExpr, nkIfStmt:
     # (a seq of C values, which each branch gives: else untyped, as Python's)
+    if n.kind == nkIfStmt and (n.len == 0 or n[^1].kind notin {nkElse, nkElseExpr}):
+      return nil
     var r: CyType = nil
     for b in n:
       var v = b[^1]
       while v.kind in {nkStmtList, nkStmtListExpr} and v.len == 1: v = v[0]
       let ty = t.typeOfExpr(v)
-      if not isCSeq(ty) or r != nil and seqKey(ty) != seqKey(r): return nil
-      r = ty
+      if isPyKind(stripConst(ty), "list") and stripConst(ty).valueSeq:
+        # (a seq of objects, which each branch gives)
+        if r != nil and not (isPyKind(stripConst(r), "list") and stripConst(r).valueSeq):
+          return nil
+      elif not isCSeq(ty) or r != nil and seqKey(ty) != seqKey(r): return nil
+      if r == nil: r = ty
     r
   of nkStmtListExpr:
     if n.len == 2 and n[0].kind in {nkVarSection, nkLetSection}:
@@ -2763,6 +2777,9 @@ proc typeOfExpr(t: var Translator; n: PNode): CyType =
     let isSlice = n.len == 2 and n[1].kind == nkInfix and
       identText(n[1][0]) in ["..", "..<", "..^", "..<^"]
     if isCSeq(bt): return (if isSlice: bt elif n.len == 2: bt.elem else: nil)
+    if isPyKind(bt, "list") and bt.valueSeq:
+      # (a seq of objects: a slice is one too; an item, a value if a list)
+      return (if isSlice: bt elif n.len == 2: bt.elem else: nil)
     while bt != nil and bt.kind == tkNamed and bt.base != nil:
       bt = stripConst(bt.base)   # `type PP = ptr ptr T`
     if bt == nil or bt.kind notin {tkPtr, tkArray}: nil
@@ -2884,13 +2901,18 @@ proc typeOfExpr(t: var Translator; n: PNode): CyType =
     if op == "$" or op == "&": return strType
     if op == "@":
       let st = t.atSeqType(n, nil)
-      return if st != nil: st else: listType
+      return if st != nil: st else: t.typeOfExpr(n[1])
     if op in ["*", "**"]: return nil
     t.typeOfExpr(n[1])
   of nkBracket:
-    # (Nim's array, a value: copied where a variable's is stored)
+    # (Nim's array, a value: copied where a variable's is stored; of seqs,
+    # its items are values too)
     let ty = newPy("list")
     ty.valueSeq = true
+    if n.len > 0 and n[0].kind != nkForStmt:
+      let it = stripConst(t.typeOfExpr(n[0]))
+      if it != nil and (isPyKind(it, "list") and it.valueSeq or it.pyName == "bytearray"):
+        ty.elem = it
     ty
   of nkTableConstr: dictType
   of nkCurly:
@@ -3125,11 +3147,6 @@ proc ctWorthy(t: var Translator; n: PNode): bool =
 
 proc checkAssignable(t: var Translator; target: PNode)
 
-
-proc isPyKind(ty: CyType; name: string): bool =
-  ## `ty` is the Python type `name`, typed (`list[T]`) or not.
-  ty != nil and ty.kind == tkPy and
-    (ty.pyName == name or ty.pyName.startsWith(name & "["))
 
 proc seqItemOk(t: Translator; item: CyType): bool =
   ## Whether a `seq` of `item` holds C values: a number, `bool`, `char`
@@ -5161,7 +5178,8 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
           "which becomes a list comprehension")
         return ("[]", atomPrec)
       return (t.comprehension(n[0], "[", "]"), atomPrec)
-    ("[" & t.argList(n.sons) & "]", atomPrec)
+    # (a seq read into it is copied, as Nim's is)
+    ("[" & n.sons.mapIt(t.copied(it, t.ex(it))).join(", ") & "]", atomPrec)
   of nkCurly:
     if isFlagSet(expected):
       let mask = t.flagMask(expected, n)
@@ -6458,7 +6476,9 @@ proc copied(t: var Translator; value: PNode; rhs: string;
     located = t.isFieldOf(value[0], identText(value[1])) or
       t.lentCall(value) != nil
   of nkBracketExpr:
-    located = true
+    # (a slice is a new value already)
+    located = not (value.len == 2 and value[1].kind == nkInfix and
+      identText(value[1][0]) in ["..", "..<", "..^", "..<^"])
   of nkCall, nkCommand:
     located = t.lentCall(value) != nil
   of nkIfExpr, nkIfStmt, nkCaseStmt, nkPar, nkStmtListExpr:
@@ -6579,9 +6599,21 @@ proc varSection(t: var Translator; n: PNode; ind: int) =
                  else: t.declareModule(identText(it), nil)
         if n.kind == nkLetSection and t.fn.active:
           t.scopes[^1][norm(identText(it))].immutable = "a `let`"
+      # (and a seq among them: untyped, but known to be one)
+      var noted: seq[CyType]
+      if t.fn.active and items.len == 0:
+        if value.kind in {nkPar, nkTupleConstr} and value.len == d.len - 2:
+          noted = value.sons.mapIt(t.typeOfExpr(it))
+        else:
+          let vt = t.typeOfExpr(value)
+          if vt != nil and vt.kind == tkPy and vt.elems.len == d.len - 2: noted = vt.elems
       var names: seq[string]
       for i, it in d.sons[0..^3]:
         names.add t.target(it, if items.len > 0: items[i] else: nil)
+        if i < noted.len and it.kind in {nkIdent, nkAccQuoted} and
+            (let ty = stripConst(noted[i]);
+             ty != nil and (isPyKind(ty, "list") and ty.valueSeq or ty.pyName == "bytearray")):
+          t.scopes[^1][norm(identText(it))].typ = noted[i]
       t.emit(ind, names.join(", ") & " = " & t.ex(value))
     of nkIdentDefs, nkConstDef:
       let declared = d[^2].kind != nkEmpty
@@ -6989,10 +7021,13 @@ proc forStmt(t: var Translator; n: PNode; ind: int) =
     # What `for x in src` yields, as Nim types x: an item of a typed list,
     # set or tuple, what a class's `items` iterator or a called iterator
     # yields. Only a class is used, so that x's C fields are reachable.
-    var itemType: CyType = nil
+    var itemType, noted: CyType = nil
     if vars.len == 1 and mode in ["", "items"]:
       if srcType != nil and srcType.kind == tkPy:
         itemType = srcType.elem
+        # (a seq's item that is a seq: untyped, but known to be one)
+        if isPyKind(stripConst(srcType), "list") and stripConst(srcType).valueSeq:
+          noted = srcType.elem
       elif src.kind in nkCallKinds:
         let s = t.calleeSym(src)
         if s != nil and s.isIter: itemType = s.typ
@@ -7032,6 +7067,8 @@ proc forStmt(t: var Translator; n: PNode; ind: int) =
         names.add t.tupleTarget(v, true)
       else:
         names.add t.loopVar(v, itemType)
+        if itemType == nil and noted != nil and v.kind in {nkIdent, nkAccQuoted}:
+          t.lookup(identText(v)).typ = noted
         if vars.len == 1 and mode in ["", "items"] and isPyKind(srcType, "str"):
           t.lookup(identText(v)).strChar = true
     let source =

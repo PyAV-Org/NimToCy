@@ -872,3 +872,21 @@ def tupleCopy(a: list):
     t = (list(a), 1)
     a.append(2)
     return (t[0], a)
+
+
+def inferredSeqs(c: c_bool, a: list, xss: list):
+    r = list(a if c else [])
+    r.append(1)
+    s = a[:]
+    s.append(2)
+    firsts: list = []
+    for x in xss:
+        y = list(x)
+        y.append(3)
+        firsts.append(y[0])
+    both = [list(a), list(a)]
+    both[0].append(4)
+    p, q = (list(a), list(a))
+    p.append(5)
+    q.append(6)
+    return (list(a), r, s, list(xss), firsts, both, p, q)

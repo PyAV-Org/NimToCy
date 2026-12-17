@@ -1594,6 +1594,12 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
   if e.pyArith(n).len > 0:
     # (of an object Nim converts: Python's, as a C number)
     return e.unboxed(n.typ, e.obj(n), n)
+  if m == mAppendSeqElem and n.len == 3 and isPy(n[1].typ):
+    # (`xs.add x` of a seq of objects, a list: Python's append, of a copy
+    # where Nim's is one)
+    let item = if isPy(n[2].typ): e.stored(n[2], nil) else: e.obj(n[2])
+    e.chk("PyList_Append(" & e.obj(n[1]) & ", " & item & ") < 0", n)
+    return ""
   if m in {mEqI, mEqF64, mLtI, mLtF64, mLeI, mLeF64, mLtU, mLeU} and n.len == 3:
     proc unconverted(a: PNode): PNode =
       # (an object Nim converts to its number, by cy.nim's converter)
@@ -1862,7 +1868,8 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
     var lit = n[1]
     while lit.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and lit.len == 2: lit = lit[1]
     if lit.kind == nkBracket:
-      for it in lit: items.add e.obj(it)
+      # (a seq read into it is copied, as Nim's is)
+      for it in lit: items.add(if isPy(it.typ): e.stored(it, nil) else: e.obj(it))
     else: e.fail(n, "`@` of no literal is not done yet")
     let r = e.objTmp("PyList_New(" & $items.len & ")", n)
     for i, it in items:
@@ -4337,8 +4344,9 @@ proc needsCopy(e: Emitter; value: PNode; dest: PType): bool =
       t.skipTypes(abstractRange + {tyGenericInst, tyAlias, tyVar, tyLent}).kind == tySequence
   if dest != nil and not copied(dest): return false
   var v = value
-  while v.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and v.len == 2:
-    v = v[1]
+  while v.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and v.len == 2 or
+      v.kind == nkHiddenDeref:
+    v = v[^1]   # (and a `lent` loop variable's item: a location)
   if not copied(v.typ): return false
   case v.kind
   of nkSym:
