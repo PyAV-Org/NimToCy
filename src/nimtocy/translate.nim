@@ -818,14 +818,15 @@ proc twinOf(t: var Translator; m: Sym; args: openArray[PNode]): string =
     t.twinImports.mgetOrPut(ti.module, initOrderedSet[string]()).incl m.info.twin
   m.info.twin
 
-proc ordered(m: Sym; args: openArray[PNode]; local: bool): seq[PNode] =
+proc ordered(m: Sym; args: openArray[PNode]; local: bool;
+             receiver = true): seq[PNode] =
   ## The arguments of a call of the def proc `m` (its receiver's not among
   ## them) in its parameters' order, as Nim evaluates them: a named one in
   ## its place, a parameter left out before the last given as its default.
   ## Empty, with `args` not, when a name is no parameter or a parameter
   ## without a default is left out (or, unless `local`, one whose default
   ## is not a literal, which may name what only its own module has).
-  let params = m.info.params[1..^1]
+  let params = if receiver: m.info.params[1..^1] else: m.info.params
   var slots = newSeq[PNode](params.len)
   var at = 0
   for a in args:
@@ -958,6 +959,54 @@ proc curlySetType(t: var Translator; n: PNode): CyType =
   t.enumSetType(found, n)
 
 proc isFlagSet(ty: CyType): bool = ty != nil and ty.flags.len > 0
+
+proc enumText(t: var Translator; ty: CyType; code: string): string =
+  ## `$e` of an enum of the module's, as Nim writes it: the name of its
+  ## field, or the string the field is given; else "" (of an enum whose
+  ## values are not literals, or C's).
+  let ti = t.typeInfoOf(stripConst(ty))
+  if ti == nil or ti.kind != okEnum or ti.extern != nil or ti.node == nil or
+      ty.kind == tkPy:
+    return ""
+  var texts: seq[(BiggestInt, string)]
+  var next: BiggestInt = 0
+  for f in ti.node[2].sons[1..^1]:
+    var text = nameDef(if f.kind == nkEnumFieldDef: f[0] else: f).name
+    if f.kind == nkEnumFieldDef:
+      var v = f[1]
+      if v.kind in {nkPar, nkTupleConstr} and v.len == 2:
+        let (a, b) = (v[0], v[1])
+        if a.kind notin {nkIntLit..nkUInt64Lit} or
+            b.kind notin {nkStrLit..nkTripleStrLit}:
+          return ""
+        next = a.intVal
+        text = b.strVal
+      elif v.kind in {nkIntLit..nkUInt64Lit}: next = v.intVal
+      elif v.kind in {nkStrLit..nkTripleStrLit}: text = v.strVal
+      else: return ""
+    texts.add (next, text)
+    inc next
+  if texts.len == 0: return ""
+  let name = "_ntc_enumstr_" & ti.name
+  if name notin t.helpers:
+    let first = texts[0][0]
+    var dense = true
+    for i, (v, _) in texts:
+      if v != first + i: dense = false
+    var body: string
+    if dense:
+      var lits: seq[string]
+      for (_, x) in texts: lits.add strLit(x)
+      body = "    if " & $first & " <= e < " & $(first + texts.len) & ":\n" &
+        "        return (" & lits.join(", ") & (if lits.len == 1: "," else: "") &
+        ")[e - " & $first & "]\n"
+    else:
+      for (v, x) in texts:
+        body.add "    if e == " & $v & ":\n        return " & strLit(x) & "\n"
+    t.helpers[name] = "@cython.cfunc\n" &
+      "def " & name & "(e: cython.longlong) -> str:\n" & body &
+      "    return str(e) + \" (invalid data!)\""
+  name & "(" & code & ")"
 
 proc setText(t: var Translator; ty: CyType; code: string): string =
   ## `$s` of a bit set, as Nim writes one: its members' names, `{A, C}`.
@@ -1948,7 +1997,9 @@ proc collectProc(t: var Translator; n: PNode; pushed: Table[string, PNode];
       "itself; declare it with `proc`")
     return
   if info.isProperty or info.isSetter or info.isIter:
-    if info.flavor == pfCdef and "cpdef" notin pr and owner != nil:
+    # (a generator is Python's: Cython has no cdef one, of a class or not)
+    if info.flavor == pfCdef and "cpdef" notin pr and
+        (owner != nil or info.isIter):
       info.flavor = pfDef
   if owner != nil and n.kind == nkMethodDef and "base" notin pr and
       info.flavor == pfCdef:
@@ -3332,6 +3383,20 @@ proc argList(t: var Translator; args: openArray[PNode];
       else:
         parts.add t.ex(a, exp)
   parts.join(", ")
+
+proc cdefOrder(t: Translator; s: Sym; args: seq[PNode]): seq[PNode] =
+  ## The arguments of a call of the cdef function `s`, named ones in their
+  ## places and those left out before them their defaults: Cython does not
+  ## skip an optional parameter of a C function for a named one.
+  if s.info == nil or s.info.flavor != pfCdef or s.info.extern != nil or
+      not args.anyIt(it.kind == nkExprEqExpr):
+    return args
+  # (a default that is not a literal only of the module's own: it may name
+  # what only its module has)
+  let local = t.globals.getOrDefault(norm(s.info.nimName)) == s
+  result = ordered(s, args, local = local, receiver = false)
+  # (as written where no default is filled in; else Cython's to report)
+  if result.len == 0 or result.len == args.len: result = args
 
 proc twinCall(t: var Translator; m: Sym; recv: PNode;
               args: openArray[PNode]): string =
@@ -4786,7 +4851,67 @@ proc seqInfix(t: var Translator; n: PNode): (string, int) =
   else: discard
   ("", 0)
 
+proc folded(t: var Translator; n: PNode; called: var bool): (bool, BiggestInt) =
+  ## The value of `n`, worked out now where Nim's checker would see a
+  ## constant: char and integer literals, `ord`, `chr`, strutils'
+  ## `toUpperAscii` and `toLowerAscii` of one, and `+`, `-`, `*` of them.
+  ## `called`: whether a call was folded.
+  case n.kind
+  of nkCharLit: (true, n.intVal)
+  of nkIntLit: (true, n.intVal)
+  of nkPar:
+    if n.len == 1: t.folded(n[0], called) else: (false, 0)
+  of nkCall, nkCommand, nkDotExpr:
+    var f, arg: PNode
+    if n.kind == nkDotExpr: (f, arg) = (n[1], n[0])
+    elif n.len == 2 and n[0].kind == nkDotExpr: return (false, 0)
+    elif n.len == 2: (f, arg) = (n[0], n[1])
+    elif n.len == 1 and n[0].kind == nkDotExpr: (f, arg) = (n[0][1], n[0][0])
+    else: return (false, 0)
+    if f.kind notin {nkIdent, nkAccQuoted}: return (false, 0)
+    let name = norm(identText(f))
+    if name notin ["ord", "chr", "toupperascii", "tolowerascii"] or
+        t.lookup(identText(f)) != nil:
+      return (false, 0)
+    let (ok, v) = t.folded(arg, called)
+    if not ok: return (false, 0)
+    # (of a char: `toUpperAscii` of a str is another proc)
+    if name in ["toupperascii", "tolowerascii"] and
+        not (arg.kind == nkCharLit or t.typeOfExpr(arg) == charType):
+      return (false, 0)
+    if name == "chr" and v notin 0 .. 255: return (false, 0)
+    called = true
+    case name
+    of "toupperascii": (true, (if v in ord('a') .. ord('z'): v - 32 else: v))
+    of "tolowerascii": (true, (if v in ord('A') .. ord('Z'): v + 32 else: v))
+    else: (true, v)
+  of nkInfix:
+    let op = identText(n[0])
+    if op notin ["+", "-", "*"]: return (false, 0)
+    let (a, x) = t.folded(n[1], called)
+    if not a: return (false, 0)
+    let (b, y) = t.folded(n[2], called)
+    if not b: return (false, 0)
+    if x.abs > 1 shl 40 or y.abs > 1 shl 20: return (false, 0)
+    case op
+    of "+": (true, x + y)
+    of "-": (true, x - y)
+    else: (true, x * y)
+  else: (false, 0)
+
 proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
+  if n.kind in {nkCall, nkCommand, nkInfix, nkDotExpr}:
+    # (an integer that Nim's checker sees as a constant: `ord('a')`,
+    # `ord(toUpperAscii('q')) + 1`, its value)
+    var called = false
+    let (ok, v) = t.folded(n, called)
+    if ok and called and t.typeOfExpr(n) in [intType, nil] and
+        (n.kind != nkDotExpr or norm(identText(n[1])) == "ord"):
+      if n.kind notin {nkInfix} and not (n.kind in {nkCall, nkCommand} and
+          norm(identText(if n[0].kind == nkDotExpr: n[0][1] else: n[0])) == "ord"):
+        discard   # (a char: written as it was)
+      else:
+        return ($v, if v < 0: 11 else: atomPrec)
   if expected != nil and n.kind in {nkIdent, nkAccQuoted, nkDotExpr, nkCall,
       nkCommand, nkBracketExpr, nkPrefix, nkInfix, nkPar} and
       stripConst(expected).kind == tkPy:
@@ -5197,7 +5322,9 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
     of "$":
       let ty = t.typeOfExpr(n[1])
       if isCSeq(ty): return (t.seqHelper(ty, "str") & "(" & t.ex(n[1]) & ")", atomPrec)
-      if isFlagSet(ty): (t.setText(ty, t.ex(n[1])), atomPrec)
+      if isFlagSet(ty): return (t.setText(ty, t.ex(n[1])), atomPrec)
+      let et = t.enumText(ty, t.ex(n[1]))
+      if et.len > 0: (et, atomPrec)
       else: ("str(" & t.ex(n[1]) & ")", atomPrec)
     of "@":
       let st = t.atSeqType(n, expected)
@@ -5581,8 +5708,8 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
       let (prefix, g) = t.ufcsTarget(callee[1], recvType, fname)
       if g != nil:
         # UFCS: `x.f(y)` calls the module-level proc `f(x, y)`.
-        return (prefix & g.outName & "(" & t.argList(@[recv] & args, g.params, g) &
-          ")", atomPrec)
+        return (prefix & g.outName & "(" &
+          t.argList(t.cdefOrder(g, @[recv] & args), g.params, g) & ")", atomPrec)
     let call = if isClass(recvType): t.twinCall(m, recv, args) else: ""
     if call.len > 0:
       # Nim's static dispatch: the cdef function of the proc's body
@@ -5649,8 +5776,10 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
         else: parts.add (true, a.strVal)
       else:
         let ty = t.typeOfExpr(a)   # (a bit set or a seq: as Nim writes it)
+        let et = if isFlagSet(ty) or isCSeq(ty): "" else: t.enumText(ty, t.ex(a))
         parts.add (false, if isFlagSet(ty): t.setText(ty, t.ex(a))
                           elif isCSeq(ty): t.seqHelper(ty, "str") & "(" & t.ex(a) & ")"
+                          elif et.len > 0: et
                           else: t.ex(a))
     var spaced: seq[string]
     var fits = parts.len > 1
@@ -5711,7 +5840,38 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
   of "$":
     let ty = t.typeOfExpr(args[0])
     if isFlagSet(ty): return (t.setText(ty, t.ex(args[0])), atomPrec)
+    let et = t.enumText(ty, t.ex(args[0]))
+    if et.len > 0: return (et, atomPrec)
     return ("str(" & t.ex(args[0]) & ")", atomPrec)
+  of "abs":
+    # (of a C integer, C's: Cython's `abs` of a `Py_ssize_t` or an `int64_t`
+    # is Python's, of an object; of `INT_MIN`, as Nim's with `-d:danger`)
+    if args.len == 1:
+      let ty = stripConst(t.typeOfExpr(args[0]))
+      if ty != nil and ty.kind in {tkPrim, tkNamed} and ty.isInt and
+          not isCChar(ty) and not isFlagSet(ty) and ty.cName.len > 0 and
+          ty.cName notin ["int", "long", "long long"]:   # (C's own, to Cython)
+        let ann = pyAnn(ty)
+        var key = ""
+        for c in ann: key.add(if c in IdentChars: c else: '_')
+        let name = "_ntc_abs_" & key
+        if name notin t.helpers:
+          t.helpers[name] = "@cython.cfunc\n@cython.inline\n" &
+            "@cython.exceptval(check=False)\n" &
+            "def " & name & "(x: " & ann & ") -> " & ann & ":\n" &
+            "    return x if x >= 0 else -x"
+        return (name & "(" & t.ex(args[0]) & ")", atomPrec)
+  of "ord":
+    # (Nim's: an enum's or an integer's value, not Python's `ord` of a
+    # one-character str)
+    if args.len == 1:
+      let ty = stripConst(t.typeOfExpr(args[0]))
+      let ti = t.typeInfoOf(ty)
+      if ty != nil and ty.kind != tkPy and (ty.isInt or ty == boolType or
+          ti != nil and ti.kind == okEnum):
+        let v = if isCChar(ty): "cython.cast(cython.uchar, " & t.ex(args[0]) & ")"
+                else: t.ex(args[0])   # (a char's is 0 .. 255, as Nim's)
+        return ("cython.cast(cython.Py_ssize_t, " & v & ")", atomPrec)
   of "isnil": return t.nilCompare(args[0], false)
   of "newexception":
     let rest = if args.len > 1: t.argList(args[1..^1]) else: ""
@@ -5742,8 +5902,8 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
     if s.kind == syMethod and args.len > 0:
       return (t.exPrec(args[0], atomPrec) & "." & s.outName & "(" &
         t.argList(args[1..^1], s.params, s) & ")", atomPrec)
-    return (prefix & s.outName & "(" & t.argList(args, s.params, s) & ")",
-      atomPrec)
+    return (prefix & s.outName & "(" & t.argList(t.cdefOrder(s, args), s.params, s) &
+      ")", atomPrec)
   if s == nil and args.len > 0:
     # `f(x)` is `x.f()` when `x` is of a known class with a method `f`
     let ti = t.typeInfoOf(t.typeOfExpr(args[0]))
@@ -6173,10 +6333,26 @@ proc varSection(t: var Translator; n: PNode; ind: int) =
     of nkVarTuple:
       if t.pyValue(d[^1]):
         t.note(d, @["Exception"], "unpacking a Python value")
-      let names = d.sons[0..^3].mapIt(
-        (if t.fn.active: t.declareLocal(identText(it), nil).outName
-         else: t.declareModule(identText(it), nil)))
-      t.emit(ind, names.join(", ") & " = " & t.ex(d[^1]))
+      # (a `let`'s names, of a value that is no literal, typed as Nim types
+      # them: the tuple's items, where each is a type Cython can spell)
+      var items: seq[CyType]
+      let value = d[^1]
+      if n.kind == nkLetSection and t.fn.active and value.kind notin
+          {nkPar, nkTupleConstr, nkBracket} and d[^2].kind == nkEmpty:
+        let vt = t.typeOfExpr(value)
+        if vt != nil and vt.kind == tkPy and vt.elems.len == d.len - 2 and
+            vt.elems.allIt(it != nil and it.kind != tkPy and it.kind != tkVoid and
+              t.spellable(it)):
+          items = vt.elems
+      var names: seq[string]
+      for i, it in d.sons[0..^3]:
+        let ty = if items.len > 0: items[i] else: nil
+        let name = if t.fn.active: t.declareLocal(identText(it), ty).outName
+                   else: t.declareModule(identText(it), nil)
+        if n.kind == nkLetSection and t.fn.active:
+          t.scopes[^1][norm(identText(it))].immutable = "a `let`"
+        names.add name
+      t.emit(ind, names.join(", ") & " = " & t.ex(value))
     of nkIdentDefs, nkConstDef:
       let declared = d[^2].kind != nkEmpty
       var typ = if declared: t.resolveType(d[^2]) else: nil
@@ -7531,7 +7707,14 @@ proc enumItems(t: var Translator; ti: TypeInfo): seq[string] =
     var line = nd.name
     let cn = strPragma(nd.pragmas, "importc")
     if cn.len > 0 and cn != nd.name: line.add " " & strLit(cn)
-    if f.kind == nkEnumFieldDef: line.add " = " & t.ex(f[1])
+    if f.kind == nkEnumFieldDef:
+      # (`a = (2, "A")` and `a = "A"`: its number, if any; its string is
+      # what `$` gives, not C's)
+      var v = f[1]
+      if v.kind in {nkPar, nkTupleConstr} and v.len == 2 and
+          v[1].kind in {nkStrLit..nkTripleStrLit}:
+        v = v[0]
+      if v.kind notin {nkStrLit..nkTripleStrLit}: line.add " = " & t.ex(v)
     result.add "    " & line
 
 proc structFields(t: var Translator; ti: TypeInfo): seq[string] =

@@ -45,3 +45,14 @@ proc byIndex*(k: cint): PyTuple {.def.} =
 
 # Nim's shifts: `shr` of a signed integer keeps its sign, as `ashr` does
 proc shifts*(x: cint; n: int): PyTuple {.def.} = (1 shl x, 256 shr x, n shr 1, ashr(n, 1))
+
+# `$` of an enum is its field's name, or the string the field is given, as
+# Nim writes it; `ord` is its value
+type Shade* = enum
+  dark = (2, "D"), mid, light = "L"
+
+proc names*(k: cint): PyTuple {.def.} =
+  let p = Perm(k)
+  ($p, $Shade(k + 2), ord(p), ord(light))
+
+proc echoed*(): PyStr {.def.} = $Exec & "/" & $mid

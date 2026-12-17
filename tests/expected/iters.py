@@ -4,6 +4,13 @@
 import cython
 
 
+@cython.cfunc
+@cython.inline
+@cython.exceptval(check=False)
+def _ntc_abs_cython_Py_ssize_t(x: cython.Py_ssize_t) -> cython.Py_ssize_t:
+    return x if x >= 0 else -x
+
+
 closed = cython.declare(cython.int, 0)
 
 
@@ -63,3 +70,45 @@ def firsts(s: Shelf):
 
 def closings() -> cython.int:
     return closed
+
+
+def upTo(n: cython.Py_ssize_t) -> cython.Py_ssize_t:
+    i = 0
+    while i < n:
+        yield i
+        i += 1
+
+
+def upToSum(n: cython.Py_ssize_t) -> cython.Py_ssize_t:
+    result: cython.Py_ssize_t = 0
+    for x in upTo(n):
+        result += x
+    return result
+
+
+@cython.cfunc
+def scaled(
+    a: cython.Py_ssize_t,
+    b: cython.Py_ssize_t = 2,
+    c: cython.Py_ssize_t = 3,
+) -> cython.Py_ssize_t:
+    return a + b * c
+
+
+def skipped(a: cython.Py_ssize_t):
+    return (scaled(a), scaled(a, 2, 1), scaled(a, b=0))
+
+
+@cython.cfunc
+def divm(
+    a: cython.Py_ssize_t,
+    b: cython.Py_ssize_t,
+) -> tuple[cython.Py_ssize_t, cython.Py_ssize_t]:
+    return (cython.cdiv(a, b), cython.cmod(a, b))
+
+
+def unpacked(n: cython.Py_ssize_t) -> cython.Py_ssize_t:
+    q: cython.Py_ssize_t
+    r: cython.Py_ssize_t
+    q, r = divm(n, 7)
+    return q * 10 + r + _ntc_abs_cython_Py_ssize_t(q - 100)

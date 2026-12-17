@@ -164,6 +164,8 @@ def pick(
 
 
 def seqs():
+    a: cython.Py_ssize_t
+    b: cython.Py_ssize_t
     a, b = copiedOut()
     result: list = list()
     result.append(total(_ntc_seq_of_Py_ssize_t((1, 2, 3))))

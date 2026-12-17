@@ -733,6 +733,13 @@ static PyObject *__ntc_set_str(unsigned long long bits, const char *const *names
   return r;
 }
 
+/* `$e` of an enum, as Nim's: the text of its field (`k`, from the
+   first), or of none, its number and "(invalid data!)" */
+static PyObject *__ntc_enum_str(long long k, PyObject *const *names, long long n) {
+  if (k >= 0 && k < n && names[k]) return Py_NewRef(names[k]);
+  return PyUnicode_FromFormat("%lld (invalid data!)", k);
+}
+
 /* getattr(o, name, d): o's attribute, or d where it has none (an
    AttributeError's, as Python's, not another error's) */
 static PyObject *__ntc_getattr3(PyObject *o, PyObject *name, PyObject *d) {

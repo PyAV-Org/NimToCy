@@ -49,3 +49,27 @@ proc firsts*(s: Shelf): PyList {.def.} =
     result.add x
 
 proc closings*(): cint {.def.} = closed
+
+# a module's own iterator (not Python's to call): a generator, which a
+# loop of the module's runs
+iterator upTo(n: int): int =
+  var i = 0
+  while i < n:
+    yield i
+    inc i
+
+proc upToSum*(n: int): int {.def.} =
+  for x in upTo(n): result += x
+
+# a named argument after one left out: the left-out one's default
+proc scaled(a: int; b = 2; c = 3): int = a + b * c
+
+proc skipped*(a: int): PyTuple {.def.} =
+  (scaled(a), scaled(a, c = 1), scaled(a, b = 0))
+
+# `let (q, r) = f()` of C values: typed as Nim types them
+proc divm(a, b: int): (int, int) = (a div b, a mod b)
+
+proc unpacked*(n: int): int {.def.} =
+  let (q, r) = divm(n, 7)
+  q * 10 + r + abs(q - 100)

@@ -10,4 +10,7 @@ assert m.compared() == [True, True, False, 2, 2, "{}", 5], m.compared()
 assert m.raw() == 5
 assert m.byIndex(2) == (True, "{Read}") and m.byIndex(0) == (True, "{}")
 assert m.shifts(3, -8) == (8, 32, -4, -4)
+assert m.names(0) == ("Read", "D", 0, 4), m.names(0)
+assert m.names(2) == ("Exec", "L", 2, 4), m.names(2)
+assert m.echoed() == "Exec/mid", m.echoed()
 print("enumsets ok")

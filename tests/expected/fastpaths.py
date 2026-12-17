@@ -9,6 +9,13 @@ from cython.cimports.libc.stdbool import bool as c_bool
 from cython.cimports.libc.stdint import uint8_t, int64_t, uint64_t
 
 
+@cython.cfunc
+@cython.inline
+@cython.exceptval(check=False)
+def _ntc_abs_cython_Py_ssize_t(x: cython.Py_ssize_t) -> cython.Py_ssize_t:
+    return x if x >= 0 else -x
+
+
 def counted(xs: list) -> cython.Py_ssize_t:
     result: cython.Py_ssize_t = 0
     i: cython.Py_ssize_t
@@ -250,7 +257,7 @@ def grown(a: list, b: bytes):
 
 
 def absOf(i: cython.Py_ssize_t, f: cython.double):
-    return (abs(i), abs(f), abs(-3))
+    return (_ntc_abs_cython_Py_ssize_t(i), abs(f), _ntc_abs_cython_Py_ssize_t(-3))
 
 
 def setOf(n: cython.Py_ssize_t) -> cython.Py_ssize_t:
@@ -555,6 +562,6 @@ def highChar():
     result: list = list()
     result.append(cython.cast(cython.uchar, a) > cython.cast(cython.uchar, ord('a')))
     result.append(cython.cast(cython.uchar, a) <= cython.cast(cython.uchar, ord('a')))
-    result.append(ord(a))
+    result.append(cython.cast(cython.Py_ssize_t, cython.cast(cython.uchar, a)))
     result.append(cython.cast(cython.Py_ssize_t, cython.cast(cython.uchar, a)) + 1)
     return result

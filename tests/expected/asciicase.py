@@ -49,7 +49,7 @@ def lowerFirst(s: str):
 
 
 def upperOrd() -> cython.Py_ssize_t:
-    return ord(_ntc_toUpperAscii(ord('q'))) + ord(_ntc_toLowerAscii(ord('Q')))
+    return 194
 
 
 def roundTrip(s: str):

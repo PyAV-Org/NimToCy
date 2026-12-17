@@ -9,3 +9,8 @@ cdef enum Flag:
     fA
     fB
     fC
+
+cdef enum Shade:
+    dark = 2
+    mid
+    light

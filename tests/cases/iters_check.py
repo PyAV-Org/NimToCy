@@ -32,4 +32,7 @@ class Sub(m.Counted):
         yield 100
 
 assert m.total(Sub(3)) == 100
+assert m.upToSum(5) == 10 and m.upToSum(0) == 0
+assert m.skipped(1) == (7, 3, 1), m.skipped(1)
+assert m.unpacked(23) == 3 * 10 + 2 + 97, m.unpacked(23)
 print("iters: all checks passed")

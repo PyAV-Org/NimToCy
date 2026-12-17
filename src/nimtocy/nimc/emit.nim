@@ -1799,6 +1799,32 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
       c else: "(unsigned char)(" & c & ")") & ")", n)
   of mBoolToStr:
     e.objTmp("PyObject_Str(" & e.obj(n[1]) & ")", n)
+  of mEnumToStr:
+    # (Nim's: a field's name, or the string it is given; of no field, its
+    # number and "(invalid data!)")
+    let et = n[1].typ.skipTypes(abstractVarRange + {tyGenericInst, tyAlias})
+    if et.kind != tyEnum or et.n == nil:
+      e.fail(n, "`$` of this enum is not done yet")
+    let first = toInt64(firstOrd(e.conf, et))
+    let count = toInt64(lastOrd(e.conf, et)) - first + 1
+    var names = newSeq[string](int(min(count, 4096)))
+    var holey = count > 4096
+    for f in et.n:
+      if f.kind != nkSym: continue
+      let text = if f.sym.ast != nil and f.sym.ast.kind in {nkStrLit .. nkTripleStrLit}:
+                   f.sym.ast.strVal
+                 else: f.sym.name.s
+      let at = f.sym.position - first
+      if at in 0 ..< names.len: names[at] = text
+    for it in names:
+      if it.len == 0: holey = true
+    if holey and count > 4096:
+      e.fail(n, "`$` of an enum this sparse is not done yet")
+    # (the module's own strs, made when it starts)
+    var strs: seq[string]
+    for it in names: strs.add(if it.len == 0: "NULL" else: e.konst('s', it))
+    e.objTmp("__ntc_enum_str((long long)(" & e.expr(n[1]) & ") - " & $first &
+      "LL, (PyObject *const[]){" & strs.join(", ") & "}, " & $count & ")", n)
   else: e.fail(n, "no C yet for Nim's `" & $m & "`")
 
 proc fromCy(s: PSym): bool =
@@ -5669,6 +5695,20 @@ proc callees(n: PNode; acc: var seq[PSym]) =
     acc.add n[0].sym
   for i in 0 ..< n.safeLen: callees(n[i], acc)
 
+proc loopsGenerator(e: Emitter; n: PNode): bool =
+  ## Whether `n` has a `for` over one of the module's own iterators, which
+  ## `forStmt` runs as its generator: a Python object, which may raise.
+  if n == nil or n.kind in {nkProcDef, nkFuncDef, nkLambda, nkIteratorDef}: return false
+  if n.kind == nkForStmt:
+    let call = n[^2]
+    if call.kind in nkCallKinds and call[0].kind == nkSym and
+        call[0].sym.kind == skIterator and not fromCy(call[0].sym) and
+        not fromSystem(call[0].sym) and call[0].sym.ast != nil and
+        e.homeFile(call[0].sym) == e.ownFile:
+      return true
+  for i in 0 ..< n.safeLen:
+    if e.loopsGenerator(n[i]): return true
+
 proc findFallible(e: var Emitter; procs: seq[PSym]; groups: seq[seq[PSym]]) =
   ## The procs that may raise: those that work with Python, or call one
   ## that may, unless they say `{.raises: [].}`. The methods of a `group`,
@@ -5680,7 +5720,9 @@ proc findFallible(e: var Emitter; procs: seq[PSym]; groups: seq[seq[PSym]]) =
       calls.mgetOrPut(s.id, @[]).add g
   for s in procs:
     if noRaise(s): continue
-    if touchesPython(s.ast[bodyPos]) or e.run.isCpdef(s): e.fallible.incl s.id
+    if touchesPython(s.ast[bodyPos]) or e.run.isCpdef(s) or
+        e.loopsGenerator(s.ast[bodyPos]):
+      e.fallible.incl s.id
     var acc: seq[PSym]
     callees(s.ast[bodyPos], acc)
     calls.mgetOrPut(s.id, @[]).add acc

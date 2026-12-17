@@ -97,6 +97,8 @@ def swapped(p: tuple[cython.int, cython.double]):
 
 
 def pairSum() -> cython.int:
+    q: cython.int
+    r: cython.int
     q, r = divide(17, 5)
     return q * 10 + r
 

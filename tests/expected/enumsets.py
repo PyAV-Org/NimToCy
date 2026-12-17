@@ -25,6 +25,20 @@ def _ntc_card(x: cython.ulonglong) -> cython.Py_ssize_t:
     return c
 
 
+@cython.cfunc
+def _ntc_enumstr_Perm(e: cython.longlong) -> str:
+    if 0 <= e < 3:
+        return ("Read", "Write", "Exec")[e - 0]
+    return str(e) + " (invalid data!)"
+
+
+@cython.cfunc
+def _ntc_enumstr_Shade(e: cython.longlong) -> str:
+    if 2 <= e < 5:
+        return ("D", "mid", "L")[e - 2]
+    return str(e) + " (invalid data!)"
+
+
 def perms():
     result: list = list()
     p: uint8_t = 3
@@ -69,3 +83,12 @@ def byIndex(k: cython.int):
 
 def shifts(x: cython.int, n: cython.Py_ssize_t):
     return (1 << x, 256 >> x, n >> 1, n >> 1)
+
+
+def names(k: cython.int):
+    p: Perm = cython.cast(Perm, k)
+    return (_ntc_enumstr_Perm(p), _ntc_enumstr_Shade(cython.cast(Shade, k + 2)), cython.cast(cython.Py_ssize_t, p), cython.cast(cython.Py_ssize_t, light))
+
+
+def echoed():
+    return _ntc_enumstr_Perm(Exec) + "/" + _ntc_enumstr_Shade(mid)
