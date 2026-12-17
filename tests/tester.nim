@@ -189,7 +189,7 @@ block nimcStep:
     "raising", "calls", "comprehensions", "counters", "dispatch", "specials",
     "iters", "pyclasses", "statics", "hooks", "pyextras", "docs", "closures",
     "idioms", "classes", "blocks", "literals", "forms", "gaps", "narrow",
-    "features", "fastpaths", "enumsets", "asciicase", "algorithms"]
+    "features", "fastpaths", "enumsets", "asciicase", "algorithms", "compiletime"]
   const nimcGroups = [@["mods_base", "mods_use"], @["ring_a", "ring_b"],
     @["shapes", "tiles", "shapes_use"], @["cnums", "cnums_use"],
     @["ways", "ways_use"]]

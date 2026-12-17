@@ -131,6 +131,7 @@ proc main(): int =
       stderr.writeLine "nimtocy: no such file: " & file
       status = 1
       continue
+    staticEcho = checking == ckOff
     var d: Done = (file, sub, TranslateResult(), true)
     try:
       d.res = translate(parseNim(readFile(file), file).tree,

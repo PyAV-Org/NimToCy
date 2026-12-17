@@ -784,6 +784,38 @@ proc packTuple(e: var Emitter; vals: seq[string]; n: PNode): string =
         ")) < 0", n)
 
 proc indexKey(e: var Emitter; n: PNode): string
+
+proc constItems(n: PNode): PNode =
+  ## The literal of the constant array or seq that `n` reads (`primes`,
+  ## through Nim's conversions), or `n` itself, a literal of C values (a
+  ## `seq` Nim made at compile time, `sorted([3, 1, 2])`); else nil.
+  var x = n
+  while x.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv, nkHiddenDeref} and
+      x.len >= 1:
+    x = x[^1]
+  if x.kind == nkSym and x.sym.kind == skConst and x.sym.astdef != nil and
+      not isPy(x.sym.typ):
+    x = x.sym.astdef
+    while x.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and x.len == 2: x = x[1]
+  if x.kind == nkBracket and x.typ != nil and not isPy(x.typ) and
+      x.typ.skipTypes({tyGenericInst, tyAlias}).kind in {tyArray, tySequence}:
+    return x
+  nil
+
+proc arrayBounds(e: Emitter; n: PNode): (int64, int64) =
+  ## The first and last index of the array (or constant seq) `n` reads,
+  ## through Nim's conversions to an `openArray`; (0, -2) if it is none.
+  let items = constItems(n)
+  var x = n
+  while x.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv, nkHiddenDeref} and
+      x.len >= 1:
+    x = x[^1]
+  let t = if x.typ == nil: nil else: x.typ.skipTypes(abstractVar + {tyGenericInst, tyAlias})
+  if t != nil and t.kind == tyArray:
+    return (toInt64(firstOrd(e.conf, t.indexType)), toInt64(lastOrd(e.conf, t.indexType)))
+  if items != nil: return (0'i64, int64(items.len) - 1)
+  (0'i64, -2'i64)
+
 proc isBackwards(n: PNode): bool =
   n.typ != nil and typeToString(n.typ.skipTypes({tyAlias, tyGenericInst})) == "BackwardsIndex"
 
@@ -1302,6 +1334,10 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
   of mAbsI: e.castTo(n.typ, "llabs((long long)" & arg(1) & ")", n)
   of mAddr: "(&" & arg(1) & ")"
   of mHigh, mLow:
+    # (of an array, or a constant seq: its last or first index)
+    let (lo, hi) = e.arrayBounds(n[1])
+    if hi >= lo - 1:
+      return e.castTo(n.typ, cIntLit(if m == mHigh: hi else: lo), n)
     # (of an integer or enum type: its last or first value)
     let t = n[1].typ.skipTypes({tyTypeDesc, tyGenericInst, tyAlias})
     if t.skipTypes(abstractRange).kind notin {tyInt .. tyUInt64, tyEnum, tyChar, tyBool}:
@@ -1402,6 +1438,9 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
       acc = e.objTmp(f & acc & ", " & e.obj(n[i]) & ")", n)
     acc
   of mLengthOpenArray, mLengthSeq, mLengthArray:
+    let (lo, hi) = e.arrayBounds(n[1])
+    if hi >= lo - 1 and not isPy(n[1].typ):
+      return e.castTo(n.typ, cIntLit(hi - lo + 1), n)   # (an array's, known)
     if not isPy(n[1].typ): e.fail(n, "the length of a `" & typeToString(n[1].typ) &
       "` is not done yet")
     let t = e.cVar("Py_ssize_t")
@@ -2908,12 +2947,15 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
       e.ln e.failGoto(n) & ";"
       return ""
     if s.name.s == "[]" and n.len == 3 and isBackwards(n[2]) and
-        n[1].typ.skipTypes(abstractVar + {tyGenericInst, tyAlias}).kind == tyArray:
-      # (`a[^k]` of an array: its item `len - k`, its address as Nim's `var`)
-      let p = n[1].typ.skipTypes(abstractVar + {tyGenericInst, tyAlias})
+        (n[1].typ.skipTypes(abstractVar + {tyGenericInst, tyAlias}).kind == tyArray or
+         constItems(n[1]) != nil):
+      # (`a[^k]` of an array, or a constant seq: its item `len - k`, its
+      # address as Nim's `var`)
+      let (lo, hi) = e.arrayBounds(n[1])
       var arr = n[1]
       if arr.kind == nkHiddenAddr: arr = arr[0]
-      let at = $toInt64(lengthOrd(e.conf, p)) & " - (" & e.expr(backwardsOf(n[2])) & ")"
+      while arr.kind in {nkHiddenStdConv, nkHiddenSubConv} and arr.len == 2: arr = arr[1]
+      let at = $(hi - lo + 1) & " - (" & e.expr(backwardsOf(n[2])) & ")"
       return (if n.typ.kind == tyVar: "(&(" & e.expr(arr) & ")[" & at & "])"
               else: "(" & e.expr(arr) & ")[" & at & "]")
     if s.name.s == "[]" and n.len == 3 and isPy(n[1].typ) and isPy(n.typ):
@@ -3129,6 +3171,11 @@ proc expr(e: var Emitter; n: PNode): string =
             if h notin e.headers and h != "<Python.h>": e.headers.add h
           return e.castTo(s.typ, f.c, n)
       if s.astdef == nil: e.fail(n, "a constant with no value")
+      if isPy(s.typ) and s.astdef.kind == nkNilLit:
+        # (one that a call makes, `sorted(["b", "a"])`: Nim cannot run it
+        # when compiling)
+        e.fail(n, "`" & s.name.s & "`, a const of a Python object that a call " &
+          "makes, which Nim cannot compute when compiling: declare it with `let`")
       e.expr(s.astdef)
     of skEnumField: e.enumValue(s.typ, s.position, n)
     of skProc, skFunc:
@@ -3290,9 +3337,14 @@ proc expr(e: var Emitter; n: PNode): string =
       var vals: seq[string]
       for it in n: vals.add e.obj(it)
       return e.packTuple(vals, n)
-    # (an array's items: a compound literal, which C copies from)
+    # (an array's items: a compound literal, which C copies from; so too a
+    # constant seq's, as Nim made it at compile time)
     var items: seq[string]
     for it in n: items.add e.expr(it)
+    if a.kind == tySequence:
+      if n.len == 0: e.fail(n, "an empty constant seq is not done yet")
+      return "((" & e.decl(a.elementType, "", n).strip & " [" & $n.len & "]){" &
+        items.join(", ") & "})"
     "((" & e.decl(a, "", n).strip & "){" & items.join(", ") & "})"
   of nkBracketExpr:
     let a = n[0].typ.skipTypes(abstractVar + {tyGenericInst, tyAlias})
@@ -3308,7 +3360,8 @@ proc expr(e: var Emitter; n: PNode): string =
       # (`args[i]` of `*args`)
       return e.objTmp("PySequence_GetItem(" & e.expr(n[0]) & ", " &
         e.expr(n[1]) & ")", n)
-    if a.kind in {tyArray, tyPtr, tyUncheckedArray}:
+    if a.kind in {tyArray, tyPtr, tyUncheckedArray} or
+        a.kind == tySequence and constItems(n[0]) != nil:
       var idx = e.expr(n[1])
       if a.kind == tyArray:
         let first = toInt64(firstOrd(e.conf, a.indexType))
@@ -4027,9 +4080,9 @@ proc pairsLoop(e: var Emitter; n: PNode) =
     e.pyLoop(call[1], @[n[0].sym, n[1].sym], n[3], n)
     return
   let a = call[1].typ.skipTypes(abstractVar + {tyGenericInst, tyAlias})
-  if a.kind != tyArray: e.fail(n, "a `for` over a `" & typeToString(a) & "` is not done yet")
-  let len = toInt64(lengthOrd(e.conf, a))
-  let first = toInt64(firstOrd(e.conf, a.indexType))
+  let (first, last) = e.arrayBounds(call[1])
+  if last < first - 1: e.fail(n, "a `for` over a `" & typeToString(a) & "` is not done yet")
+  let len = last - first + 1
   let (k, p) = (e.tmp, e.tmp)
   let (iv, xv) = (n[0].sym, n[1].sym)
   let item = a.elementType
@@ -4195,8 +4248,9 @@ proc forStmt(e: var Emitter; n: PNode) =
       e.pyLoop(call[1], @[v], n[2], n)
       return
     let a = call[1].typ.skipTypes(abstractVar + {tyGenericInst, tyAlias})
-    if a.kind != tyArray: e.fail(n, "a `for` over a `" & typeToString(a) & "` is not done yet")
-    let len = toInt64(lengthOrd(e.conf, a))
+    let (lo, hi) = e.arrayBounds(call[1])
+    if hi < lo - 1: e.fail(n, "a `for` over a `" & typeToString(a) & "` is not done yet")
+    let len = hi - lo + 1
     let p = e.tmp
     let item = a.elementType
     e.ln "{"

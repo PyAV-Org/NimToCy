@@ -57,6 +57,7 @@ proc main() =
   # (Every file's errors are told, then nothing is written.)
   var broken = false
   var said: HashSet[string]   # (a module's errors, with each that imports it)
+  staticEcho = false   # (the checker runs a `static:` block, and shows it)
   for f in given:
     try:
       discard translate(parseNim(readFile(f), f).tree, extractFilename(f),

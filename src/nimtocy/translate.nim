@@ -259,6 +259,8 @@ type
       ## variables (`let T = Literal[...]`) and names imported from `py/`
     literalNames: HashSet[string]    ## those of `let T = Literal[...]`
     pyImports, cimportsPy, cimportsPxd: seq[string]
+    stdImports: seq[string]
+      ## `import std/m` of Nim's library: the compile-time scripts have them
     stdNames: HashSet[string]
       ## normalized names of Nim's library this module imports, which the
       ## translator gives Python (`toUpperAscii` of `std/strutils`)
@@ -1296,6 +1298,8 @@ proc addImport(t: var Translator; n: PNode; path: seq[string]; alias: string) =
     # library, what the translator gives Python
     if path.len == 2 and path[0] == "std" and alias.len == 0:
       for name in stdProcs.getOrDefault(path[1]): t.stdNames.incl norm(name)
+    if path.len >= 2 and path[0] == "std":
+      t.stdImports.add "import " & path.join("/") & (if alias.len > 0: " as " & alias else: "")
     return
   let asPart = if alias.len > 0: " as " & alias else: ""
   let local = if alias.len > 0: alias else: path[^1]
@@ -1375,6 +1379,8 @@ proc collectImport(t: var Translator; n: PNode) =
       t.addImport(it, path, alias)
   of nkFromStmt:
     let (path, alias) = t.splitAlias(n[0])
+    if path.len >= 2 and path[0] == "std":
+      t.stdImports.add "import " & path.join("/")
     if path.len == 2 and path[0] == "std" and alias.len == 0:
       let known = stdProcs.getOrDefault(path[1]).mapIt(norm(it))
       for it in n.sons[1..^1]:
@@ -2101,6 +2107,9 @@ proc cythonCall(n: PNode; name: string): bool =
     identText(n[0][1]) == name
 
 var ctResults: Table[string, string]
+var staticEcho* = true
+  ## Whether what a `static:` block prints is shown: not where Nim's
+  ## checker runs it too, and shows it.
   ## what each script run by `runNim` printed, for the files of one run
 
 proc selfContained(script: string): bool =
@@ -2115,7 +2124,7 @@ proc selfContained(script: string): bool =
     if word in text: return false
   true
 
-proc runNim(t: var Translator; n: PNode; script, what: string): string =
+proc runNim(t: var Translator; n: PNode; script, what: string; quiet = false): string =
   ## Runs `script` with `nim e` (NimScript) and returns what it printed, or
   ## "" after reporting a failure to evaluate `what`. A result is kept for
   ## the rest of the run, and that of a `selfContained` script for later
@@ -2150,14 +2159,26 @@ proc runNim(t: var Translator; n: PNode; script, what: string): string =
   let (output, code) = execCmdEx(cmd & " " & quoteShell(file))
   removeFile(file)
   result = output.strip(leading = false, chars = {'\n', '\r'})
+  if (code != 0 or result.len == 0) and quiet:
+    ctResults[key] = ""
+    return ""
   if code != 0 or result.len == 0:
     # Nim's messages, without its positions, which are in the script
     var msgs: seq[string]
     for line in output.splitLines:
       let at = line.find(") Error: ")
       if at >= 0: msgs.add line[at + 9 .. ^1]
-    t.fail(n, "compile-time evaluation of " & what & " failed: " &
-      (if msgs.len > 0: msgs.join("; ") else: output.strip))
+    var said = if msgs.len > 0: msgs.join("; ") else: output.strip
+    # (without the script's own path and position: `x.nims(6, 3) `)
+    var at = said.find(".nims(")
+    while at >= 0:
+      var start = at
+      while start > 0 and said[start - 1] notin {' ', '\n'}: dec start
+      let stop = said.find(") ", at)
+      if stop < 0: break
+      said = said[0 ..< start] & said[stop + 2 .. ^1]
+      at = said.find(".nims(")
+    t.fail(n, "compile-time evaluation of " & what & " failed: " & said)
     return ""
   ctResults[key] = result
   if onDisk:
@@ -2193,7 +2214,9 @@ proc identsIn(n: PNode; acc: var HashSet[string]) =
 
 proc ctScript(t: Translator; uses: PNode): string =
   ## NimScript declaring the `{.compileTime.}` procs, and the module's
-  ## consts that `uses` refers to (directly or through other consts).
+  ## consts that `uses` refers to (directly or through other consts), after
+  ## its imports of Nim's library.
+  for it in t.stdImports: result.add it & "\n"
   var needed: HashSet[string]
   identsIn(uses, needed)
   var consts: seq[PNode]
@@ -2590,6 +2613,8 @@ proc typeOfExpr(t: var Translator; n: PNode): CyType =
       if g != nil: return g.typ
       return nil
     let name = norm(identText(callee))
+    if identText(callee) == "static" and n.len == 2 and t.lookup("static") == nil:
+      return t.typeOfExpr(n[1])   # (`static(e)`: e's value)
     if t.stdProc(identText(callee), n.sons[1..^1]).len > 0:
       return t.stdType(name, n.sons[1..^1])
     if name in t.ctProcs:
@@ -2750,19 +2775,60 @@ proc moduleCtCall(t: Translator; n: PNode): PNode =
   result = copyTree(n)
   result[0] = n[0][1]
 
-proc compileTimeCall(t: var Translator; n: PNode): string =
-  ## Evaluates a call to a `{.compileTime.}` proc with Nim (as NimScript)
-  ## and returns the result as a Python literal.
+const ctLiterals = """
+proc ntcLit(x: bool): string = (if x: "True" else: "False")
+proc ntcLit(x: SomeInteger): string = $x
+proc ntcLit(x: char): string = $ord(x)
+proc ntcLit(x: SomeFloat): string =
+  if x != x: "float('nan')" elif x == Inf: "float('inf')"
+  elif x == NegInf: "float('-inf')" else: $x
+proc ntcLit(x: string): string =
+  const hex = "0123456789abcdef"
+  result = "\""
+  for c in x:
+    case c
+    of '"': result.add "\\\""
+    of '\\': result.add "\\\\"
+    of '\n': result.add "\\n"
+    of '\r': result.add "\\r"
+    of '\t': result.add "\\t"
+    of '\0' .. '\x08', '\x0b', '\x0c', '\x0e' .. '\x1f', '\x7f':
+      result.add "\\x" & hex[ord(c) shr 4] & hex[ord(c) and 15]
+    else: result.add c
+  result.add "\""
+proc ntcLit(x: tuple): string =
+  result = "("
+  var n = 0
+  for f in fields(x):
+    if n > 0: result.add ", "
+    result.add ntcLit(f)
+    inc n
+  result.add(if n == 1: ",)" else: ")")
+proc ntcLit[T](x: openArray[T]): string =
+  result = "["
+  for i, it in x:
+    if i > 0: result.add ", "
+    result.add ntcLit(it)
+  result.add "]"
+"""
+  ## Python literals of what Nim computes: a number, bool or string, and a
+  ## seq, array or tuple of them (a list, or a tuple). Of anything else,
+  ## Nim's error.
+
+proc compileTimeCall(t: var Translator; n: PNode; quiet = false): string =
+  ## Evaluates a call to a `{.compileTime.}` proc with Nim (as NimScript),
+  ## or any expression Nim can compute (`static(e)`, a const's value), and
+  ## returns the result as a Python literal. Quiet, "" if Nim cannot.
   let call = renderTree(n, {renderNoComments})
   if call in t.ctCache: return t.ctCache[call]
-  result = "None"
-  let script = t.ctScript(n) & "let nimtocyValue = " & call & "\n" &
+  result = if quiet: "" else: "None"
+  let script = t.ctScript(n) & ctLiterals & "let nimtocyValue = " & call & "\n" &
     "when nimtocyValue is string: echo \"s\", nimtocyValue\n" &
     "elif nimtocyValue is bool: echo \"b\", nimtocyValue\n" &
     "elif nimtocyValue is SomeFloat: echo \"f\", nimtocyValue\n" &
     "elif nimtocyValue is SomeInteger: echo \"i\", nimtocyValue\n" &
-    "else: {.error: \"a {.compileTime.} proc must return a number, bool or string\".}\n"
-  let text = t.runNim(n, script, "`" & call & "`")
+    "else: echo \"l\", ntcLit(nimtocyValue)\n"
+  let text = t.runNim(n, script, "`" & call & "`", quiet)
   if text.len == 0: return
   let value = text[1..^1]
   result = case text[0]
@@ -2770,6 +2836,69 @@ proc compileTimeCall(t: var Translator; n: PNode): string =
     of 'b': (if value == "true": "True" else: "False")
     else: value
   t.ctCache[call] = result
+
+proc staticStmt(t: var Translator; n: PNode) =
+  ## `static: body`: run when translating, as Nim runs it when compiling
+  ## (a failed `doAssert` is an error); what it prints is shown. Nothing of
+  ## it is translated.
+  let body = renderTree(n[0], {renderNoComments})
+  var lines: seq[string]
+  for line in body.splitLines: lines.add "  " & line
+  let script = t.ctScript(n) & "block:\n" & lines.join("\n") & "\necho \"\\0ntc\"\n"
+  let text = t.runNim(n, script, "a `static:` block")
+  let at = text.rfind("\0ntc")
+  if at > 0 and staticEcho: stderr.writeLine text[0 ..< at].strip(leading = false)
+
+proc cLiteral(n: PNode): bool =
+  ## Whether a `[...]` in a const's value is of C values (numbers, bools,
+  ## characters, or such `[...]`), which stays Nim's array, so that Nim can
+  ## compute with it; a literal of strs or tuples is a Python list.
+  case n.kind
+  of nkCharLit .. nkUInt64Lit, nkFloatLit .. nkFloat128Lit: true
+  of nkIdent: norm(identText(n)) in ["true", "false"]
+  of nkPrefix: identText(n[0]) == "-" and cLiteral(n[1])
+  of nkBracket: n.sons.allIt(cLiteral(it))
+  else: false
+
+proc hasPyLiteral(t: Translator; n: PNode; depth = 0): bool =
+  ## Whether `n` has a Python literal: a `[...]` not of C values, a set or
+  ## a dict; or a const of the module it names has one.
+  if n.kind in {nkBracket, nkCurly, nkTableConstr} and not cLiteral(n): return true
+  if n.kind in {nkIdent, nkAccQuoted} and depth < 20:
+    for d in t.whenDecls:
+      if d.kind == nkConstDef and d.sons[0..^3].anyIt(norm(identText(it)) == norm(identText(n))):
+        return t.hasPyLiteral(d[^1], depth + 1)
+  for i in 0 ..< n.safeLen:
+    if t.hasPyLiteral(n[i], depth): return true
+
+proc callsUnknown(t: var Translator; n: PNode): bool =
+  ## Whether `n` calls a proc the translator does not know: Nim's.
+  case n.kind
+  of nkCall, nkCommand:
+    let f = n[0]
+    if f.kind in {nkIdent, nkAccQuoted} and t.lookup(identText(f)) == nil and
+        identText(f) notin t.moduleAliases and norm(identText(f)) notin t.pyValues and
+        norm(identText(f)) notin t.qualified and not t.looksLikeType(f):
+      return true
+    if f.kind == nkDotExpr and f[1].kind in {nkIdent, nkAccQuoted} and
+        not (f[0].kind in {nkIdent, nkAccQuoted} and identText(f[0]) in t.moduleAliases) and
+        t.lookup(identText(f[1])) == nil and not t.looksLikeType(f[1]):
+      return true
+  of nkDotExpr:
+    if n[1].kind in {nkIdent, nkAccQuoted} and
+        not (n[0].kind in {nkIdent, nkAccQuoted} and identText(n[0]) in t.moduleAliases) and
+        n[0].kind != nkIdent and t.lookup(identText(n[1])) == nil:
+      return true   # (`[3, 1, 2].sorted`)
+  else: discard
+  for i in 0 ..< n.safeLen:
+    if t.callsUnknown(n[i]): return true
+
+proc ctWorthy(t: var Translator; n: PNode): bool =
+  ## Whether a const's value `n` calls a proc the translator does not know,
+  ## Nim's (`sorted([3, 1, 2])` of std/algorithm): then Nim computes it. Not
+  ## where it has a Python literal (`["b", "a"]`, a list of strs), which
+  ## only runs when the module is imported.
+  not t.hasPyLiteral(n) and t.callsUnknown(n)
 
 proc checkAssignable(t: var Translator; target: PNode)
 
@@ -4818,6 +4947,9 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
 
   let fname = identText(callee)
   if norm(fname) in t.ctProcs: return (t.compileTimeCall(n), atomPrec)
+  if fname == "static" and args.len == 1 and t.lookup(fname) == nil:
+    # (`static(e)`: its value, as Nim computes it when compiling)
+    return (t.compileTimeCall(args[0]), atomPrec)
   if norm(fname) == "print" and t.lookup(fname) == nil and
       "print" notin t.pyValues:
     # (Python's own builtin, which a Nim file has only when it says so)
@@ -5418,7 +5550,13 @@ proc varSection(t: var Translator; n: PNode; ind: int) =
         typ = inferred   # (and `{fA, fC}`, a bit set: Nim's, as it types it)
       for nameNode in d.sons[0..^3]:
         let nd = nameDef(nameNode)
+        # (a const that calls Nim's procs, `sorted([3, 1, 2])`: its value,
+        # as Nim computes it; else as any other expression)
+        let ct = if n.kind == nkConstSection and value.kind != nkEmpty and
+                     t.ctWorthy(value): t.compileTimeCall(value, quiet = true)
+                 else: ""
         let rhs = if value.kind == nkEmpty: ""
+                  elif ct.len > 0: ct
                   elif d.len == 3 and t.sharedList(value, d, nd.name): t.ex(value, typ)
                   else: t.copied(value, t.ex(value, typ), typ)
         if t.fn.active:
@@ -6332,6 +6470,7 @@ proc plainStmt(t: var Translator; n: PNode; ind: int) =
     for line in n.comment.splitLines:
       t.emit(ind, ("# " & line).strip(leading = false))
   of nkVarSection, nkLetSection, nkConstSection: t.varSection(n, ind)
+  of nkStaticStmt: t.staticStmt(n)
   of nkAsgn:
     t.checkAssignable(n[0])
     let lt = t.typeOfExpr(n[0])
