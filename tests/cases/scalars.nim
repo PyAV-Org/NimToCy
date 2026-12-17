@@ -44,3 +44,18 @@ proc timeOf*(pts: int64; num, den: cint): PyFloat {.def.} =
 
 proc floatMix*(a: cint; b: cdouble; c: int64): PyFloat {.def.} =
   PyFloat(a) + b - c
+
+# Nim's integer types keep their width: a narrow one's arithmetic wraps (C
+# does it in `int`), a literal is of its own type, and `high(int)` is all
+# of an `int`
+proc addI8*(a, b: int8): int8 {.def.} = a + b
+proc mulU8*(a, b: uint8): uint8 {.def.} = a * b
+proc wideU16*(a, b: uint16): int {.def.} = int(a * b)
+proc notU8*(a: uint8): int {.def.} = int(not a)
+proc negI8*(a: int8): int {.def.} = int(-a)
+proc shlI16*(a: int16): int {.def.} = int(a shl 8)
+proc bigShift*(n: int): int {.def.} = 1 shl n
+proc bigShift64*(n: int): int64 {.def.} = 1'i64 shl n
+proc allOnes*(): uint64 {.def.} = 0xFFFFFFFFFFFFFFFF'u64
+proc intLimits*(): PyTuple {.def.} = (high(int), low(int))
+proc fmodOf*(a, b: float): float {.def.} = a mod b

@@ -2072,6 +2072,16 @@ proc capiCall(e: var Emitter; n: PNode; s: PSym; pattern: string): string =
     of "set", "frozenset": pattern = "PySet_Contains(#1, #2)"
     of "str": pattern = "__ntc_str_contains(#1, #2)"
     else: discard
+  if s.name.s == "mod" and n.len == 3 and pattern == "PyNumber_Remainder(#1, #2)":
+    # (of two C floats, which cy.nim's converter made objects: Nim's `mod`,
+    # C's `fmod`, whose sign is the dividend's)
+    var (a, b) = (n[1], n[2])
+    while a.kind in {nkHiddenCallConv, nkHiddenStdConv, nkHiddenSubConv} and a.len == 2: a = a[1]
+    while b.kind in {nkHiddenCallConv, nkHiddenStdConv, nkHiddenSubConv} and b.len == 2: b = b[1]
+    if not isPy(a.typ) and not isPy(b.typ) and kindOf(a.typ) == kFloat and
+        kindOf(b.typ) in {kFloat, kInt}:
+      let c = "fmod((double)(" & e.expr(a) & "), (double)(" & e.expr(b) & "))"
+      return (if isPy(n.typ): e.objTmp("PyFloat_FromDouble(" & c & ")", n) else: c)
   if s.name.s in ["div", "mod"] and n.len == 3 and
       pattern in ["PyNumber_FloorDivide(#1, #2)", "PyNumber_Remainder(#1, #2)"] and
       not isPy(n[2].typ) and n[2].typ.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind in

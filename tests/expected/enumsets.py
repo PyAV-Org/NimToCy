@@ -100,7 +100,7 @@ def byIndex(k: cython.int):
 
 
 def shifts(x: cython.int, n: cython.Py_ssize_t):
-    return (1 << x, 256 >> x, n >> 1, n >> 1)
+    return (cython.cast(cython.Py_ssize_t, 1) << x, 256 >> x, n >> 1, n >> 1)
 
 
 def names(k: cython.int):

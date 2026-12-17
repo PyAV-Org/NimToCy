@@ -498,7 +498,7 @@ def limits(n: int64_t) -> c_bool:
     """`high(T)` and `low(T)` are C's limits of the type."""
     if n > INT32_MAX or n < INT32_MIN:
         return False
-    widest: cython.Py_ssize_t = PTRDIFF_MAX
+    widest: cython.Py_ssize_t = cython.cast(cython.Py_ssize_t, PTRDIFF_MAX)
     small: cython.int = INT_MIN
     zero: uint16_t = 0
     return n < UINT8_MAX and widest > small and zero == 0
@@ -529,7 +529,7 @@ def describe(value: object):
 
 def minusMax() -> int64_t:
     """A limit after `-` is cimported too."""
-    return -INT16_MAX
+    return cython.cast(int16_t, -INT16_MAX)
 
 
 @cython.cfunc

@@ -33,4 +33,14 @@ else:
     raise AssertionError("no ZeroDivisionError")
 assert s.floatMix(1, 0.5, 2**60) == 1.0 + 0.5 - 2**60
 assert type(s.floatMix(1, 0.5, 2)) is float
+assert s.addI8(100, 100) == -56
+assert s.mulU8(200, 3) == 88
+assert s.wideU16(65535, 65535) == 1
+assert s.notU8(1) == 254
+assert s.negI8(-128) == -128
+assert s.shlI16(255) == -256
+assert s.bigShift(40) == 2**40 and s.bigShift64(40) == 2**40
+assert s.allOnes() == 2**64 - 1
+assert s.intLimits() == (2**63 - 1, -2**63)
+assert s.fmodOf(-7.5, 2) == -1.5 and s.fmodOf(7.5, -2) == 1.5
 print("scalars: all checks passed")

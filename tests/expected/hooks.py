@@ -108,7 +108,7 @@ class Bytes4:
     def __init__(self, a: uint8_t):
         i: cython.Py_ssize_t
         for i in range(4):
-            self.data[i] = a + cython.cast(uint8_t, i)
+            self.data[i] = cython.cast(uint8_t, a + cython.cast(uint8_t, i))
 
     def __getbuffer__(self, view: cython.pointer[Py_buffer], flags: cython.int):
         if flags & 1 != 0:

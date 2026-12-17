@@ -2609,9 +2609,12 @@ proc intLimit(ty: CyType; high: bool): string =
     else:
       return if s.kind == tkNamed and s.base != nil: intLimit(s.base, high)
              else: ""
-  if high: stem & "_MAX"
-  elif stem[0] == 'U' or stem == "SIZE": "0"
-  else: stem & "_MIN"
+  let name = if high: stem & "_MAX"
+             elif stem[0] == 'U' or stem == "SIZE": "0"
+             else: stem & "_MIN"
+  # (Cython's `libc.stdint` has `PTRDIFF_MAX` an anonymous enum, which it
+  # takes for an `int`: made an object, it would be cut short)
+  if stem == "PTRDIFF": "cython.cast(cython.Py_ssize_t, " & name & ")" else: name
 
 proc checkCond(t: var Translator; n: PNode)
 
@@ -2859,6 +2862,7 @@ proc typeOfExpr(t: var Translator; n: PNode): CyType =
              elif a in [boolType, bintType] and b in [boolType, bintType]: a
              else: nil
     if op == "/": return floatType
+    if op in ["shl", "shr"]: return a   # (a shift's is its left side's)
     if op == "&" and (isCSeq(a) or isCSeq(b)):
       return if isCSeq(a): a else: b
     if op == "&":
@@ -3642,6 +3646,17 @@ proc sliceCode(t: var Translator; n: PNode; size = ""): string =
   (if lo == "0": "" else: lo) & ":" & hi
 
 proc callExpr(t: var Translator; n: PNode): (string, int)
+
+proc intRange(ty: CyType): (bool, int, int)
+proc narrowInt(ty: CyType): CyType =
+  ## `ty`, if an integer type narrower than C's `int` (but `char`), whose
+  ## arithmetic C does in `int`: else nil.
+  if ty == nil: return nil
+  let s = stripConst(ty)
+  if s.cName in ["char", "signed char", "unsigned char"] and s.kind == tkPrim:
+    return nil   # (Nim's `char`, which has no arithmetic)
+  let (_, lo, hi) = intRange(s)
+  if lo > 0 and hi <= 2: s else: nil
 
 proc intRange(ty: CyType): (bool, int, int) =
   ## (signed, smallest size, largest size) in bytes of a C integer type
@@ -5071,7 +5086,10 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
   of nkNilLit: (nilFor(expected), atomPrec)
   of nkCharLit:
     ("ord(" & strLit($chr(n.intVal)).replace("\"", "'") & ")", atomPrec)
-  of nkIntLit..nkUInt64Lit: ($n.intVal, atomPrec)
+  of nkUIntLit..nkUInt64Lit:
+    # (an unsigned literal's value, which the parser keeps in an int64)
+    ($cast[uint64](n.intVal), atomPrec)
+  of nkIntLit..nkInt64Lit: ($n.intVal, atomPrec)
   of nkFloatLit..nkFloat128Lit:
     var s = $n.floatVal
     if '.' notin s and 'e' notin s and 'n' notin s: s.add ".0"
@@ -5436,8 +5454,33 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
         t.exPrec(n[1], 0, rt) & ", " & t.exPrec(n[2], 0, lt) & ")", atomPrec)
     # Nim's `shl`/`shr` bind like `*`; Python's shifts bind looser than `+`.
     let need = if op in ["shl", "shr"]: 10 else: prec
-    let l = t.exPrec(n[1], need, rt)
+    var l = t.exPrec(n[1], need, rt)
     let r = t.exPrec(n[2], if op in ["shl", "shr"]: 10 else: prec + 1, lt)
+    if op == "shl" and n[1].kind in nkIntLit..nkUInt64Lit and
+        n[2].kind notin nkIntLit..nkUInt64Lit:
+      # (a literal shifted: of its Nim type, `int` unless it says, where C's
+      # literal is an `int`, of 32 bits)
+      const names = [nkIntLit: "int", nkInt8Lit: "int8", nkInt16Lit: "int16",
+        nkInt32Lit: "int32", nkInt64Lit: "int64", nkUIntLit: "uint",
+        nkUInt8Lit: "uint8", nkUInt16Lit: "uint16", nkUInt32Lit: "uint32",
+        nkUInt64Lit: "uint64"]
+      let lt = primitive(names[n[1].kind])
+      if lt != nil: l = "cython.cast(" & pyAnn(lt) & ", " & l & ")"
+    if op in ["+", "-", "*", "shl"]:
+      # (both sides of one narrow type, or a literal and one; a shift's of
+      # its left side's)
+      let lit1 = n[1].kind in nkIntLit..nkUInt64Lit
+      let lit2 = n[2].kind in nkIntLit..nkUInt64Lit
+      let (nl, nr) = (narrowInt(lt), narrowInt(rt))
+      let w = if op == "shl": nl
+              elif lit1: nr
+              elif lit2: nl
+              elif nl != nil and nr != nil and nl.cName == nr.cName: nl
+              else: nil
+      if w != nil:
+        # (C's `int`, of a narrower type's: Nim's is its own, which wraps)
+        return ("cython.cast(" & pyAnn(w) & ", " & l & " " & pyOp & " " & r & ")",
+          atomPrec)
     (l & " " & pyOp & " " & r, prec)
   of nkPrefix:
     let op = identText(n[0])
@@ -5445,10 +5488,16 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
     of "not":
       t.checkCond(n[1])
       if isIntLike(t.typeOfExpr(n[1])):
-        ("~" & t.exPrec(n[1], 11), 11)
+        let w = narrowInt(t.typeOfExpr(n[1]))
+        if w != nil: ("cython.cast(" & pyAnn(w) & ", ~" & t.exPrec(n[1], 11) & ")", atomPrec)
+        else: ("~" & t.exPrec(n[1], 11), 11)
       else:
         ("not " & t.exPrec(n[1], 3), 3)
-    of "-", "+": (op & t.exPrec(n[1], 11), 11)
+    of "-", "+":
+      let w = if op == "-" and n[1].kind notin nkLiterals: narrowInt(t.typeOfExpr(n[1]))
+              else: nil
+      if w != nil: ("cython.cast(" & pyAnn(w) & ", -" & t.exPrec(n[1], 11) & ")", atomPrec)
+      else: (op & t.exPrec(n[1], 11), 11)
     of "*", "**": (op & t.exPrec(n[1], atomPrec), atomPrec)
     of "&":
       if n[1].kind in {nkStrLit..nkTripleStrLit}: t.fstring(n, n[1].strVal)

@@ -3,7 +3,7 @@
 
 import cython
 from cython.cimports.libc.stdbool import bool as c_bool
-from cython.cimports.libc.stdint import uint8_t, int16_t, int32_t, uint32_t, int64_t
+from cython.cimports.libc.stdint import int8_t, uint8_t, int16_t, uint16_t, int32_t, uint32_t, int64_t, uint64_t, PTRDIFF_MIN, PTRDIFF_MAX
 
 
 @cython.cfunc
@@ -67,3 +67,47 @@ def timeOf(pts: int64_t, num: cython.int, den: cython.int):
 
 def floatMix(a: cython.int, b: cython.double, c: int64_t):
     return float(a) + b - c
+
+
+def addI8(a: int8_t, b: int8_t) -> int8_t:
+    return cython.cast(int8_t, a + b)
+
+
+def mulU8(a: uint8_t, b: uint8_t) -> uint8_t:
+    return cython.cast(uint8_t, a * b)
+
+
+def wideU16(a: uint16_t, b: uint16_t) -> cython.Py_ssize_t:
+    return cython.cast(cython.Py_ssize_t, cython.cast(uint16_t, a * b))
+
+
+def notU8(a: uint8_t) -> cython.Py_ssize_t:
+    return cython.cast(cython.Py_ssize_t, cython.cast(uint8_t, ~a))
+
+
+def negI8(a: int8_t) -> cython.Py_ssize_t:
+    return cython.cast(cython.Py_ssize_t, cython.cast(int8_t, -a))
+
+
+def shlI16(a: int16_t) -> cython.Py_ssize_t:
+    return cython.cast(cython.Py_ssize_t, cython.cast(int16_t, a << 8))
+
+
+def bigShift(n: cython.Py_ssize_t) -> cython.Py_ssize_t:
+    return cython.cast(cython.Py_ssize_t, 1) << n
+
+
+def bigShift64(n: cython.Py_ssize_t) -> int64_t:
+    return cython.cast(int64_t, 1) << n
+
+
+def allOnes() -> uint64_t:
+    return 18446744073709551615
+
+
+def intLimits():
+    return (cython.cast(cython.Py_ssize_t, PTRDIFF_MAX), cython.cast(cython.Py_ssize_t, PTRDIFF_MIN))
+
+
+def fmodOf(a: cython.double, b: cython.double) -> cython.double:
+    return cython.cmod(a, b)
