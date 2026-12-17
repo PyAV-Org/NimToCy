@@ -7373,9 +7373,15 @@ proc callStmt(t: var Translator; n: PNode; ind: int) =
         t.copied(args[1], t.ex(args[1])) & ")")
     else:
       t.emit(ind, t.ex(n))
-  of "doassert", "assert":
+  of "assert":
+    # (Python's, which `-O` turns off, as Nim's `--assertions:off` does)
     let msg = if args.len > 1: ", " & t.ex(args[1]) else: ""
     t.emit(ind, "assert " & t.ex(args[0]) & msg)
+  of "doassert":
+    # (always on, as Nim's is: no `assert`, which `-O` would take away)
+    t.emit(ind, "if not " & t.exPrec(args[0], atomPrec) & ":")
+    t.emit(ind + 1, "raise AssertionError" &
+      (if args.len > 1: "(" & t.ex(args[1]) & ")" else: ""))
   else:
     t.checkDiscard(n)
     let code = t.ex(n)

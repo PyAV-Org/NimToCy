@@ -1297,6 +1297,10 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
       return ""
     m.lines[l - 1][pos[1] - 1 ..< eq].strip
   proc walk(n: PNode; inType: bool) =
+    if n.kind in {nkCall, nkCommand} and n.len >= 2 and not inType and
+        n[0].kind == nkIdent and n[0].ident.s == "assert" and textAt(n[0], "assert"):
+      # `assert c, msg`, which Python's `-O` turns off: see `pyAssert` in cy.nim
+      edits.add (lineOf(n[0]), colOf(n[0]) - 1, "assert".len, "pyAssert")
     case n.kind
     of nkPar, nkTupleConstr:
       if n.kind == nkPar and not inType and n.len == 1 and

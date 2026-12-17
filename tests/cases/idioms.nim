@@ -206,6 +206,12 @@ proc checked*(n: cint): cint {.def.} =
   assert n > 0, "n must be positive"
   n
 
+proc firm*(n: cint): cint {.def.} =
+  # (always on, as Nim's: Python's `-O` takes `assert` away, not this)
+  doAssert n > 0, "n must be positive"
+  doAssert n < 100
+  n
+
 proc stepped*(b: PyBytes): cint {.def.} =
   var p: ptr uint8 = cast[ptr uint8](PyBytes_AsString(b))
   p += 1

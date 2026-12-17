@@ -296,6 +296,14 @@ def checked(n: cython.int) -> cython.int:
     return n
 
 
+def firm(n: cython.int) -> cython.int:
+    if not (n > 0):
+        raise AssertionError("n must be positive")
+    if not (n < 100):
+        raise AssertionError
+    return n
+
+
 def stepped(b: bytes) -> cython.int:
     p: cython.pointer[uint8_t] = cython.cast(cython.pointer[uint8_t], PyBytes_AsString(b))
     p += 1

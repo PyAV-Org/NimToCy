@@ -2685,6 +2685,17 @@ proc cMember(e: var Emitter; n: PNode): string =
 proc cRange(e: var Emitter; key: PNode): (string, string)
 proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
   template arg(i: int): string = e.expr(n[i])
+  if s.name.s == "pyAssertions" and n.len == 1:
+    return "__ntc_assertions_on()"   # (see runtime.h)
+  if s.name.s == "pyAssertFailed" and n.len == 2:
+    # (`assert c, msg`: Python's AssertionError, of the message if any)
+    var lit = n[1]
+    while lit.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and lit.len == 2: lit = lit[1]
+    if lit.kind in {nkStrLit .. nkTripleStrLit} and lit.strVal.len == 0:
+      e.ln "PyErr_SetNone(PyExc_AssertionError);"
+    else: e.ln "PyErr_SetObject(PyExc_AssertionError, " & e.obj(n[1]) & ");"
+    e.ln e.failGoto(n) & ";"
+    return ""
   if s.name.s == "pyExcClass" and n.len == 2:
     return e.excClass(n[1].typ, n[1])   # (the class, which is not let go)
   if s.name.s == "pyExcMade" and n.len == 3:

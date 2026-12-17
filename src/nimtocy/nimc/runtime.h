@@ -2554,6 +2554,14 @@ static int __ntc_make_consts(__ntc_const *c) {
   return 0;
 }
 
+/* Whether `assert` checks, as Python's: not under `-O` (read as the module
+   starts), nor in C built with NIMTOCY_WITHOUT_ASSERTIONS. */
+#ifdef NIMTOCY_WITHOUT_ASSERTIONS
+#define __ntc_assertions_on() 0
+#else
+static int __ntc_assertions = 1;
+#define __ntc_assertions_on() __ntc_assertions
+#endif
 static int __ntc_start(PyObject *m, const char *filename) {
   PyObject *types;
   __ntc_none = Py_GetConstantBorrowed(Py_CONSTANT_NONE);
@@ -2566,6 +2574,16 @@ static int __ntc_start(PyObject *m, const char *filename) {
   if (!__ntc_d) return -1;
   __ntc_builtins = PyImport_ImportModule("builtins");
   if (!__ntc_builtins) return -1;
+#ifndef NIMTOCY_WITHOUT_ASSERTIONS
+  {
+    PyObject *flags = PySys_GetObject("flags"), *opt;   /* (borrowed) */
+    if (!flags) { PyErr_SetString(PyExc_RuntimeError, "no sys.flags"); return -1; }
+    opt = PyObject_GetAttrString(flags, "optimize");
+    if (!opt) return -1;
+    __ntc_assertions = PyObject_IsTrue(opt) == 0;
+    Py_DECREF(opt);
+  }
+#endif
   {
     PyObject *sys = PyImport_ImportModule("sys"), *flags = NULL;
     if (!sys) return -1;

@@ -169,3 +169,21 @@ assert idioms.earlyOut() == 1
 assert idioms.unsetMood() == 1
 print("idioms: decorators, views and loops passed")
 assert (idioms.whence(0), idioms.whence(1), idioms.whence(2)) == (0, 1, 2)
+
+# `assert` is Python's, which `-O` turns off; `doAssert` is always on
+import subprocess, sys
+def failure(f, *args):
+    try: f(*args)
+    except AssertionError as e: return e.args
+    return None
+assert failure(idioms.checked, 0) == ("n must be positive",)
+assert failure(idioms.firm, 0) == ("n must be positive",)
+assert failure(idioms.firm, 200) == ()
+assert idioms.firm(5) == 5
+optimized = subprocess.run([sys.executable, "-O", "-c",
+    "import idioms\n"
+    "assert idioms.checked(0) == 0\n"
+    "try: idioms.firm(0)\n"
+    "except AssertionError: print('ok')\n"],
+    capture_output=True, text=True)
+assert optimized.stdout.strip() == "ok", (optimized.stdout, optimized.stderr)

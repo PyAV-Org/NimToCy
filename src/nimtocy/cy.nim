@@ -1093,6 +1093,18 @@ macro pyStarred*(items: varargs[untyped]): untyped =
               else: newCall(bindSym"pyArg", item))
   result = newCall(bindSym"pyStarredTuple", parts)
 
+proc pyAssertions*(): bool = true
+  ## Whether `assert` checks: not when Python runs with `-O`, as Python's
+  ## `assert` does not (nor in C built with `NIMTOCY_WITHOUT_ASSERTIONS`,
+  ## as Cython's `CYTHON_WITHOUT_ASSERTIONS`).
+proc pyAssertFailed*(msg: string) {.noreturn.} =
+  raise newException(AssertionDefect, msg)
+template pyAssert*(cond: untyped; msg = "") =
+  ## `assert cond, msg`, which the checker writes as `pyAssert`: Python's
+  ## `assert`, which `-O` turns off, condition and all. (`doAssert` is
+  ## Nim's own, always on.)
+  if pyAssertions() and not cond: pyAssertFailed(msg)
+
 template pyUnpackedOf*(x: tuple; n: static int): untyped = x
 proc pyUnpackedOf*(x: PyObject; n: static int): PyTuple = discard
   ## `(a, b) = x` of an object: its `n` items, as a tuple (Python raises
