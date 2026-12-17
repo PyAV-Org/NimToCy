@@ -138,6 +138,13 @@ def zeroes():
     return result
 
 
+isBig = cython.declare(c_bool, (1 if PY_BIG_ENDIAN else 0) == 1)
+
+
+def isBigEndian() -> c_bool:
+    return isBig
+
+
 def emptyStarts(c: c_bool):
     o: object = None
     s: str = ""

@@ -1098,6 +1098,11 @@ macro pyStarred*(items: varargs[untyped]): untyped =
               else: newCall(bindSym"pyArg", item))
   result = newCall(bindSym"pyStarredTuple", parts)
 
+proc pyCpuEndian*(): Endianness = cpuEndian
+  ## `cpuEndian`, which the checker writes as a call: the host building the
+  ## generated C or Cython decides it (Python's `PY_BIG_ENDIAN`), not the
+  ## host translating, which `cpuEndian` itself, a `const`, would fold to.
+
 proc pyAssertions*(): bool = true
   ## Whether `assert` checks: not when Python runs with `-O`, as Python's
   ## `assert` does not (nor in C built with `NIMTOCY_WITHOUT_ASSERTIONS`,

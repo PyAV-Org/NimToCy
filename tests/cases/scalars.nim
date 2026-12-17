@@ -80,6 +80,10 @@ proc zeroes*(): PyList {.def.} =
   let r = zeroStruct()
   result.add (r.a, r.b)
 
+# `cpuEndian`: the C compiler's own build host decides, not nimtocy's
+let isBig: bool = cpuEndian == bigEndian
+proc isBigEndian*(): bool {.def.} = isBig
+
 proc emptyStarts*(c: bool): PyTuple {.def.} =
   var o: PyObject
   var s: string

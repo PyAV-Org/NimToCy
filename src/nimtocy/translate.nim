@@ -305,6 +305,7 @@ type
     cModules: Table[string, string]
       ## alias of a cimported module without a Nim interface -> its root
     floatsUsed: HashSet[string]   ## `INFINITY`, `NAN`, as translated
+    cpuEndianUsed: bool   ## `cpuEndian`: needs `PY_BIG_ENDIAN` (Python.h)
     fnPtrChecks: seq[(PNode, Sym, seq[string])]
       ## a proc taken as a function pointer whose type lists these raises
       ## names cimported from a module without a Nim interface (`libc`,
@@ -446,6 +447,10 @@ proc noteConvert(t: var Translator; n: PNode; expected: CyType)
 const floatConsts = [("Inf", "INFINITY"), ("NegInf", "(-INFINITY)"),
                      ("NaN", "NAN")]
   ## Nim's float constants, as `libc.math`'s (cimported when used)
+
+const endianLits = [("littleEndian", "0"), ("bigEndian", "1")]
+  ## `Endianness`'s members, in Nim's order: the ordinal each is given,
+  ## with no explicit value.
 
 proc raisesList(t: var Translator; lst: PNode): seq[string]
 
@@ -2982,6 +2987,14 @@ proc nameRef(t: var Translator; n: PNode): string =
       if k == norm(nimName):
         t.floatsUsed.incl c.strip(chars = {'(', ')', '-'})
         return c
+    for (nimName, lit) in endianLits:
+      if k == norm(nimName): return lit
+    if k == norm("cpuEndian"):
+      # the C compiler's own host decides, not the one translating (which
+      # the `const cpuEndian` itself would fold to): see `endianLits` above
+      t.cpuEndianUsed = true
+      return "(" & endianLits[1][1] & " if PY_BIG_ENDIAN else " &
+        endianLits[0][1] & ")"
   case norm(name)
   of "true": return "True"
   of "false": return "False"
@@ -9163,8 +9176,14 @@ proc translate*(module: PNode; filename = "input.nim"; dir = "";
       if keep.len > 0: used.add parts[0] & " cimport " & keep.join(", ")
     elif c.split(" as ")[^1].split(".")[^1].strip in words:
       used.add c
-  if used.len > 0:
-    pxd.insert(used & (if pxd.len > 0: @[""] else: @[]), 0)
+  var top = used
+  if t.cpuEndianUsed:
+    # `PY_BIG_ENDIAN`: Python's own macro for the build host's byte order
+    # (see `nameRef`'s `cpuEndian`)
+    if top.len > 0: top.add ""
+    top.add @["cdef extern from \"Python.h\":", "    int PY_BIG_ENDIAN"]
+  if top.len > 0:
+    pxd.insert(top & (if pxd.len > 0: @[""] else: @[]), 0)
   t.checkRaises()
   t.checkGc()
   if t.errors.len > 0:

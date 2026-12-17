@@ -1383,6 +1383,10 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
       elif n.ident.s == "cuchar" and textAt(n, "cuchar"):
         # C's `unsigned char` is a small integer (Nim's is a `char`)
         edits.add (lineOf(n), colOf(n) - 1, 6, "uint8")
+      elif not inType and n.ident.s == "cpuEndian" and textAt(n, "cpuEndian"):
+        # a `const`, which Nim folds to the translating host's byte order
+        # as soon as it is read: see `pyCpuEndian` in cy.nim
+        edits.add (lineOf(n), colOf(n) - 1, 9, "pyCpuEndian()")
       elif not inType and n.ident.s in classes:
         let (l, c) = (lineOf(n), colOf(n) - 1)
         if l in 1 .. m.lines.len and

@@ -2700,6 +2700,13 @@ proc cMember(e: var Emitter; n: PNode): string =
 proc cRange(e: var Emitter; key: PNode): (string, string)
 proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
   template arg(i: int): string = e.expr(n[i])
+  if s.name.s == "pyCpuEndian" and n.len == 1:
+    # `cpuEndian`: Nim's own `const` would fold to the translating host's
+    # byte order, so the checker calls this instead; the C compiler's own
+    # host decides, from Python's `PY_BIG_ENDIAN` (`<Python.h>`, which
+    # runtime.h includes).
+    return "(PY_BIG_ENDIAN ? " & e.enumValue(n.typ, ord(bigEndian), n) &
+      " : " & e.enumValue(n.typ, ord(littleEndian), n) & ")"
   if s.name.s == "pyAssertions" and n.len == 1:
     return "__ntc_assertions_on()"   # (see runtime.h)
   if s.name.s == "pyAssertFailed" and n.len == 2:

@@ -1,3 +1,5 @@
+import sys
+
 import scalars as s
 
 assert s.sumSquares(4) == 0 + 1 + 4 + 9
@@ -47,4 +49,5 @@ assert s.zeroes() == [(0, 0.0, 0, 0, 0), (1, 0.0, 0, 1, 0), (2, 0.0, 0, 2, 0),
                      (3, 0.0)]
 assert s.emptyStarts(False) == (None, "!", [1], [2])
 assert s.emptyStarts(True) == ("set", "set!", [1], [2])
+assert s.isBigEndian() == (sys.byteorder == "big")
 print("scalars: all checks passed")
