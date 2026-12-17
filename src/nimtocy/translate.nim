@@ -5069,6 +5069,76 @@ proc fresh(t: var Translator; n: PNode): bool =
     identText(n[0]) == "@" and t.fresh(n[1])
   else: false
 
+proc onlyRead(t: var Translator; name: string; decl: PNode): bool =
+  ## Whether the proc's body only reads the list `name` declares (at
+  ## `decl`): its `len`, a loop over it, `in` and `==` of it, an item read,
+  ## `echo` and `$` of it. Not so where it is changed, given back, stored,
+  ## passed on or read by a closure, which a copy keeps from what it was
+  ## made of.
+  let body = t.fn.body
+  if body == nil: return false
+  let k = norm(name)
+  const looks = ["len", "high", "low", "echo", "$", "items", "pairs", "contains"]
+  const ops = ["in", "notin", "==", "!=", "<", "<=", ">", ">="]
+  proc readsHere(x, p, g: PNode): bool =
+    ## (`x`, the name or an item of it, read where `p` holds it, in `g`)
+    case p.kind
+    of nkCall, nkCommand:
+      p.len >= 2 and p[0] != x and p[0].kind in {nkIdent, nkAccQuoted} and
+        norm(identText(p[0])) in looks.mapIt(norm(it))
+    of nkPrefix: identText(p[0]) == "$"
+    of nkInfix: identText(p[0]) in ops
+    of nkDotExpr:
+      p[0] == x and norm(identText(p[1])) in ["len", "high", "low"].mapIt(norm(it)) and
+        not (g != nil and g.kind in nkCallKinds and g[0] == p and g.len > 1)
+    of nkForStmt: p[^2] == x
+    of nkIfStmt, nkElifBranch, nkWhileStmt: p[0] == x
+    else: false
+  var ok = true
+  var given: seq[PNode]
+  proc walk(n, parent, grand: PNode; inProc: bool) =
+    if not ok: return
+    case n.kind
+    of nkIdent, nkAccQuoted:
+      if norm(identText(n)) != k or parent == decl: return
+      if inProc or parent == nil: ok = false; return
+      if parent.kind == nkBracketExpr and parent[0] == n:
+        # an item, read: as a value, never a place
+        if grand == nil or not (grand.kind in {nkInfix, nkPrefix, nkPar} and
+            (grand.kind != nkInfix or not identText(grand[0]).endsWith("=") or
+             identText(grand[0]) in ops) or
+            grand.kind == nkAsgn and grand[1] == parent or
+            grand.kind == nkIdentDefs and grand[^1] == parent or
+            readsHere(parent, grand, nil) and grand.kind != nkDotExpr):
+          ok = false
+        return
+      if parent.kind == nkIdentDefs and parent.len == 3 and parent[^1] == n and
+          parent[0].kind in {nkIdent, nkAccQuoted}:
+        # (given to another that only reads it: `var zs = ys`)
+        given.add parent
+        return
+      if not readsHere(n, parent, grand): ok = false
+    of nkCharLit..nkTripleStrLit, nkEmpty, nkNilLit, nkCommentStmt: discard
+    else:
+      let nested = inProc or n.kind in {nkLambda, nkDo, nkProcDef, nkFuncDef,
+        nkIteratorDef, nkMethodDef, nkConverterDef, nkDefer}
+      for i in 0 ..< n.safeLen: walk(n[i], n, parent, nested)
+  walk(body, nil, nil, false)
+  for d in given:
+    if ok and not t.onlyRead(identText(d[0]), d): ok = false
+  ok
+
+proc sharedList(t: var Translator; value, decl: PNode; name: string): bool =
+  ## `let ys = xs` (or `var`) of a list that `xs`, a parameter or a `let`,
+  ## holds and nothing changes: `ys` may share it while only read (see
+  ## `onlyRead`), where Nim's copy could never be seen.
+  if value.kind notin {nkIdent, nkAccQuoted} or not t.fn.active: return false
+  let s = t.lookup(identText(value))
+  if s == nil or not (s.kind == syParam and not s.sink or
+      s.kind == syVar and s.immutable == "a `let`"):
+    return false
+  t.onlyRead(name, decl)
+
 proc replacedNext(t: var Translator; value: PNode): bool =
   ## `let b = self.xs` with `self.xs = []` next: the location is given
   ## another value before anything can read it, so a copy is never seen.
@@ -5267,8 +5337,9 @@ proc varSection(t: var Translator; n: PNode; ind: int) =
         typ = inferred   # (and `{fA, fC}`, a bit set: Nim's, as it types it)
       for nameNode in d.sons[0..^3]:
         let nd = nameDef(nameNode)
-        let rhs = if value.kind != nkEmpty: t.copied(value, t.ex(value, typ), typ)
-                  else: ""
+        let rhs = if value.kind == nkEmpty: ""
+                  elif d.len == 3 and t.sharedList(value, d, nd.name): t.ex(value, typ)
+                  else: t.copied(value, t.ex(value, typ), typ)
         if t.fn.active:
           var outName: string
           if typ != nil:

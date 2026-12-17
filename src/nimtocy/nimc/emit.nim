@@ -3555,6 +3555,81 @@ proc isByteArray(t: PType): bool =
   t != nil and typeToString(t.skipTypes({tyVar, tyLent, tySink, tyAlias})) in
     ["PyByteArray", "Bytearray"]
 
+proc onlyRead(e: Emitter; s: PSym): bool =
+  ## Whether the proc only reads the list `s`, a local: its `len`, a loop
+  ## over it, `in` and comparisons of it, an item read, `echo` and `$` of it
+  ## (as the translator's `onlyRead`). Not where it is changed, given back,
+  ## stored, passed on or read by a closure.
+  if e.fn.sym == nil: return false
+  const looks = ["len", "high", "low", "items", "pairs", "contains", "==", "!=",
+    "<", "<=", "$", "echo"]
+  const values = ["==", "!=", "<", "<=", "$", "echo", "len", "+", "-", "*", "div",
+    "mod", "/", "contains", "not"]
+  var ok = true
+  proc up(path: seq[PNode]; i: var int) =
+    # (past Nim's conversions and an `echo`'s array)
+    while i >= 0 and path[i].kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv,
+        nkBracket, nkHiddenCallConv, nkPar}:
+      dec i
+  proc callee(n: PNode): string =
+    if n.kind in nkCallKinds and n.len > 0 and n[0].kind == nkSym: n[0].sym.name.s
+    else: ""
+  proc walk(n: PNode; path: var seq[PNode]; inProc: bool) =
+    if not ok: return
+    if n.kind == nkSym:
+      if n.sym.id != s.id: return
+      var i = path.high
+      if i >= 0 and path[i].kind == nkIdentDefs and path[i][0] == n: return   # (its own)
+      if inProc: ok = false; return
+      if i >= 0 and path[i].kind == nkIdentDefs and path[i].len == 3 and
+          path[i][^1] == n and path[i][0].kind == nkSym and
+          path[i][0].sym.kind in {skVar, skLet}:
+        # (given to another that only reads it: `var zs = ys`)
+        if not e.onlyRead(path[i][0].sym): ok = false
+        return
+      up(path, i)
+      if i < 0: ok = false; return
+      let p = path[i]
+      let f = callee(p)
+      if f == "[]" and fromCy(p[0].sym):
+        # (an item, read as a value)
+        var j = i - 1
+        up(path, j)
+        if j < 0 or not (callee(path[j]) in values or
+            path[j].kind in {nkAsgn, nkFastAsgn} and path[j][0] != p or
+            path[j].kind == nkIdentDefs or path[j].kind == nkIfStmt):
+          ok = false
+      elif f notin looks:
+        ok = false
+      return
+    if n.kind in {nkCharLit .. nkTripleStrLit, nkEmpty, nkNilLit, nkType}: return
+    let nested = inProc or n.kind in {nkLambda, nkDo, nkProcDef, nkFuncDef,
+      nkIteratorDef, nkMethodDef, nkConverterDef}
+    path.add n
+    for i in 0 ..< n.safeLen:
+      if n[i] != nil: walk(n[i], path, nested)
+    discard path.pop()
+  var path: seq[PNode]
+  walk(e.fn.sym.ast[bodyPos], path, false)
+  ok
+
+proc sharedList(e: Emitter; value, v: PNode): bool =
+  ## `let ys = xs` (or `var`) of a list that `xs`, a parameter or a `let`,
+  ## holds, and that `ys` only reads (see `onlyRead`): shared, where Nim's
+  ## copy could never be seen.
+  if v.kind != nkSym or e.fn.sym == nil: return false
+  let src = v.sym
+  if not (src.kind == skParam and src.typ.kind != tySink or
+          src.kind == skLet and sfGlobal notin src.flags):
+    return false
+  var path: seq[PNode]
+  if not pathTo(e.fn.sym.ast[bodyPos], value, path) or path.len < 3: return false
+  let d = path[^2]
+  if d.kind != nkIdentDefs or d.len != 3 or d[^1] != value or d[0].kind != nkSym or
+      d[0].sym.kind notin {skVar, skLet} or sfGlobal in d[0].sym.flags:
+    return false
+  e.onlyRead(d[0].sym)
+
 proc needsCopy(e: Emitter; value: PNode; dest: PType): bool =
   ## Whether storing `value` (as a `dest`; nil, as its own type) takes a
   ## copy of it.
@@ -3575,6 +3650,7 @@ proc needsCopy(e: Emitter; value: PNode; dest: PType): bool =
     if s.kind in {skVar, skLet, skResult, skTemp} and sfGlobal notin s.flags and
         e.lastRead(v, s):
       return false   # (moved)
+    if e.sharedList(value, v): return false
   of nkDotExpr, nkBracketExpr, nkCheckedFieldExpr: discard
   of nkCallKinds:
     # (an item of a list of lists, cy.nim's `[]`: Nim's `lent`, as the

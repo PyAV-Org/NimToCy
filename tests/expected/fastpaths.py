@@ -478,3 +478,38 @@ def starred(a: object, *rest):
 
 def divModBy(a: object, c: cython.Py_ssize_t):
     return (a // c, a % c)
+
+
+@cython.cclass
+class ListBox:
+    pass
+
+
+def sharedLen(xs: list) -> cython.Py_ssize_t:
+    ys: list = xs
+    zs = ys
+    result: cython.Py_ssize_t = len(zs) + len(ys)
+    for y in ys:
+        if y in zs and ys[0] == y:
+            result += 1
+    return result
+
+
+def changedCopy(xs: list):
+    ys = list(xs)
+    ys[0] = 5
+    ys.append(6)
+    return ys
+
+
+def storedCopy(xs: list, b: ListBox):
+    ys: list = list(xs)
+    b.items = ys
+    b.items.append(7)
+    return list(b.items)
+
+
+def itemChanged(rows: list):
+    ys = list(rows)
+    ys[0] = 9
+    return ys

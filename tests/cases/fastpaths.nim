@@ -261,3 +261,28 @@ proc starred(a: PyObject; rest: varargs[PyObject]): PyTuple {.def.} = (a, rest)
 
 # `div` and `mod` of an object by a C integer: Python's, rounded down
 proc divModBy(a: PyObject; c: int): PyTuple {.def.} = (a div c, a mod c)
+
+# a list that a parameter or a `let` holds, given to a local that only
+# reads it: shared, where Nim's copy could never be seen; else copied
+type ListBox* = ref object
+  items: PyList
+proc sharedLen(xs: PyList): int {.def.} =
+  let ys = xs
+  var zs = ys
+  result = len(zs) + ys.len
+  for y in ys:
+    if y in zs and ys[0] == y: result += 1
+proc changedCopy(xs: PyList): PyList {.def.} =
+  var ys = xs
+  ys[0] = 5
+  ys.add 6
+  ys
+proc storedCopy(xs: PyList; b: ListBox): PyList {.def.} =
+  let ys = xs
+  b.items = ys
+  b.items.add 7
+  b.items
+proc itemChanged(rows: PyList): PyList {.def.} =
+  var ys = rows
+  ys[0] = 9
+  ys
