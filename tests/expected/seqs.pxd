@@ -8,6 +8,9 @@ cdef enum Color:
     green
     blue
 
+cdef class ArrBox:
+    cdef Py_ssize_t arr[3]
+
 cdef class _ntc_Seq_Py_ssize_t:
     cdef Py_ssize_t n, cap
     cdef Py_ssize_t *data

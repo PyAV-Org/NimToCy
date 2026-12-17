@@ -2887,7 +2887,11 @@ proc typeOfExpr(t: var Translator; n: PNode): CyType =
       return if st != nil: st else: listType
     if op in ["*", "**"]: return nil
     t.typeOfExpr(n[1])
-  of nkBracket: listType
+  of nkBracket:
+    # (Nim's array, a value: copied where a variable's is stored)
+    let ty = newPy("list")
+    ty.valueSeq = true
+    ty
   of nkTableConstr: dictType
   of nkCurly:
     let bits = t.curlySetType(n)
@@ -5145,7 +5149,9 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
       t.fail(n, "unsupported expression: statement list")
       ("None", atomPrec)
   of nkTupleConstr:
-    let inner = t.argList(n.sons)
+    # (a seq read into a tuple is copied, as Nim's is)
+    let inner = if n.sons.anyIt(it.kind in {nkExprColonExpr, nkExprEqExpr}): t.argList(n.sons)
+                else: n.sons.mapIt(t.copied(it, t.ex(it))).join(", ")
     ("(" & inner & (if n.len == 1: ",)" else: ")"), atomPrec)
   of nkBracket:
     if n.len == 1 and n[0].kind == nkForStmt:
@@ -6434,6 +6440,9 @@ proc copied(t: var Translator; value: PNode; rhs: string;
   if dest != nil and copyKind(dest).len == 0: return rhs
   var ty = stripConst(t.typeOfExpr(value))
   if ty == nil: ty = stripConst(t.itemOfList(value))
+  if ty == nil and (var v = value; (while v.kind in {nkPar, nkStmtListExpr} and v.len == 1: v = v[0]);
+      v.kind in {nkIfExpr, nkIfStmt, nkCaseStmt}):
+    ty = stripConst(dest)   # (of branches: the type they are stored as)
   if ty == nil or ty.orNone: return rhs
   let kind = copyKind(ty)
   if kind.len == 0: return rhs
@@ -6452,6 +6461,26 @@ proc copied(t: var Translator; value: PNode; rhs: string;
     located = true
   of nkCall, nkCommand:
     located = t.lentCall(value) != nil
+  of nkIfExpr, nkIfStmt, nkCaseStmt, nkPar, nkStmtListExpr:
+    # (a value of branches: copied if one reads a variable's)
+    proc reads(t: var Translator; n: PNode): bool =
+      case n.kind
+      of nkIdent, nkAccQuoted:
+        let s = t.lookup(identText(n))
+        s != nil and s.kind in {syVar, syParam, syConst, syField}
+      of nkDotExpr, nkBracketExpr: true
+      of nkPar, nkStmtListExpr, nkStmtList, nkElse, nkElifBranch, nkElifExpr,
+         nkElseExpr, nkOfBranch:
+        n.len > 0 and t.reads(n[^1])
+      of nkIfExpr, nkIfStmt, nkCaseStmt:
+        for b in n:
+          if b.kind in {nkElifBranch, nkElifExpr, nkElse, nkElseExpr, nkOfBranch} and
+              t.reads(b): return true
+        false
+      else: false
+    located = value.kind != nkPar or value.len == 1
+    if located: located = t.reads(value)
+    if located: return kind & "(" & rhs & ")"
   else: discard
   if located and t.replacedNext(value): return rhs
   if located and isCSeq(ty): discard t.seqHelper(ty, "copy")
@@ -6604,8 +6633,11 @@ proc varSection(t: var Translator; n: PNode; ind: int) =
           t.spellable(inferred) and
           (n.kind == nkLetSection or value.kind == nkCast or isFlagSet(inferred) or
            numLit or inferred.kind != tkPy and (inferred.isInt or inferred.isFloat or
-             inferred == boolType) and not isLiteral):
-        typ = inferred   # (and `{fA, fC}`, a bit set: Nim's, as it types it)
+             inferred == boolType) and not isLiteral or
+           stripConst(inferred).kind == tkArray and not isLiteral):
+        # (and `{fA, fC}`, a bit set: Nim's, as it types it; and a C array,
+        # which an untyped name would only point into)
+        typ = inferred
       for nameNode in d.sons[0..^3]:
         let nd = nameDef(nameNode)
         # (a const that calls Nim's procs, `sorted([3, 1, 2])`: its value,

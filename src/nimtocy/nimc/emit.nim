@@ -1185,7 +1185,10 @@ proc obj(e: var Emitter; n: PNode): string =
   if lit.kind == nkTupleConstr and not isPy(lit.typ):
     # (`(a, b)`: Python's tuple of its items)
     var vals: seq[string]
-    for it in lit: vals.add e.obj(if it.kind == nkExprColonExpr: it[1] else: it)
+    for it in lit:
+      let v = if it.kind == nkExprColonExpr: it[1] else: it
+      # (a seq read into it is copied, as Nim's is)
+      vals.add(if isPy(v.typ): e.stored(v, nil) else: e.obj(v))
     return e.packTuple(vals, n)
   if lit.kind in nkCallKinds and lit.len == 3 and
       lit[0].kind == nkSym and lit[0].sym.name.s in ["..", "..<"]:
@@ -3867,8 +3870,9 @@ proc expr(e: var Emitter; n: PNode): string =
     var items: seq[string]
     for it in n:
       let v = if it.kind == nkExprColonExpr: it[1] else: it
-      let c = e.expr(v)
-      # (lent: a variable that holds the tuple takes references of its own)
+      let c = if isPy(v.typ): e.stored(v, nil) else: e.expr(v)
+      # (lent: a variable that holds the tuple takes references of its own;
+      # a seq read into it is copied, as Nim's is)
       items.add c
     "((" & e.cType(n.typ, n) & "){" & items.join(", ") & "})"
   of nkBracket:
@@ -4327,7 +4331,10 @@ proc needsCopy(e: Emitter; value: PNode; dest: PType): bool =
   ## Whether storing `value` (as a `dest`; nil, as its own type) takes a
   ## copy of it.
   proc copied(t: PType): bool =
-    isByteArray(t)   # (a `PyList` is a reference, as Python's list is)
+    # (a `bytearray`, and Nim's `seq` of objects, a list: values; a
+    # `PyList` is a reference, as Python's list is)
+    isByteArray(t) or t != nil and isPy(t) and
+      t.skipTypes(abstractRange + {tyGenericInst, tyAlias, tyVar, tyLent}).kind == tySequence
   if dest != nil and not copied(dest): return false
   var v = value
   while v.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and v.len == 2:

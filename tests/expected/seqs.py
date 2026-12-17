@@ -843,3 +843,32 @@ def _ntc_aliasCursor(xs: _ntc_Seq_Py_ssize_t | None) -> cython.Py_ssize_t:
 
 def aliasCursor(xs) -> cython.Py_ssize_t:
     return _ntc_aliasCursor(_ntc_seq_of_Py_ssize_t(xs))
+
+
+@cython.cclass
+class ArrBox:
+    pass
+
+
+def arrayCopies():
+    c = cython.declare(cython.Py_ssize_t[3])
+    a = [1, 2, 3]
+    b = list(a)
+    b[0] = 100
+    box: ArrBox = ArrBox()
+    c = box.arr
+    c[0] = 7
+    return (a[0], b[0], box.arr[0], c[0])
+
+
+def branchCopy(c: c_bool, a: list, b: list):
+    r: list = list(a if c else b)
+    r.append(0)
+    return (list(a), list(b), r)
+
+
+def tupleCopy(a: list):
+    a = list(a)
+    t = (list(a), 1)
+    a.append(2)
+    return (t[0], a)

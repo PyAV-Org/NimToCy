@@ -49,3 +49,7 @@ assert m.keptEach([5, 6]) == [[0, 6], [1, 6], [2, 6], [0, 0], [0, 1], [0, 2]], m
 assert m.reused([7, 8, 9]) == [[7, 8, 0], [7, 8, 1], [7, 8, 2], [7, 8, 9]]
 assert m.movedOut() == [[1, 2], [1, 2]], m.movedOut()
 assert m.aliasCursor([1, 2, 3]) == 9
+assert m.arrayCopies() == (1, 100, 0, 7)
+assert m.branchCopy(True, [1], [2]) == ([1], [2], [1, 0])
+assert m.branchCopy(False, [1], [2]) == ([1], [2], [2, 0])
+assert m.tupleCopy([0]) == ([0], [0, 2])

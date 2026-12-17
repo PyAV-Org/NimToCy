@@ -144,3 +144,28 @@ proc aliasCursor(xs: seq[int]): int {.def.} =
   let c {.cursor.} = xs
   for x in c: result += x
   result += c[^1]
+
+# A copy of an array, or of a seq read by an `if` or into a tuple, is its
+# own, as in Nim (Python would share one list)
+type ArrBox* = ref object of RootObj
+  arr: array[3, int]
+
+proc arrayCopies*(): PyTuple {.def.} =
+  var a = [1, 2, 3]
+  var b = a
+  b[0] = 100
+  let box = ArrBox()
+  var c = box.arr
+  c[0] = 7
+  (a[0], b[0], box.arr[0], c[0])
+
+proc branchCopy*(c: bool; a, b: seq[PyObject]): PyTuple {.def.} =
+  var r: seq[PyObject] = (if c: a else: b)
+  r.add 0
+  (a, b, r)
+
+proc tupleCopy*(a: seq[PyObject]): PyTuple {.def.} =
+  var a = a
+  let t = (a, 1)
+  a.add 2
+  (t[0], a)
