@@ -38,6 +38,8 @@ type
     flags*: seq[string]
       ## `set[E]` of an enum: E's members (normalized), member `i` being
       ## bit `1 shl i` of this unsigned integer
+    flagNames*: seq[string]   ## and their names, as declared
+    flagEnum*: string         ## and E's name
 
 proc prim(c, py: string; isInt = false; isFloat = false): CyType =
   CyType(kind: tkPrim, cName: c, pyName: py, isInt: isInt, isFloat: isFloat)

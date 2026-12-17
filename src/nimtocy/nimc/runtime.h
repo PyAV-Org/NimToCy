@@ -698,6 +698,26 @@ static PyObject *__ntc_call_star(PyObject *f, PyObject *args, PyObject *kwargs) 
 
 /* ---- items ----------------------------------------------------------- */
 
+/* $s of a set of an enum, as Nim writes it: "{A, C}", of its members'
+   names (bit i's names[i]) */
+static PyObject *__ntc_set_str(unsigned long long bits, const char *const *names, int n) {
+  PyObject *parts = PyList_New(0), *sep, *joined, *r = NULL;
+  int i;
+  if (!parts) return NULL;
+  for (i = 0; i < n && i < 64; i++) {
+    PyObject *s;
+    if (!((bits >> i) & 1) || !names[i]) continue;
+    s = PyUnicode_FromString(names[i]);
+    if (!s || PyList_Append(parts, s) < 0) { Py_XDECREF(s); Py_DECREF(parts); return NULL; }
+    Py_DECREF(s);
+  }
+  sep = PyUnicode_FromString(", ");
+  joined = sep ? PyUnicode_Join(sep, parts) : NULL;
+  if (joined) r = PyUnicode_FromFormat("{%U}", joined);
+  Py_XDECREF(sep); Py_XDECREF(joined); Py_DECREF(parts);
+  return r;
+}
+
 /* getattr(o, name, d): o's attribute, or d where it has none (an
    AttributeError's, as Python's, not another error's) */
 static PyObject *__ntc_getattr3(PyObject *o, PyObject *name, PyObject *d) {

@@ -768,6 +768,7 @@ proc stored(e: var Emitter; value: PNode; dest: PType): string
 proc assignInto(e: var Emitter; dst: string; t: PType; src: PNode)
 
 proc box(e: var Emitter; t: PType; c: string; n: PNode): string
+proc setText(e: var Emitter; n: PNode): string
 proc unbox(e: var Emitter; t: PType; o, dst, fail: string; n: PNode): string
 
 proc packTuple(e: var Emitter; vals: seq[string]; n: PNode): string =
@@ -1258,6 +1259,11 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
   of mCard:
     "__builtin_popcountll((unsigned long long)" & arg(1) & ")"
   of mEqSet: "(" & arg(1) & " == " & arg(2) & ")"
+  of mLeSet, mLtSet:
+    # (a subset: no bit outside the other's; a proper one, not equal too)
+    let (x, y) = (e.cVar(e.cType(n[1].typ, n)), e.cVar(e.cType(n[2].typ, n)))
+    e.ln x & " = " & arg(1) & "; " & y & " = " & arg(2) & ";"
+    "((" & x & " & ~" & y & ") == 0" & (if m == mLtSet: " && " & x & " != " & y else: "") & ")"
   of mPlusSet: e.castTo(n.typ, "(" & arg(1) & " | " & arg(2) & ")", n)
   of mMulSet: e.castTo(n.typ, "(" & arg(1) & " & " & arg(2) & ")", n)
   of mMinusSet: e.castTo(n.typ, "(" & arg(1) & " & ~" & arg(2) & ")", n)
@@ -1287,7 +1293,9 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
     let items = bracketItems(n[1])
     let t = e.objVar
     var parts: seq[string]
-    for it in items: parts.add e.obj(it)
+    for it in items:
+      let text = e.setText(it)   # (a set: as Nim writes it)
+      parts.add(if text.len > 0: text else: e.obj(it))
     e.setObj(t, e.objTmp("PyTuple_Pack(" & $parts.len & (if parts.len > 0: ", " else: "") &
       parts.join(", ") & ")", n))
     e.chk("__ntc_echo(" & t & ") < 0", n)
@@ -2776,6 +2784,9 @@ proc importedProc(e: var Emitter; s: PSym; home: string): string =
 proc callProc(e: var Emitter; n: PNode; s: PSym): string =
   ## A call of a proc of the module (or C's): one that may raise says so by
   ## its result (see `emitProc`).
+  if s.name.s == "$" and n.len == 2:
+    let text = e.setText(n[1])   # (of a set: its members' names, as Nim's)
+    if text.len > 0: return text
   var m = s.owner
   while m != nil and m.kind != skModule: m = m.owner
   let home = e.homeFile(s)
@@ -5351,6 +5362,28 @@ proc tupleHelpers(e: var Emitter; t: PType; n: PNode): string =
   e.bodies.add b.join("\n")
   e.bodies.add u.join("\n")
 
+proc setText(e: var Emitter; n: PNode): string =
+  ## `$s` of a set of an enum, as Nim writes it: its members' names, `{A, C}`
+  ## (as the translator's); else "".
+  var n = n
+  while n.kind in {nkHiddenStdConv, nkHiddenSubConv, nkHiddenCallConv} and n.len == 2 and
+      n[1].typ != nil and n[1].typ.skipTypes(abstractVarRange + {tyGenericInst, tyAlias}).kind == tySet:
+    n = n[1]   # (boxed for `echo`)
+  if n.typ == nil: return ""
+  let st = n.typ.skipTypes(abstractVarRange + {tyGenericInst, tyAlias})
+  if st.kind != tySet: return ""
+  let et = st.elementType.skipTypes(abstractRange + {tyGenericInst, tyAlias})
+  if et.kind != tyEnum or et.n == nil: return ""
+  let first = firstOrd(e.conf, et)
+  let nbits = toInt64(lastOrd(e.conf, et) - first) + 1
+  var names = newSeq[string](nbits)
+  for f in et.n:
+    if f.kind == nkSym: names[toInt64(f.sym.position - first)] = f.sym.name.s
+  var lits: seq[string]
+  for it in names: lits.add(if it.len == 0: "NULL" else: cstr(it))
+  e.objTmp("__ntc_set_str((unsigned long long)(" & e.expr(n) & "), (const char *const[]){" &
+    lits.join(", ") & "}, " & $nbits & ")", n)
+
 proc box(e: var Emitter; t: PType; c: string; n: PNode): string =
   ## A new Python object of the C value `c` (NULL, with an exception set,
   ## when Python has no memory for it).
@@ -5369,6 +5402,9 @@ proc box(e: var Emitter; t: PType; c: string; n: PNode): string =
     if t.skipTypes({tyGenericInst, tyAlias}).kind == tyTypeDesc:
       return "Py_NewRef(" & e.classObj(t, n) & ")"   # (a class, as a value)
     let tt = t.skipTypes(abstractRange + {tyGenericInst, tyAlias})
+    if tt.kind == tySet:
+      # (a bit set: its bits, as the translator's unsigned integer)
+      return "PyLong_FromUnsignedLongLong((unsigned long long)(" & c & "))"
     if tt.kind == tyArray:
       let item = tt.elementType.skipTypes(abstractRange + {tyGenericInst, tyAlias})
       if item.kind == tyChar:

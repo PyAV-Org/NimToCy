@@ -125,7 +125,7 @@ def limit() -> cython.long:
 
 def warm(c: cython.int) -> c_bool:
     k: Color = cython.cast(Color, c)
-    return k in {red, green}
+    return (3 & (1 << k)) != 0
 
 
 def masked(flags: cython.int, flag: cython.int) -> cython.int:
@@ -138,15 +138,15 @@ class Flagged:
 
 
 def mark(f: Flagged, k: cython.int):
-    f.flags |= cython.cast(Flag, k)
+    f.flags |= (1 << cython.cast(Flag, k))
 
 
 def unmark(f: Flagged, k: cython.int):
-    f.flags &= ~cython.cast(Flag, k)
+    f.flags &= ~(1 << cython.cast(Flag, k))
 
 
 def marked(f: Flagged, k: cython.int) -> c_bool:
-    return (f.flags & cython.cast(Flag, k)) != 0
+    return (f.flags & (1 << cython.cast(Flag, k))) != 0
 
 
 def split(key: str):

@@ -877,6 +877,7 @@ proc pyGeneric(t: var Translator; n: PNode; c = false): string
 proc exPrec(t: var Translator; n: PNode; need: int;
             expected: CyType = nil): string
 
+proc enumSetType(t: var Translator; ti: TypeInfo; n: PNode): CyType
 proc flagSetType(t: var Translator; n: PNode): CyType =
   ## `set[E]` of an enum is a bit set, as in Nim: an unsigned integer just
   ## wide enough for E's members. nil when `E` is not an enum of Nim's.
@@ -885,22 +886,61 @@ proc flagSetType(t: var Translator; n: PNode): CyType =
   if elem.kind notin {nkIdent, nkAccQuoted, nkSym}: return nil
   let k = norm(identText(elem))
   let ti = if k in t.types: t.types[k] else: t.foreignTypes.getOrDefault(k)
+  t.enumSetType(ti, n)
+
+proc enumSetType(t: var Translator; ti: TypeInfo; n: PNode): CyType =
+  ## The bit set of the enum `ti`, of Nim's (`set[E]`); else nil.
   if ti == nil or ti.kind != okEnum or ti.extern != nil: return nil
-  var members: seq[string]
+  var members, names: seq[string]
   for f in ti.node[2].sons[1..^1]:
     if f.kind == nkEnumFieldDef:
       t.fail(n, "a `set` needs an enum without explicit values: " & ti.name)
       return nil
     members.add norm(nameDef(f).name)
+    names.add nameDef(f).name
   if members.len > 64:
     t.fail(n, "a `set` holds an enum of at most 64 members: " & ti.name)
     return nil
   let width = if members.len <= 8: "8" elif members.len <= 16: "16"
               elif members.len <= 32: "32" else: "64"
   result = CyType(kind: tkNamed, cName: "uint" & width & "_t",
-    pyName: "uint" & width & "_t", isInt: true, flags: members)
+    pyName: "uint" & width & "_t", isInt: true, flags: members, flagNames: names,
+    flagEnum: ti.name)
+
+proc curlySetType(t: var Translator; n: PNode): CyType =
+  ## `{a, b}` of members of one enum of Nim's: its bit set, as Nim types
+  ## it; else nil.
+  if n.kind != nkCurly or n.len == 0: return nil
+  var found: TypeInfo = nil
+  for it in n:
+    let m = if it.kind == nkDotExpr: it[1] else: it
+    if m.kind notin {nkIdent, nkAccQuoted, nkSym}: return nil
+    let k = norm(identText(m))
+    var owner: TypeInfo = nil
+    for ti in t.types.values:
+      if ti.kind == okEnum and ti.extern == nil and ti.node != nil and
+          ti.node[2].sons[1..^1].anyIt(it.kind != nkEnumFieldDef and
+            norm(nameDef(it).name) == k):
+        owner = ti
+        break
+    if owner == nil or found != nil and found != owner: return nil
+    found = owner
+  t.enumSetType(found, n)
 
 proc isFlagSet(ty: CyType): bool = ty != nil and ty.flags.len > 0
+
+proc setText(t: var Translator; ty: CyType; code: string): string =
+  ## `$s` of a bit set, as Nim writes one: its members' names, `{A, C}`.
+  let name = "_ntc_str_" & ty.flagEnum
+  if name notin t.helpers:
+    var names: seq[string]
+    for it in ty.flagNames: names.add "\"" & it & "\""
+    t.helpers[name] = "@cython.cfunc\n" &
+      "def " & name & "(bits: cython.ulonglong) -> str:\n" &
+      "    names = (" & names.join(", ") & (if names.len == 1: "," else: "") & ")\n" &
+      "    return \"{\" + \", \".join([names[i] for i in range(" & $names.len &
+      ") if bits >> i & 1]) + \"}\""
+  name & "(" & code & ")"
 
 proc flagMask(t: var Translator; ty: CyType; n: PNode): string =
   ## The bits of an enum member, or of a set literal of them, as a literal;
@@ -917,6 +957,14 @@ proc flagMask(t: var Translator; ty: CyType; n: PNode): string =
       return ""
     mask = mask or (1'u64 shl i)
   $mask
+
+proc flagBits(t: var Translator; ty: CyType; n: PNode): string =
+  ## The bits of a member of the set's enum (or of a set of them): a
+  ## literal one's mask; a set's own bits; else `1 shl x`, Python's `1 << x`.
+  let mask = t.flagMask(ty, n)
+  if mask.len > 0: return mask
+  if isFlagSet(t.typeOfExpr(n)): return t.exPrec(n, 11)
+  "(1 << " & t.exPrec(n, 9) & ")"
 
 proc flagOperand(t: var Translator; ty: CyType; n: PNode; need: int): string =
   let mask = t.flagMask(ty, n)
@@ -2595,6 +2643,8 @@ proc typeOfExpr(t: var Translator; n: PNode): CyType =
   of nkBracket: listType
   of nkTableConstr: dictType
   of nkCurly:
+    let bits = t.curlySetType(n)
+    if bits != nil: return bits   # (`{fA, fC}` of an enum's members)
     if n.len == 1 and n[0].kind == nkForStmt:
       var body = n[0][^1]
       while true:
@@ -4347,11 +4397,21 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
       # membership in a `set[Enum]` tests a bit
       let st = t.typeOfExpr(n[2])
       if isFlagSet(st):
-        return ("(" & t.exPrec(n[2], 8) & " & " & t.flagOperand(st, n[1], 8) &
+        return ("(" & t.flagOperand(st, n[2], 8) & " & " & t.flagBits(st, n[1]) &
           (if op == "in": ") != 0" else: ") == 0"), 4)
+    if op in ["<=", "<", ">=", ">"] and
+        (isFlagSet(t.typeOfExpr(n[1])) or isFlagSet(t.typeOfExpr(n[2]))):
+      # (of bit sets: a subset, no bit outside the other's; a proper one is
+      # not equal too)
+      let st = if isFlagSet(t.typeOfExpr(n[1])): t.typeOfExpr(n[1]) else: t.typeOfExpr(n[2])
+      let (a, b) = if op in ["<=", "<"]: (n[1], n[2]) else: (n[2], n[1])
+      let (x, y) = (t.flagOperand(st, a, 8), t.flagOperand(st, b, 11))
+      var code = "(" & x & " & ~" & y & ") == 0"
+      if op in ["<", ">"]: code = "(" & code & " and " & x & " != " & y & ")"
+      return (code, if op in ["<", ">"]: atomPrec else: 4)
     if op in ["+", "-", "*"] and isFlagSet(t.typeOfExpr(n[1])):
       let st = t.typeOfExpr(n[1])
-      let l = t.exPrec(n[1], if op == "+": 5 else: 8)
+      let l = t.flagOperand(st, n[1], if op == "+": 5 else: 8)
       case op
       of "+": return (l & " | " & t.flagOperand(st, n[2], 6), 5)
       of "*": return (l & " & " & t.flagOperand(st, n[2], 8), 7)
@@ -4400,7 +4460,10 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
       else:
         t.fail(n, "`&` needs a string literal (format string)")
         ("None", atomPrec)
-    of "$": ("str(" & t.ex(n[1]) & ")", atomPrec)
+    of "$":
+      let ty = t.typeOfExpr(n[1])
+      if isFlagSet(ty): (t.setText(ty, t.ex(n[1])), atomPrec)
+      else: ("str(" & t.ex(n[1]) & ")", atomPrec)
     of "@":
       if n[1].kind == nkBracket: t.expr(n[1])
       else: ("list(" & t.ex(n[1]) & ")", atomPrec)
@@ -4605,6 +4668,9 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
         prec)
   of "bitnot":
     if args.len == 1: return ("~" & t.exPrec(args[0], 11), 11)
+  of "ashr":
+    # (an arithmetic shift: Python's `>>` of an integer, which keeps its sign)
+    if args.len == 2: return (t.exPrec(args[0], 8) & " >> " & t.exPrec(args[1], 9), 8)
   of "pyor", "pyand":
     # Python's value-returning `or`/`and` (Nim's are bitwise on integers)
     if args.len >= 2:
@@ -4621,7 +4687,8 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
         if parts.len > 0 and parts[^1].lit: parts[^1].text.add a.strVal
         else: parts.add (true, a.strVal)
       else:
-        parts.add (false, t.ex(a))
+        let ty = t.typeOfExpr(a)   # (a bit set: as Nim writes it)
+        parts.add (false, if isFlagSet(ty): t.setText(ty, t.ex(a)) else: t.ex(a))
     var spaced: seq[string]
     var fits = parts.len > 1
     for i, p in parts:
@@ -4664,7 +4731,15 @@ proc callExpr(t: var Translator; n: PNode): (string, int) =
         return ("0", atomPrec)
       return (limit, atomPrec)
     if norm(fname) == "high": return ("len(" & t.ex(args[0]) & ") - 1", 9)
-  of "$": return ("str(" & t.ex(args[0]) & ")", atomPrec)
+  of "card":
+    let ty = if args.len == 1: t.typeOfExpr(args[0]) else: nil
+    if isFlagSet(ty):
+      # (a bit set's members: its bits that are set)
+      return ("bin(" & t.flagOperand(ty, args[0], 0) & ").count(\"1\")", atomPrec)
+  of "$":
+    let ty = t.typeOfExpr(args[0])
+    if isFlagSet(ty): return (t.setText(ty, t.ex(args[0])), atomPrec)
+    return ("str(" & t.ex(args[0]) & ")", atomPrec)
   of "isnil": return t.nilCompare(args[0], false)
   of "newexception":
     let rest = if args.len > 1: t.argList(args[1..^1]) else: ""
@@ -5091,9 +5166,10 @@ proc varSection(t: var Translator; n: PNode; ind: int) =
       # (`let` only: a `var` may be rebound to other types, Python style)
       # (a `var` whose value is a `cast[T](x)` is a `T`: the type is written)
       if typ == nil and inferred != nil and inferred.kind != tkVoid and
-          not isLiteral and t.fn.active and t.spellable(inferred) and
-          (n.kind == nkLetSection or value.kind == nkCast):
-        typ = inferred
+          (not isLiteral or isFlagSet(inferred)) and t.fn.active and
+          t.spellable(inferred) and
+          (n.kind == nkLetSection or value.kind == nkCast or isFlagSet(inferred)):
+        typ = inferred   # (and `{fA, fC}`, a bit set: Nim's, as it types it)
       for nameNode in d.sons[0..^3]:
         let nd = nameDef(nameNode)
         let rhs = if value.kind != nkEmpty: t.copied(value, t.ex(value, typ), typ)
@@ -5651,8 +5727,8 @@ proc callStmt(t: var Translator; n: PNode; ind: int) =
       # `flags.incl x` / `flags.excl x` on a `set[Enum]` set or clear bits
       t.checkAssignable(args[0])
       t.emit(ind, t.ex(args[0]) &
-        (if norm(fname) == "incl": " |= " & t.flagOperand(st, args[1], 1)
-         else: " &= ~" & t.flagOperand(st, args[1], 11)))
+        (if norm(fname) == "incl": " |= " & t.flagBits(st, args[1])
+         else: " &= ~" & t.flagBits(st, args[1])))
     elif isPyKind(st, "set"):
       # Nim's names for a set's `add` and `discard` (which, as `excl`,
       # ignores what isn't there)
