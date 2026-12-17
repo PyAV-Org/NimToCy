@@ -18,6 +18,7 @@ from cython.cimports.libc.string import memset
 from cython.cimports.libc.stdbool import bool as c_bool
 from cython.cimports.libc.stdint import uint8_t, int64_t, uint64_t
 from cython.cimports.libc.limits import INT_MAX
+from cython.cimports.cpython.ref import PyObject
 
 
 Shade = Literal["dark", "light"]
@@ -702,3 +703,12 @@ def whence(k: cython.int) -> cython.int:
         return SEEK_CUR
     else:
         return SEEK_END
+
+
+def fsEncoded(url: object):
+    name_obj: bytes = PyUnicode_EncodeFSDefault(url)
+    return name_obj
+
+
+def firstItem(t: object):
+    return cython.cast(object, PyTuple_GetItem(t, 0))

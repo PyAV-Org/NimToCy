@@ -516,3 +516,16 @@ proc unsetMood*(): cint {.def.} =
 # libc's constants: C's, as its header has them
 proc whence*(k: cint): cint {.def.} =
   if k == 0: SEEK_SET elif k == 1: SEEK_CUR else: SEEK_END
+
+# An imported function's object result: a new reference, NULL when it
+# raised (`PyUnicode_EncodeFSDefault`), or `{.borrowed.}`, another's
+# (`PyTuple_GetItem`)
+proc PyUnicode_EncodeFSDefault(unicode: PyObject): PyBytes {.importc, header: "Python.h".}
+proc PyTuple_GetItem(t: PyObject; i: int): PyObject {.importc, header: "Python.h", borrowed.}
+
+proc fsEncoded*(url: PyObject): PyBytes {.def.} =
+  let name_obj: PyBytes = PyUnicode_EncodeFSDefault(url)
+  name_obj
+
+proc firstItem*(t: PyObject): PyObject {.def.} =
+  PyTuple_GetItem(t, 0)

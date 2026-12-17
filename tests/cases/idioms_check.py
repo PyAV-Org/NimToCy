@@ -187,3 +187,23 @@ optimized = subprocess.run([sys.executable, "-O", "-c",
     "except AssertionError: print('ok')\n"],
     capture_output=True, text=True)
 assert optimized.stdout.strip() == "ok", (optimized.stdout, optimized.stderr)
+
+# An imported function's object: new or borrowed, NULL an error
+assert idioms.fsEncoded("abc") == b"abc"
+import os
+def fs(f, x):
+    # (a lone surrogate: an error, NULL, where the file system's encoding
+    # cannot take it; Windows's can)
+    try: return f(x)
+    except UnicodeEncodeError: return "raised"
+assert fs(idioms.fsEncoded, "\ud800") == fs(os.fsencode, "\ud800")
+for f, x in ((idioms.firstItem, ("q" * 50 + "1",)), (idioms.fsEncoded, "q" * 50 + "2")):
+    held = x[0] if isinstance(x, tuple) else x
+    before = sys.getrefcount(held)
+    for _ in range(2000): f(x)
+    assert sys.getrefcount(held) == before, (f, sys.getrefcount(held) - before)
+try:
+    idioms.firstItem(())
+    raise AssertionError("no IndexError")
+except IndexError:
+    pass

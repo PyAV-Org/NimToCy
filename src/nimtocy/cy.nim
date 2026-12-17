@@ -97,6 +97,11 @@ template capiBuiltin*(name: string) {.pragma.}
   ## the arguments passed as objects, and the result converted to the
   ## proc's result.
 template def*() {.pragma.}       ## plain Python `def`
+template borrowed*() {.pragma.}
+  ## A C function's object result that is not the caller's: a borrowed
+  ## reference (`PyTuple_GetItem`'s). Without it, an object an imported
+  ## function returns is a new one (`PyUnicode_EncodeFSDefault`'s), as
+  ## Cython's `object` result is; NULL is an error either way.
 template py*() {.pragma.}        ## alias of `def`
 template readonly*() {.pragma.}  ## `cdef readonly` attribute
 template public*() {.pragma.}    ## `cdef public` attribute

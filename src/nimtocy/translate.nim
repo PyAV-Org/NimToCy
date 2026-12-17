@@ -96,6 +96,8 @@ type
     owner: string          ## class (normalized) for methods
     flavor: ProcFlavor
     inline, nogil, noexcept, withGil: bool
+    borrowed: bool         ## extern: `{.borrowed.}`, its object result not
+                           ## the caller's (a `PyObject *`, cast as called)
     params: seq[Param]
     ret: CyType
     sym: Sym
@@ -2164,6 +2166,9 @@ proc collectProc(t: var Translator; n: PNode; pushed: Table[string, PNode];
       "(not a method's, an iterator's or an inline or {.exceptval.} one's)")
   let pyResult = info.autoRet or info.outs.len > 0 or (info.ret != nil and
     stripConst(info.ret) != nil and stripConst(info.ret).kind in {tkPy, tkClass})
+  info.borrowed = "borrowed" in pr and info.extern != nil
+  if info.borrowed and not pyResult:
+    t.fail(n, "{.borrowed.} is of an imported C function's object result")
   info.noexcept = info.hasRaises and info.raises.len == 0 and
     info.flavor != pfDef and not pyResult   # Python reports its own errors
   if info.extern != nil and info.raises.len > 0 and info.exceptval == nil:
@@ -4400,7 +4405,9 @@ proc noteSym(t: var Translator; n: PNode; s: Sym; why: string) =
   if s.hasRaises:
     if s.raises.len > 0: t.note(n, s.raises, why)
   elif s.isExtern:
-    if s.info != nil and s.info.exceptval != nil:
+    # (or of an object result, NULL when it raised)
+    if s.info != nil and (s.info.exceptval != nil or s.info.ret != nil and
+        stripConst(s.info.ret) != nil and stripConst(s.info.ret).kind == tkPy):
       t.note(n, @["Exception"], why)
   elif s.kind == syMethod or s.info == nil:
     t.note(n, @["Exception"], why)
@@ -5384,7 +5391,12 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
     of "fmt", "f": t.fstring(n, lit)
     of "r": ("r" & strLit(lit), atomPrec)
     else: t.callExpr(n)
-  of nkCall, nkCommand: t.callExpr(n)
+  of nkCall, nkCommand:
+    let s = t.calleeSym(n)
+    if s != nil and s.info != nil and s.info.borrowed:
+      # (a borrowed `PyObject *`: as an object, Cython takes a reference)
+      ("cython.cast(object, " & t.callExpr(n)[0] & ")", atomPrec)
+    else: t.callExpr(n)
   of nkLambda:
     let fp = n[3]
     var ps: seq[string]
@@ -8100,10 +8112,12 @@ proc externProcDecl(t: var Translator; info: ProcInfo; blockNogil: bool): string
     params.add(if p.typ != nil: cDecl(p.typ, safeName(p.name))
                else: safeName(p.name))
   if info.varargs: params.add "..."
-  let ret = if info.ret != nil: info.ret else: voidType
+  let ret = if info.borrowed: newPtr(newNamed("PyObject"))   # (cast as called)
+            elif info.ret != nil: info.ret else: voidType
   result = cDecl(ret, info.name & cnameSuffix(info.extern) & "(" &
     params.join(", ") & ")")
-  if info.exceptval != nil: result.add t.exceptSpec(info, true)
+  if info.borrowed: result.add " except NULL"
+  elif info.exceptval != nil: result.add t.exceptSpec(info, true)
   elif info.noexcept: result.add " noexcept"
   if info.nogil and not blockNogil: result.add " nogil"
 
@@ -9104,7 +9118,10 @@ proc translate*(module: PNode; filename = "input.nim"; dir = "";
                                  ("libc.math", "INFINITY", "INFINITY"),
                                  ("libc.math", "NAN", "NAN")] &
       stdintLimits.mapIt(("libc.stdint", it, it)) &
-      limitsLimits.mapIt(("libc.limits", it, it)):
+      limitsLimits.mapIt(("libc.limits", it, it)) &
+      (if t.externs.anyIt(it.kind == eiProc and it.info.borrowed):
+         @[("cpython.ref", "PyObject", "PyObject")]   # (`{.borrowed.}`'s result)
+       else: @[]):
     if module == "libc.math" and name notin t.floatsUsed:
       continue   # only for `Inf`/`NaN`, not a name of this module's own
     var imported = false

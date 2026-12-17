@@ -3573,6 +3573,10 @@ proc resultOf(e: var Emitter; call: string; s: PSym; n: PNode): string =
     if s.id in e.fallible: e.chk("PyErr_Occurred()", n)
     return r
   let ret = s.typ.returnType
+  if sfImportc in s.flags and isPy(ret):
+    # (a C function's object: a new reference, NULL when it raised, as
+    # Cython's `object` result; a `{.borrowed.}` one, the caller's own too)
+    return e.objTmp((if s.hasPragma(["borrowed"]): "Py_XNewRef(" & call & ")" else: call), n)
   if pyItems(ret).len > 0:
     # (a tuple of objects, which its caller holds until the statement ends)
     let r = e.tupleTmp(ret, call, n)

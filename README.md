@@ -300,6 +300,7 @@ How the declarations map:
 - **Blocks:** consecutive declarations for the same `header` share one block (no header means `cdef extern from *`). A block gets `nogil` when every function in it is `nogil`.
 - **C names:** `importc: "struct X"` (or `"enum X"`, `"union X"`) declares a tagged type. Without a tag, the type is a `ctypedef`. A C name that differs from the Nim name becomes a Cython name string: `unsigned int version "avfilter_version"()`.
 - **Other pragmas:** `{.varargs.}` becomes `...`, and `{.raises: [].}` becomes `noexcept`.
+- **Object results:** an imported function that returns a Python object (`proc PyUnicode_EncodeFSDefault(u: PyObject): PyBytes {.importc, header: "Python.h".}`) gives a new reference, and NULL means it raised, as Cython's `object` result does. One that returns a borrowed reference (`PyTuple_GetItem`) says `{.borrowed.}`: Cython declares it `PyObject *... except NULL` and casts it to `object` where it is called, and nimc takes a reference of its own.
 - **Declaration-only modules:** a module with nothing but declarations, like [`examples/libav.nim`](examples/libav.nim), produces only a `.pxd`. Other modules `from libav as lib import ...` it, and the Nim checker reads the same file.
 
 ## GIL Annotations
