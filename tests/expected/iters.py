@@ -73,7 +73,7 @@ def closings() -> cython.int:
 
 
 def upTo(n: cython.Py_ssize_t) -> cython.Py_ssize_t:
-    i = 0
+    i: cython.Py_ssize_t = 0
     while i < n:
         yield i
         i += 1

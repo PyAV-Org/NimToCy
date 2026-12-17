@@ -433,7 +433,7 @@ maskBit = cython.declare(cython.int, 4)
 @cython.cfunc
 def masks(flags: cython.int, other) -> cython.int:
     """`and`/`or`/`not` are bitwise on integers, whatever else is in the expression."""
-    f = flags
+    f: cython.int = flags
     f |= maskBit
     f &= ~maskBit
     if f & maskBit != 0 and other is not None:
@@ -498,9 +498,9 @@ def limits(n: int64_t) -> c_bool:
     """`high(T)` and `low(T)` are C's limits of the type."""
     if n > INT32_MAX or n < INT32_MIN:
         return False
-    widest = PTRDIFF_MAX
+    widest: cython.Py_ssize_t = PTRDIFF_MAX
     small: cython.int = INT_MIN
-    zero = 0
+    zero: uint16_t = 0
     return n < UINT8_MAX and widest > small and zero == 0
 
 
@@ -558,6 +558,7 @@ def countdown(n: cython.int) -> cython.int:
 
 def shadows(x: cython.Py_ssize_t, flag: c_bool) -> cython.Py_ssize_t:
     result: cython.Py_ssize_t = 0
+    x_2: cython.Py_ssize_t
     x_3: cython.Py_ssize_t
     if flag:
         x_2 = x
@@ -658,7 +659,7 @@ class Echo:
 
 
 def firstNegative(xs: list[int]):
-    found = False
+    found: c_bool = False
     result2: object = None
     for x in xs:
         if x < 0:
@@ -1159,7 +1160,7 @@ def builtThenRaised(n: cython.int):
 
 def charsOf(s: str):
     result: list = list()
-    vowels = 0
+    vowels: cython.Py_ssize_t = 0
     for c in s:
         if c == ord('a') or c == ord('e'):
             vowels += 1
@@ -1169,16 +1170,16 @@ def charsOf(s: str):
 
 
 def swappedPair(a: cython.Py_ssize_t, b: cython.Py_ssize_t):
-    x = a
-    y = b
+    x: cython.Py_ssize_t = a
+    y: cython.Py_ssize_t = b
     (x, y) = (y, x)
     result: tuple = (x, y)
     return result
 
 
 def grown(n: cython.Py_ssize_t) -> cython.double:
+    x: cython.double = 1.0
     i: cython.Py_ssize_t
-    x = 1.0
     for i in range(n):
         x = x * 2.0
     return x
@@ -1259,8 +1260,8 @@ def delInLoop(n: cython.Py_ssize_t):
 
 def delInWhile(n: cython.Py_ssize_t) -> cython.Py_ssize_t:
     x: object = 5
+    i: cython.Py_ssize_t = 0
     result: cython.Py_ssize_t = 0
-    i = 0
     while i < n:
         result += cython.cast(cython.Py_ssize_t, x)
         del x

@@ -6391,10 +6391,19 @@ proc varSection(t: var Translator; n: PNode; ind: int) =
         (value.kind == nkPrefix and value[1].kind in nkLiterals)
       # (`let` only: a `var` may be rebound to other types, Python style)
       # (a `var` whose value is a `cast[T](x)` is a `T`: the type is written)
+      # (a number or a bool, literal or not, is Nim's type: `var i = 0` is
+      # an `int`, a `Py_ssize_t`, as Nim types it)
+      var lit = value
+      while lit.kind == nkPar and lit.len == 1: lit = lit[0]
+      if lit.kind == nkPrefix and identText(lit[0]) in ["-", "+"]: lit = lit[1]
+      let numLit = lit.kind in {nkIntLit..nkUInt64Lit, nkFloatLit..nkFloat64Lit} or
+        lit.kind == nkIdent and norm(lit.ident.s) in ["true", "false"]
       if typ == nil and inferred != nil and inferred.kind != tkVoid and
-          (not isLiteral or isFlagSet(inferred)) and t.fn.active and
+          (not isLiteral or isFlagSet(inferred) or numLit) and t.fn.active and
           t.spellable(inferred) and
-          (n.kind == nkLetSection or value.kind == nkCast or isFlagSet(inferred)):
+          (n.kind == nkLetSection or value.kind == nkCast or isFlagSet(inferred) or
+           numLit or inferred.kind != tkPy and (inferred.isInt or inferred.isFloat or
+             inferred == boolType) and not isLiteral):
         typ = inferred   # (and `{fA, fC}`, a bit set: Nim's, as it types it)
       for nameNode in d.sons[0..^3]:
         let nd = nameDef(nameNode)

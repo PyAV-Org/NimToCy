@@ -124,9 +124,9 @@ def among(i: cython.Py_ssize_t) -> c_bool:
 
 
 def swapped(n: cython.Py_ssize_t) -> cython.Py_ssize_t:
+    a: cython.Py_ssize_t = 1
+    b: cython.Py_ssize_t = 2
     i: cython.Py_ssize_t
-    a = 1
-    b = 2
     for i in range(n):
         (a, b) = (b, a + i)
     return a * 1000 + b

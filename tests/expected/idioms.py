@@ -673,7 +673,7 @@ def nestedOver():
 
 def earlyOut() -> cython.Py_ssize_t:
     return 1
-    x = 2
+    x: cython.Py_ssize_t = 2
     return x
 
 

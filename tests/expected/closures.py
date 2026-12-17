@@ -55,7 +55,7 @@ class Walker:
         self.step = step
 
     def walk(self, upto: cython.Py_ssize_t):
-        i = 0
+        i: cython.Py_ssize_t = 0
         while i < upto:
             yield i
             i += self.step
@@ -82,8 +82,8 @@ def applied(k: cython.Py_ssize_t, x: cython.Py_ssize_t) -> cython.Py_ssize_t:
 
 
 def counted(n: cython.Py_ssize_t) -> cython.Py_ssize_t:
+    total: cython.Py_ssize_t = 0
     i: cython.Py_ssize_t
-    total = 0
     def bump(x: cython.Py_ssize_t):
         nonlocal total
         total += x
@@ -104,7 +104,7 @@ def collected(n: cython.Py_ssize_t):
 
 def lateRead() -> cython.Py_ssize_t:
     """(a closure sees what its variable holds when it runs)"""
-    base = 1
+    base: cython.Py_ssize_t = 1
     get = lambda: base
     base = 10
     return get()
@@ -119,7 +119,7 @@ def sharedText() -> cython.Py_ssize_t:
 
 def checkedVia(x: cython.Py_ssize_t) -> cython.Py_ssize_t:
     """(a closure's exception goes through the proc that calls it)"""
-    limit = 5
+    limit: cython.Py_ssize_t = 5
     def capped(y: cython.Py_ssize_t) -> cython.Py_ssize_t:
         if y > limit:
             raise ValueError("too big")
