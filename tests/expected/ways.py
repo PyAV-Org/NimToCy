@@ -4,6 +4,7 @@ declared below their use or in another module, unpacking, truthiness.
 """
 
 import cython
+from cython.cimports.libc.stdbool import bool as c_bool
 from cython.cimports.libc.stdint import uint8_t
 
 
@@ -139,8 +140,8 @@ def areaOf(shape: Shape):
     return shape.area()
 
 
-def sideOf(shape: Shape):
-    return shape.side
+def bigSquare(shape: Shape) -> c_bool:
+    return isinstance(shape, Square) and cython.cast(Square, shape).side > 2
 
 
 @cython.cclass

@@ -69,8 +69,11 @@ proc area(self: Square): cint {.def.} =
 proc areaOf(shape: Shape): PyObject {.def.} =
   return shape.area()
 
-proc sideOf(shape: Shape): PyObject {.def.} =
-  return shape.side
+# A C field (Python can't see it) is read through the class it is of: on
+# the right of `shape of Square and`, as in an `if shape of Square:`
+# branch, `shape` is a `Square`
+proc bigSquare(shape: Shape): bool {.def.} =
+  shape of Square and shape.side > 2
 
 # A class that holds no Python objects is not the garbage collector's.
 type Plain* = ref object of RootObj

@@ -876,6 +876,9 @@ proc seqType(t: var Translator; item: CyType): CyType
 proc seqItemOk(t: Translator; item: CyType): bool
 proc atSeqType(t: var Translator; n: PNode; expected: CyType): CyType
 proc seqHelper(t: var Translator; ty: CyType; op: string): string
+type Narrowed = seq[(string, Sym)]
+proc narrow(t: var Translator; cond, body: PNode): Narrowed
+proc restore(t: var Translator; held: Narrowed)
 
 proc modified(n: PNode; word: string): PNode =
   ## `T` of `sink T` or `lent T` (`word`), else nil.
@@ -5023,7 +5026,12 @@ proc expr(t: var Translator; n: PNode; expected: CyType = nil): (string, int) =
           of "or": ("or", 1)
           else: ("!=", 4)
       let l = t.exPrec(n[1], prec)
+      # (`x of Kid and x.shown`: on the right, `x` is a `Kid`, as in an
+      # `if x of Kid:` branch)
+      let held = if op == "and" and not bitwise: t.narrow(n[1], n[2])
+                 else: @[]
       let r = t.exPrec(n[2], prec + 1)
+      t.restore(held)
       return (l & " " & pyOp & " " & r, prec)
     if op in ["in", "notin"]:
       # membership in a `set[Enum]` tests a bit
@@ -6783,8 +6791,6 @@ proc gcFacts(t: var Translator; cond: PNode; holds: bool;
       t.fn.gcOk.add cond   # a truth test
       if holds: facts.add cond
   else: discard
-
-type Narrowed = seq[(string, Sym)]
 
 proc narrow(t: var Translator; cond, body: PNode): Narrowed =
   ## `if x of Kid:` (or `x of Kid and ...`): in the branch `x`, a variable

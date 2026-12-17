@@ -361,6 +361,8 @@ type
     renamed: Table[string, string]  ## its names that the checker renames
     bases: Table[string, string]    ## the class that each class is `of`
     members: Table[string, HashSet[string]]  ## each class's fields
+    hidden: Table[string, HashSet[string]]
+      ## each class's fields that Python does not see: C's only
     added: Table[string, seq[string]]
       ## the attributes that only a class's subclasses have
 
@@ -646,11 +648,31 @@ proc prepare(file, source: string): Module =
         if base.kind == nkDotExpr: base = base[1]
         result.bases[cls] = declName(base)
       if body[^1].kind != nkRecList: continue
+      let classExported = def[0].kind == nkPostfix or
+        def[0].kind == nkPragmaExpr and def[0][0].kind == nkPostfix
       for field in body[^1]:
         if field.kind == nkIdentDefs:
           for i in 0 ..< field.len - 2:
             let name = declName(field[i])
             if name.len > 0: result.members[cls].incl name
+            # (as the translator makes it: `{.readonly.}` and `{.public.}`
+            # fields are Python's, and an exported one of a class that is
+            # not; any other is a C field, which Python cannot find)
+            var pragmas: seq[string]
+            var exported = false
+            var at = field[i]
+            while at.kind in {nkPostfix, nkPragmaExpr} and at.len > 0:
+              if at.kind == nkPostfix:
+                exported = true
+                at = at[1]
+              else:
+                for p in at[1]:
+                  let q = if p.kind == nkExprColonExpr: p[0] else: p
+                  if q.kind == nkIdent: pragmas.add q.ident.s
+                at = at[0]
+            if name.len > 0 and "readonly" notin pragmas and
+                "public" notin pragmas and not (exported and not classExported):
+              result.hidden.mgetOrPut(cls, initHashSet[string]()).incl name
         if field.kind == nkIdentDefs and field[^2].kind == nkIdent and
             field[^2].ident.s == "PyObject":
           # (it may hold what is called: `self.read(n)`)
@@ -1484,6 +1506,55 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
         # Python's identity, of any two values
         edits.add (lineOf(n[0]), colOf(n[0]) - 1, op.len,
           (if op == "is": "=@=" else: "!@="))
+      elif op == "and" and not inType and n.len == 3:
+        # `x of C and x.field`: on the right, `x` is a `C` (as the
+        # translator reads it), where that side is on one line
+        var tests: seq[PNode]
+        proc conjuncts(c: PNode) =
+          if c.kind == nkPar and c.len == 1: conjuncts(c[0])
+          elif c.kind == nkInfix and c[0].kind == nkIdent and
+              c[0].ident.s == "and":
+            conjuncts(c[1])
+            conjuncts(c[2])
+          else: tests.add c
+        conjuncts(n[1])
+        var pos = (high(int), high(int))
+        firstPos(n[2], pos)
+        for test in tests:
+          if test.kind != nkInfix or test.len != 3 or test[0].kind != nkIdent or
+              test[0].ident.s != "of" or test[1].kind != nkIdent or
+              test[2].kind != nkIdent or test[1].ident.s == "result" or
+              test[2].ident.s[0] notin {'A' .. 'Z'} or
+              pos[0] notin 1 .. m.lines.len:
+            continue
+          # (where the right side ends: what binds less than `and` does,
+          # or a bracket it is inside of)
+          let line = m.lines[pos[0] - 1]
+          var stop = pos[1] - 1
+          var depth = 0
+          var quote = '\0'
+          while stop < line.len:
+            let ch = line[stop]
+            if quote != '\0':
+              if ch == '\\': inc stop
+              elif ch == quote: quote = '\0'
+            elif ch in {'"', '\''}: quote = ch
+            elif ch in {'(', '[', '{'}: inc depth
+            elif ch in {')', ']', '}'}:
+              if depth == 0: break
+              dec depth
+            elif depth == 0 and (ch in {',', ':', '#', ';'} or
+                (line.continuesWith(" and ", stop) or
+                 line.continuesWith(" or ", stop))):
+              break
+            inc stop
+          while stop > pos[1] - 1 and line[stop - 1] == ' ': dec stop
+          if quote != '\0' or depth != 0 or stop <= pos[1] - 1: continue
+          edits.add (pos[0], pos[1] - 1, 0, "pyNarrowIn(" & test[1].ident.s &
+            ", " & m.renamed.getOrDefault(test[2].ident.s, test[2].ident.s) &
+            ", ")
+          edits.add (pos[0], stop, 0, ")")
+          break
       if n.len == 3:
         walk(n[1], inType)
         walk(n[2], inType or op in ["of", "as"])
@@ -2040,9 +2111,12 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
   # whose root is Python's: that is dynamic already.)
   var baseOf: Table[string, string]
   var membersOf = methodsOf
+  var hiddenOf: Table[string, HashSet[string]]
   for i in 0 ..< mods.len:
     for cls, names in mods[i].members:
       membersOf.mgetOrPut($i & ":" & cls, initHashSet[string]()).incl names
+    for cls, names in mods[i].hidden:
+      hiddenOf[$i & ":" & cls] = names
     for cls, base in mods[i].bases:
       baseOf[$i & ":" & cls] =
         if base == "RootObj": base else: classKey(i, base)
@@ -2061,8 +2135,12 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
     for k in 1 ..< line.len:
       var own: HashSet[string]
       for above in line[k .. ^1]: own.incl membersOf[above]
+      # (not a C field, which Python cannot find on the object: Nim's
+      # error, as of any field the class does not have)
+      let hidden = hiddenOf.getOrDefault(cls) - methodsOf.getOrDefault(cls)
       for name in membersOf[cls]:
-        if name notin own and name.len > 0 and name[0] != '=':
+        if name notin own and name.len > 0 and name[0] != '=' and
+            name notin hidden:
           addedTo.mgetOrPut(line[k], initHashSet[string]()).incl name
   for i in 0 ..< mods.len:
     for (cls, _) in mods[i].classes:

@@ -9,12 +9,9 @@ assert ways.total([("a", (1, 4)), ("b", (2, 3))]) == 4 + 1 - 4
 assert ways.kind(3) == "int" and ways.kind("3") == "other"
 assert ways.truth(2) is True and ways.truth(0) is False
 assert ways.areaOf(ways.Square(3)) == 9
-try:
-    ways.sideOf(ways.Square(3))
-except AttributeError:
-    pass  # (a C attribute: not Python's to read)
-else:
-    raise AssertionError("side is not a Python attribute")
+assert ways.bigSquare(ways.Square(3)) is True
+assert ways.bigSquare(ways.Square(2)) is False
+assert ways.bigSquare(ways.Shape()) is False
 assert ways.Item().unit() == "steps"
 assert ways.Item().stepped() == 40
 print("ways ok")

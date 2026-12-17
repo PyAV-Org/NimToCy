@@ -345,7 +345,7 @@ def grown(x: Item | None, y: Item | None) -> cython.int:
         if cython.cast(Kid, x).shown:
             bump(cython.cast(Kid, x))
         return cython.cast(Kid, x).extra
-    elif isinstance(y, Kid) and y.shown:
+    elif isinstance(y, Kid) and cython.cast(Kid, y).shown:
         bump(cython.cast(Kid, y))
     z = y
     if isinstance(z, Kid):

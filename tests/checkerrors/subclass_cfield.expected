@@ -1,0 +1,1 @@
+subclass_cfield.nim(13, 5) Error: undeclared field: 'itsDeviceId'
