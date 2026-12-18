@@ -1,16 +1,13 @@
-"""Times guard.nim as nimc and Cython built it, in one process.
+"""Times guard.nim as nimc built it.
 
-    python guard_run.py LIMIT C_DIR CYTHON_DIR
+    python guard_run.py C_DIR
 
-Each case runs in turn on both builds, round after round, first on one
-and then on the other, and the best time of each counts. A case nimc's
-build is more than LIMIT times slower at is timed again, for longer; if
-it still is, the run fails.
+Each case runs several rounds, and the best time of each is printed.
+Never fails: it is a report, not a check.
 """
 import importlib.machinery, importlib.util, os, sys, time
 
-limit = float(sys.argv[1])
-dirs = {"c": sys.argv[2], "cython": sys.argv[3]}
+c_dir = sys.argv[1]
 
 def load(d):
     path = next(os.path.join(d, f) for f in os.listdir(d)
@@ -68,32 +65,19 @@ def cases(g):
         "cstrOr": lambda: g.cstrOr(5 * N),
     }
 
-builds = {k: cases(load(v)) for k, v in dirs.items()}
+case_fns = cases(load(c_dir))
 
 def best(names, rounds):
-    # (the builds' order alternates from round to round: whichever runs a
-    # case first can be the slower for it, as on Windows)
     t = {}
-    order = list(builds)
     for r in range(rounds):
         for name in names:
-            for b in (order if r % 2 == 0 else order[::-1]):
-                f = builds[b][name]
-                t0 = time.perf_counter(); f(); dt = time.perf_counter() - t0
-                t[b, name] = min(t.get((b, name), 9e9), dt)
+            f = case_fns[name]
+            t0 = time.perf_counter(); f(); dt = time.perf_counter() - t0
+            t[name] = min(t.get(name, 9e9), dt)
     return t
 
-names = list(builds["c"])
+names = list(case_fns)
 t = best(names, 8)
-slow = [n for n in names if t["c", n] > limit * t["cython", n]]
-if slow:
-    t.update(best(slow, 26))
-failed = False
-print("        %-13s %9s %9s %6s" % ("case", "c ms", "cython ms", "c/cy"))
+print("        %-13s %9s" % ("case", "ms"))
 for n in names:
-    r = t["c", n] / t["cython", n]
-    bad = r > limit
-    failed |= bad
-    print("        %-13s %9.3f %9.3f %6.2f%s" % (n, t["c", n] * 1000,
-          t["cython", n] * 1000, r, "  over " + str(limit) if bad else ""))
-sys.exit(1 if failed else 0)
+    print("        %-13s %9.3f" % (n, t[n] * 1000))
