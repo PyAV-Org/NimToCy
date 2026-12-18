@@ -133,7 +133,7 @@ type
     symbols, procs, starts: seq[PSym]   ## (see `prepare`)
     headers: seq[string]
     protos, bodies: seq[string]
-    exports: seq[string]
+    exports: seq[(string, string)]   ## (each name, and its row of the table)
     defs: seq[string]               ## what puts each def proc in the module
     consts: OrderedTable[string, string]   ## a constant's C variable, by
                                            ## its kind and text
@@ -6669,8 +6669,8 @@ proc emitProc(e: var Emitter; s: PSym) =
     (head & pruneDead(e.fn.lines)).join("\n") & "\n}" & (let u = e.envDefines(s, true);
       if u.len > 0: "\n" & u.strip else: "")
   if sfExported in s.flags or s.kind == skMethod:   # (a method: for `C.m(self)`)
-    e.exports.add "  if (__ntc_export(" & cstr(exportKey(s)) & ", (void *)" & name &
-      ", " & cstr(e.signature(s, "", names = false)) & ") < 0) return -1;"
+    e.exports.add (exportKey(s), "  {" & cstr(exportKey(s)) & ", (void *)" & name & ", " &
+      cstr(e.signature(s, "", names = false)) & "},")
 
 proc emitGenerator(e: var Emitter; s: PSym; qual: string; pyclass = false;
                    genName = "__iter__") =
@@ -7145,12 +7145,9 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
     cls.mdefs.add "  {" & cstr(s.name.s) & ", (PyCFunction)(void (*)(void))" & w &
       ", METH_FASTCALL | METH_KEYWORDS, " & docC(e.docOf(s)) & "},"
     return
-  let qual = e.konst('s', s.name.s)
-  e.defs.add "  { PyObject *f = __ntc_func_new(" & w & ", " & e.konst('n', s.name.s) &
-    ", " & qual & ", " & e.docK(e.docOf(s)) & ", NULL);"
-  e.defs.add "    if (!f || PyDict_SetItem(__ntc_d, " & e.konst('n', s.name.s) &
-    ", f) < 0) { Py_XDECREF(f); return -1; }"
-  e.defs.add "    Py_DECREF(f); }"
+  let doc = e.docK(e.docOf(s))
+  e.defs.add "  {" & w & ", &" & e.konst('n', s.name.s) & ", &" & e.konst('s', s.name.s) &
+    ", " & (if doc == "NULL": doc else: "&" & doc) & "},"
 
 proc emitGlobal(e: var Emitter; s: PSym) =
   ## A module's variable: zeroed C storage, given its value when the module
@@ -7163,8 +7160,8 @@ proc emitGlobal(e: var Emitter; s: PSym) =
   e.globals.add "static " & e.decl(s.typ, name, s.ast) & ";"
   if sfExported in s.flags:
     # (its address, for the run's other modules)
-    e.exports.add "  if (__ntc_export(" & cstr("var " & s.name.s) & ", (void *)&" & name &
-      ", " & cstr(e.cType(s.typ, s.ast)) & ") < 0) return -1;"
+    e.exports.add ("var " & s.name.s, "  {" & cstr("var " & s.name.s) & ", (void *)&" &
+      name & ", " & cstr(e.cType(s.typ, s.ast)) & "},")
   e.push
   if s.ast != nil and s.ast.kind == nkIdentDefs and s.kind == skLet and
       s.ast[^1].kind in nkCallKinds and s.ast[^1].len == 2 and
@@ -7493,14 +7490,23 @@ proc finish*(e: var Emitter): string =
   o.add "static __ntc_const __ntc_consts[] = {"
   for d in e.constDefs: o.add "  " & d
   o.add "  {NULL, 0, NULL, 0}\n};"
+  # (sorted by name, as an importer looks a name up)
+  e.exports.sort(proc (a, b: (string, string)): int = cmp(a[0], b[0]))
+  o.add "static const __ntc_xport __ntc_exports[] = {"
+  for (_, row) in e.exports: o.add row
+  o.add "  {NULL, NULL, NULL}\n};"
+  if e.defs.len > 0:
+    o.add "static const __ntc_fdef __ntc_fdefs[] = {"
+    o.add e.defs
+    o.add "  {NULL, NULL, NULL, NULL}\n};"
   o.add "static int __ntc_exec(PyObject *__ntc_module) {"
   o.add "  if (__ntc_start(__ntc_module, " & cstr(file) & ") < 0) return -1;"
   o.add "  if (__ntc_make_consts(__ntc_consts) < 0) return -1;"
   # (exports first: a module of an import cycle finds them as it starts)
-  o.add e.exports
+  o.add "  if (__ntc_export(__ntc_exports, " & $e.exports.len & ") < 0) return -1;"
   # (its functions, before its body, which may use one, as Python's has
   # them by then)
-  o.add e.defs
+  if e.defs.len > 0: o.add "  if (__ntc_defs(__ntc_fdefs) < 0) return -1;"
   # (Cython's `__test__`, of the docstrings with examples, by their names)
   o.add "  { PyObject *t = PyDict_New(); if (!t) return -1;"
   for l in e.autoTests: o.add "    " & l

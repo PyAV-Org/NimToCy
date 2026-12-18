@@ -1560,18 +1560,17 @@ static Py_ssize_t __ntc_data_offset(PyObject *type) {
   return (n + al - 1) / al * al;
 }
 
-static int __ntc_export(const char *name, void *p, const char *sig) {
-  PyObject *capi, *cap;
+/* What a module exports, for the other modules: its table of each name,
+   address and C type, sorted by name, which `__ntc_capi__` holds (a
+   capsule, whose context is the count). */
+typedef struct { const char *name; void *p; const char *sig; } __ntc_xport;
+static int __ntc_export(const __ntc_xport *x, Py_ssize_t n) {
+  PyObject *cap = PyCapsule_New((void *)x, "__ntc_xport", NULL);
   int r;
-  if (PyDict_GetItemStringRef(__ntc_d, "__ntc_capi__", &capi) < 0) return -1;
-  if (!capi) {
-    capi = PyDict_New();
-    if (!capi || PyDict_SetItemString(__ntc_d, "__ntc_capi__", capi) < 0) { Py_XDECREF(capi); return -1; }
-  }
-  cap = PyCapsule_New(p, sig, NULL);
-  r = cap ? PyDict_SetItemString(capi, name, cap) : -1;
-  Py_XDECREF(cap);
-  Py_DECREF(capi);
+  if (!cap) return -1;
+  r = PyCapsule_SetContext(cap, (void *)n) < 0 ? -1 :
+    PyDict_SetItemString(__ntc_d, "__ntc_capi__", cap);
+  Py_DECREF(cap);
   return r;
 }
 
@@ -1583,24 +1582,32 @@ static const char *__ntc_nameof(PyObject *module) {
 }
 
 static void *__ntc_import_c(PyObject *module, const char *name, const char *sig) {
-  PyObject *capi = PyObject_GetAttrString(module, "__ntc_capi__"), *cap = NULL;
+  PyObject *capi = PyObject_GetAttrString(module, "__ntc_capi__");
+  const __ntc_xport *x;
+  Py_ssize_t lo = 0, hi;
   void *p = NULL;
   if (!capi) goto missing;
-  if (PyDict_GetItemStringRef(capi, name, &cap) < 0) goto done;
-  if (!cap) goto missing;
-  if (strcmp(PyCapsule_GetName(cap), sig) != 0) {
-    PyErr_Format(PyExc_ImportError, "%s.%s is declared `%s` here, but is `%s`: rebuild both modules",
-      __ntc_nameof(module), name, sig, PyCapsule_GetName(cap));
-    goto done;
+  x = (const __ntc_xport *)PyCapsule_GetPointer(capi, "__ntc_xport");
+  if (!x) goto missing;
+  hi = (Py_ssize_t)PyCapsule_GetContext(capi);
+  while (lo < hi) {   /* (the table is sorted by name) */
+    Py_ssize_t mid = lo + (hi - lo) / 2;
+    int c = strcmp(x[mid].name, name);
+    if (c == 0) {
+      if (strcmp(x[mid].sig, sig) != 0)
+        PyErr_Format(PyExc_ImportError, "%s.%s is declared `%s` here, but is `%s`: rebuild both modules",
+          __ntc_nameof(module), name, sig, x[mid].sig);
+      else p = x[mid].p;
+      Py_DECREF(capi);
+      return p;
+    }
+    if (c < 0) lo = mid + 1; else hi = mid;
   }
-  p = PyCapsule_GetPointer(cap, sig);
-  goto done;
 missing:
   PyErr_Clear();
   PyErr_Format(PyExc_ImportError, "%s has no C name `%s`: rebuild both modules", __ntc_nameof(module), name);
-done:
-  Py_XDECREF(capi); Py_XDECREF(cap);
-  return p;
+  Py_XDECREF(capi);
+  return NULL;
 }
 
 /* What a module tells the others of a class of its own. */
@@ -2202,6 +2209,18 @@ static PyObject *__ntc_func_new(__ntc_fastfn fn, PyObject *name, PyObject *qualn
   f->module = Py_NewRef(__ntc_modname);
   f->closure = Py_XNewRef(closure);
   return o;
+}
+
+/* A module's functions, made as its exec starts: each a function of the
+   wrapper `fn`, by the names of its constants (a table ended by a NULL fn). */
+typedef struct { __ntc_fastfn fn; PyObject **name, **qualname, **doc; } __ntc_fdef;
+static int __ntc_defs(const __ntc_fdef *x) {
+  for (; x->fn; x++) {
+    PyObject *f = __ntc_func_new(x->fn, *x->name, *x->qualname, x->doc ? *x->doc : NULL, NULL);
+    if (!f || PyDict_SetItem(__ntc_d, *x->name, f) < 0) { Py_XDECREF(f); return -1; }
+    Py_DECREF(f);
+  }
+  return 0;
 }
 #define __NTC_CLOSURE(f) (__NTC_BOX(__NTC_FUNC(f)->closure)->data)
 

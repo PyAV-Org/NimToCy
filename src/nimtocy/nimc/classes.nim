@@ -1026,8 +1026,8 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
   # `foreignClass`)
   L.add "static __ntc_typeinfo __ntc_ti_" & m & " = {sizeof(struct __ntc_o_" & m &
     "), " & (if c.slots.len > 0: "&__ntc_V_" & m else: "NULL") & "};"
-  e.exports.add "  if (__ntc_export(" & cstr("type " & c.name) & ", &__ntc_ti_" & m &
-    ", \"type\") < 0) return -1;"
+  e.exports.add ("type " & c.name, "  {" & cstr("type " & c.name) & ", &__ntc_ti_" & m &
+    ", \"type\"},")
   # the fields Python sees: `{.readonly.}`, and `{.public.}`, which it sets
   var gdefs: seq[string]
   for i, f in c.fields:
