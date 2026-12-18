@@ -89,7 +89,7 @@ __NTC_SHARED PyObject *__ntc_empty_tuple;
 static PyObject *__ntc_modname;    /* its __name__ */
 static const char *__ntc_filename; /* the .py the line numbers are of */
 static PyObject *__ntc_tb_cache;   /* line -> code object */
-static PyObject *__ntc_tb_getframe, *__ntc_s_getframe, *__ntc_s_name;   /* (for the entries) */
+static PyObject *__ntc_tb_globals;   /* (the globals an entry is made in) */
 __NTC_SHARED PyObject *__ntc_MethodType;
 /* Where the data of a closure, function or generator starts in it: the
    same for each, as they derive from `object` alone. */
@@ -450,7 +450,7 @@ static void __ntc_unbound(const char *name) {
    Cython has it in the limited API: a code object of `_getframe()` at that
    line, named for the function (made once), whose frame is the entry */
 static void __ntc_traceback(const char *func, int line) {
-  PyObject *exc, *key = NULL, *code = NULL, *g = NULL, *frame = NULL;
+  PyObject *exc, *key = NULL, *code = NULL, *frame = NULL;
   exc = PyErr_GetRaisedException();
   if (!exc) return;
   /* (by its line alone, as Cython's: a line of the .py is one function's) */
@@ -469,14 +469,9 @@ static void __ntc_traceback(const char *func, int line) {
     if (!code) goto done;
     if (PyDict_SetItem(__ntc_tb_cache, key, code) < 0) goto done;
   }
-  if (!__ntc_tb_getframe) goto done;
-  g = PyDict_New();
-  if (!g) goto done;
-  if (PyDict_SetItem(g, __ntc_s_getframe, __ntc_tb_getframe) < 0) goto done;
-  if (PyDict_SetItem(g, __ntc_s_name, __ntc_modname) < 0) goto done;
-  frame = PyEval_EvalCode(code, g, g);
+  if (__ntc_tb_globals) frame = PyEval_EvalCode(code, __ntc_tb_globals, __ntc_tb_globals);
 done:
-  Py_XDECREF(key); Py_XDECREF(code); Py_XDECREF(g);
+  Py_XDECREF(key); Py_XDECREF(code);
   PyErr_Clear();
   PyErr_SetRaisedException(exc);
   if (frame && frame != Py_None) PyTraceBack_Here((PyFrameObject *)frame);
@@ -2683,13 +2678,17 @@ static int __ntc_start(PyObject *m, const char *filename) {
   __ntc_empty_tuple = PyTuple_New(0);
   __ntc_tb_cache = PyDict_New();
   if (!__ntc_modname || !__ntc_empty_tuple || !__ntc_tb_cache) return -1;
-  /* (what a traceback's entry is made with: sys._getframe, which an
-     entry goes without where Python has none) */
-  __ntc_s_getframe = PyUnicode_InternFromString("_getframe");
-  __ntc_s_name = PyUnicode_InternFromString("__name__");
-  if (!__ntc_s_getframe || !__ntc_s_name) return -1;
-  __ntc_tb_getframe = PySys_GetObject("_getframe");
-  Py_XINCREF(__ntc_tb_getframe);
+  /* (what a traceback's entry is made with: sys._getframe, of the module's
+     name, which an entry goes without where Python has none) */
+  {
+    PyObject *getframe = PySys_GetObject("_getframe");   /* (borrowed) */
+    if (getframe) {
+      __ntc_tb_globals = PyDict_New();
+      if (!__ntc_tb_globals ||
+          PyDict_SetItemString(__ntc_tb_globals, "_getframe", getframe) < 0 ||
+          PyDict_SetItemString(__ntc_tb_globals, "__name__", __ntc_modname) < 0) return -1;
+    }
+  }
   types = PyImport_ImportModule("types");
   if (!types) return -1;
   __ntc_MethodType = PyObject_GetAttrString(types, "MethodType");
