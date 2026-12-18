@@ -627,6 +627,70 @@ def _ntc_seq_renew_Tm__(d: _ntc_Seq_Tm__ | None, n: cython.Py_ssize_t) -> _ntc_S
     return d
 
 
+@cython.cclass
+class _ntc_Seq_unsigned_char:
+    """Nim's `seq[cython.uchar]`: a length, a capacity and the items."""
+
+    def __dealloc__(self):
+        PyMem_Free(self.data)
+
+
+@cython.cfunc
+def _ntc_seq_new_unsigned_char(n: cython.Py_ssize_t) -> _ntc_Seq_unsigned_char:
+    s: _ntc_Seq_unsigned_char = _ntc_Seq_unsigned_char.__new__(_ntc_Seq_unsigned_char)
+    if n < 0:
+        raise ValueError("a seq's length is " + str(n))
+    s.data = cython.cast(cython.pointer[cython.uchar], PyMem_Calloc(n if n > 0 else 1, cython.sizeof(cython.uchar)))
+    if s.data == cython.NULL:
+        raise MemoryError()
+    s.n = n
+    s.cap = n if n > 0 else 1
+    return s
+
+
+@cython.cfunc
+@cython.exceptval(-1, check=False)
+def _ntc_seq_reserve_unsigned_char(s: _ntc_Seq_unsigned_char, need: cython.Py_ssize_t) -> cython.int:
+    cap: cython.Py_ssize_t = s.cap * 2
+    p: cython.p_void
+    if need <= s.cap:
+        return 0
+    if cap < need:
+        cap = need
+    p = PyMem_Realloc(s.data, cap * cython.sizeof(cython.uchar))
+    if p == cython.NULL:
+        raise MemoryError()
+    s.data = cython.cast(cython.pointer[cython.uchar], p)
+    s.cap = cap
+    return 0
+
+
+@cython.cfunc
+@cython.inline
+@cython.exceptval(-1, check=False)
+def _ntc_seq_add_unsigned_char(s: _ntc_Seq_unsigned_char, v: cython.uchar) -> cython.int:
+    if s.n == s.cap:
+        _ntc_seq_reserve_unsigned_char(s, s.n + 1)
+    s.data[s.n] = v
+    s.n += 1
+    return 0
+
+
+@cython.cfunc
+def _ntc_seq_of_unsigned_char(o: object) -> _ntc_Seq_unsigned_char:
+    s: _ntc_Seq_unsigned_char = _ntc_seq_new_unsigned_char(0)
+    x: cython.uchar
+    for x in o:
+        _ntc_seq_add_unsigned_char(s, x)
+    return s
+
+
+@cython.cfunc
+def _ntc_seq_str_unsigned_char(s: _ntc_Seq_unsigned_char) -> str:
+    i: cython.Py_ssize_t
+    return "@[" + ", ".join([str(s.data[i]) for i in range(s.n)]) + "]"
+
+
 @cython.cfunc
 def squares(n: cython.Py_ssize_t) -> _ntc_Seq_Py_ssize_t:
     result: _ntc_Seq_Py_ssize_t = _ntc_seq_new_Py_ssize_t(n)
@@ -992,3 +1056,8 @@ def _ntc_defaulted(
 
 def defaulted(xs = [], ys = [4, 5]):
     return _ntc_defaulted(_ntc_seq_of_Py_ssize_t(xs), _ntc_seq_of_Py_ssize_t(ys))
+
+
+def unsignedText():
+    bs: _ntc_Seq_unsigned_char = _ntc_seq_of_unsigned_char((1, 255))
+    return _ntc_seq_str_unsigned_char(bs) + " " + _ntc_seq_str_Py_ssize_t(_ntc_seq_of_Py_ssize_t((65535,))) + " " + _ntc_seq_str_Py_ssize_t(_ntc_seq_of_Py_ssize_t((4294967295,)))

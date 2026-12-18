@@ -60,3 +60,4 @@ assert list(m.marked(3)) == [0, 0, 1, 2, -2]
 g = m.marked(1000); next(g); del g   # (dropped between yields: its seq freed)
 assert m.defaulted() == (1, 7) and m.defaulted() == (1, 7)
 assert m.defaulted([1, 2], [3]) == (3, 4)
+assert m.unsignedText() == "@[1, 255] @[65535] @[4294967295]", m.unsignedText()

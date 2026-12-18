@@ -723,6 +723,10 @@ converter widenToInt64*(x: uint8 | uint16 | uint32): int64 = discard
 converter widenToInt*(x: uint8 | uint16 | uint32): int = discard
 converter widenToFloat*(x: int8 | int16 | int32 | uint8 | uint16 | uint32): float = discard
 converter widenToFloat32*(x: int8 | int16 | uint8 | uint16): float32 = discard
+# (`addInt` of a small unsigned, as `$` of a `seq[byte]` calls it: Nim's
+# own widening to `uint64`, which `widenToInt` would make ambiguous)
+proc addInt*(result: var string; x: uint8 | uint16 | uint32) =
+  result.addInt(uint64(x))
 converter decayed*[N, T](x: array[N, T]): ptr T = discard
   ## C's array where a pointer to its first item is expected
 converter ptrTruth*(x: pointer): bool = discard

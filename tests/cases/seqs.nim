@@ -222,3 +222,8 @@ proc defaulted*(xs: seq[int] = @[]; ys: seq[int] = @[4, 5]): (int, int) {.def.} 
   var zs = xs
   zs.add 1
   (zs.len, ys.len + ys[^1])
+
+# `$` of unsigned items (`seq[byte]`), as Nim writes them
+proc unsignedText(): PyStr {.def.} =
+  let bs: seq[byte] = @[1'u8, 255]
+  $bs & " " & $(@[65535'u16]) & " " & $(@[4294967295'u32])
