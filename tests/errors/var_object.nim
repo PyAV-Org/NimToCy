@@ -1,30 +1,40 @@
-# A `var` parameter of a Python type: a cdef proc's, given a variable or a
-# field, in a call that is a statement or the whole value of one
+# A `var` parameter is the caller's variable: Python callers can't pass
+# one, and nimc passes one of a Python type only to a module's proc (not
+# through a method's vtable, nor to an iterator), and no C array.
+proc fromPython(acc: var PyObject) {.def.} =
+  acc = 1
+
+proc fromPythonC(n: var cint) {.def.} =
+  n = 1
+
+proc fromCpdef(acc: var PyList) {.cpdef.} =
+  acc = PyList()
+
+type Box = ref object of RootObj
+  v: PyObject
+
+method put(self: Box; acc: var PyObject) {.base.} =
+  acc = self.v
+
+iterator each(acc: var PyObject): int =
+  acc = 1
+  yield 1
+
+proc arr(a: var array[3, cint]) =
+  a[1] = 5
+
+# fine: a module's proc's, an inline or {.exceptval.} one's, and a method's
+# of a C type
 proc bump(acc: var PyObject; n: int): int =
   acc = acc + n
   n
 
-proc fromPython(acc: var PyObject) {.def.} =
-  acc = 1
+proc inl(acc: var PyObject) {.inline.} =
+  acc = 7
 
-proc misuse(xs: PyList): int {.def.} =
-  var total: PyObject = 0
-  if bump(total, 1) > 0:
-    result = 1
-  result += bump(total, 2)
-  discard bump(xs[0], 1)
+proc ev(acc: var PyObject): cint {.exceptval: -1.} =
+  acc = 8
+  0
 
-proc both(a, b: var PyObject) =
-  a = b
-
-proc twice(): PyObject {.def.} =
-  var x: PyObject = 1
-  both(x, x)
-  x
-
-proc late(acc: var PyObject): int =
-  try:
-    acc = 1
-    return 5
-  finally:
-    acc = 2
+method count(self: Box; n: var cint) {.base.} =
+  inc n

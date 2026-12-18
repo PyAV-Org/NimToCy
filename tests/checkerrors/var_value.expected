@@ -1,0 +1,2 @@
+var_value.nim(11, 15) Error: type mismatch
+var_value.nim(12, 8) Error: type mismatch

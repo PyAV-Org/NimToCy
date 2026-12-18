@@ -43,3 +43,21 @@ proc `=del`(self: Finalized) =   # dropped from limited-API builds
 
 type Plain {.pyclass.} = ref object
 proc `=del`(self: Plain) = discard   # a Python class's __del__ always runs
+
+type Tree = ref object of RootObj
+  kids: PyList
+  name: PyStr
+
+method visit(t: Tree): int {.base.} = 0
+
+type Leaf = ref object of Tree
+
+method visit(t: Leaf): int = t.kids.len   # an override `=destroy` may run
+
+proc `=destroy`(self: Tree) =
+  if self.kids:
+    discard self.kids.len   # tested: not None here
+  if self.name != nil and self.kids != nil:
+    discard self.name.len   # tested
+  let k = self.kids
+  discard self.visit()

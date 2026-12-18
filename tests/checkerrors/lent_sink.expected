@@ -1,0 +1,6 @@
+lent_sink.nim(4, 53) Error: 'b' is not the first parameter
+lent_sink.nim(6, 3) Error: 'x' escapes its stack frame
+lent_sink.nim(8, 40) Error: expression has no address
+lent_sink.nim(9, 40) Error: expression has no address
+lent_sink.nim(10, 5) Error: invalid type: 'sink PyList' for var
+lent_sink.nim(11, 15) Error: invalid type: 'lent PyList' in this context
