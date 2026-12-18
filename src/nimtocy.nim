@@ -1,40 +1,36 @@
-## NimToCy command line: translate Nim source files to Cython.
+## NimToCy command line: translate Nim source files to C.
 
 import std/[os, osproc, parseopt, strutils, sequtils, algorithm, sets]
 import nimtocy/[parse, translate, check]
 
 const usage = """
-nimtocy - translate Nim syntax into Cython (pure-Python mode)
+nimtocy - translate Nim into C for Python's free-threaded stable ABI
 
 Usage:
   nimtocy [options] file.nim|dir...
 
-For each input `name.nim`, writes `name.py` (implementation, Cython
-pure-Python mode) and `name.pxd` (C-level declarations), when needed.
-A directory stands for every `.nim` file below it. Give all the files of a
-project in one run: the modules they import are then read once. A file
-whose content would not change is left alone, so that a build recompiles
-only what did.
+For each input `name.nim`, writes `name.c`: C for Python 3.15's
+free-threaded stable ABI, `abi3t`, that `nimc` (built beside nimtocy,
+see docs/nim-to-c.md) compiles the typed Nim to. Build it as
+`name.abi3t.so` (`.pyd` on Windows); it loads in every CPython from
+3.15 on, with or without the GIL. A directory stands for every `.nim`
+file below it. Give all the files of a project in one run: the
+modules they import are then read once, and one run reports every
+file's errors. A file whose content would not change is left alone,
+so a build recompiles only what did.
 
 Options:
   -o, --outdir:DIR   write output files to DIR (default: next to the input).
                      A file found in a directory `pkg` keeps its place:
-                     `pkg/sub/name.nim` is written to `DIR/pkg/sub/name.py`
-  --stdout           print the generated files instead of writing them
-  --cython           also run `cython` on each generated .py to produce C
-  --c                also write `name.c` for each generated .py, without
-                     Cython: C for Python 3.15's free-threaded stable ABI
-                     (abi3t), which Cython does not target, that `nimc`
-                     (built beside nimtocy) compiles the Nim to. Build it as
-                     `name.abi3t.so`; it loads in every CPython from 3.15 on,
-                     with or without the GIL. See docs/nim-to-c.md
+                     `pkg/sub/name.nim` is written to `DIR/pkg/sub/name.c`
+  --c                accepted, and not needed: writing C is the only output
   -I, --include:DIR  accepted, and not needed: nimc reads the Nim modules
-  --directive:N=V    a Cython compiler directive, for --c: c_string_type
+  --directive:N=V    a Cython-style compiler directive: c_string_type
                      (bytes or str) and c_string_encoding (ascii or utf8)
   --check            type-check with the real Nim checker (`nim check`)
-                     instead of translating; see src/nimtocy/cy.nim
-  --check:on         translate and type-check: nothing is written for a file
-                     that the checker finds an error in
+                     instead of writing C; see src/nimtocy/cy.nim
+  --check:on         type-check, then write C: nothing is written for a
+                     file that the checker finds an error in
   -p, --path:DIR     search path for imported .nim modules (like `nim --path`)
   -d, --define:SYM   define a symbol for `when defined(SYM)` (like `nim -d`);
                      `-d:SYM=VALUE` sets a `{.strdefine.}`/`{.intdefine.}`
@@ -73,20 +69,17 @@ type Checking = enum
 proc main(): int =
   var files: seq[string]
   var outdir = ""
-  var toStdout, runCython, runC = false
   var directives: seq[string]
   var checking = ckOff
   var paths, defines: seq[string]
-  for kind, key, val in getopt(shortNoVal = {'h'}, longNoVal = @["stdout",
-      "cython", "c", "check", "help"]):
+  for kind, key, val in getopt(shortNoVal = {'h'}, longNoVal = @["c", "check",
+      "help"]):
     case kind
     of cmdArgument: files.add key
     of cmdLongOption, cmdShortOption:
       case key
       of "o", "outdir": outdir = val
-      of "stdout": toStdout = true
-      of "cython": runCython = true
-      of "c": runC = true
+      of "c": discard   # (see the usage: writing C is the only output)
       of "I", "include": discard   # (see the usage)
       of "directive": directives.add val
       of "check":
@@ -109,9 +102,6 @@ proc main(): int =
     of cmdEnd: discard
   if files.len == 0:
     stderr.write usage
-    return 2
-  if runC and (runCython or toStdout):
-    stderr.writeLine "nimtocy: --c writes name.c itself: not with --cython or --stdout"
     return 2
 
   # Every file is tried: one run reports the errors of all of them.
@@ -182,40 +172,14 @@ proc main(): int =
       if absolutePath(d.file) in res.failed: d.ok = false
   if checking == ckOnly: return status
 
-  for (file, sub, res, ok) in done:
-    if not ok: continue   # nothing is written for a file with errors
-    let (dir, name, _) = splitFile(file)
-    let dest = if outdir.len > 0: outdir / sub else: dir
-    let pyPath = dest / name & ".py"
-    let pxdPath = dest / name & ".pxd"
-    if toStdout:
-      if res.py.len > 0:
-        echo "# ---- ", pyPath
-        stdout.write res.py
-      if res.pxd.len > 0:
-        echo "# ---- ", pxdPath
-        stdout.write res.pxd
-      continue
-    if dest.len > 0: createDir(dest)
-    # Write what was generated; remove our own stale output that no longer is.
-    for (path, content) in [(pyPath, res.py), (pxdPath, res.pxd)]:
-      if content.len > 0:
-        update(path, content)
-      elif fileExists(path) and readFile(path).startsWith(
-          "# Generated by nimtocy"):
-        removeFile(path)
-    if runCython and res.py.len > 0:
-      let code = execCmd("cython -3 -I " & quoteShell(
-        if dest.len > 0: dest else: ".") & " " & quoteShell(pyPath))
-      if code != 0: status = code
-  if runC and done.anyIt(it.ok and it.res.py.len > 0):
-    # nimc, beside nimtocy (or on PATH), compiles the run's files, all in
-    # one run: their modules call each other's procs. Each module's C goes
-    # beside its .py.
+  if done.anyIt(it.ok and it.res.py.len > 0):
+    # nimc, beside nimtocy (or on PATH), compiles the run's files to C, all
+    # in one run: their modules call each other's procs. Each module's C
+    # goes beside its .py.
     var nimc = getAppDir() / "nimc" & ExeExt
     if not fileExists(nimc): nimc = findExe("nimc")
     if nimc.len == 0:
-      stderr.writeLine "nimtocy: --c needs nimc, which `nimble build` builds beside nimtocy"
+      stderr.writeLine "nimtocy: nimc not found; `nimble build` builds it beside nimtocy"
       return 1
     let tmp = getTempDir() / "nimtocy_c_" & $getCurrentProcessId()
     removeDir(tmp)
@@ -234,6 +198,7 @@ proc main(): int =
         let (dir, name, _) = splitFile(file)
         let dest = if outdir.len > 0: outdir / sub else: dir
         let c = tmp / sub / name & ".c"
+        if dest.len > 0: createDir(dest)
         if fileExists(c): update(dest / name & ".c", readFile(c))
         else:
           stderr.writeLine "nimtocy: nimc wrote no C for " & file
