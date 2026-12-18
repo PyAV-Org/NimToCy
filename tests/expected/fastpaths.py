@@ -678,6 +678,8 @@ def slices(a: object):
     result.append(a[1:3])
     result.append(a[-3:-1])
     result.append(a[1:-1])
+    result.append(a[-3:-1])
+    result.append(a[1:-1])
     return result
 
 
