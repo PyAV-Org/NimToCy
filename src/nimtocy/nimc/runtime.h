@@ -1651,6 +1651,25 @@ fail:
   return NULL;
 }
 
+/* The classes of other modules that a module uses, as it starts, each by
+   its row: its module, imported as its first class is asked for, and
+   where the type, the offset of its data and its vtable go. (A row of no
+   class imports its module alone.) */
+typedef struct {
+  const char *name; size_t size; PyObject **type; Py_ssize_t *offset; void **vtable;
+} __ntc_tclass;
+typedef struct { PyObject **module; const char *modname; const __ntc_tclass *c; } __ntc_timport;
+__NTC_SHARED int __ntc_import_types(const __ntc_timport *x, Py_ssize_t n) {
+  for (; n > 0; n--, x++) {
+    const __ntc_tclass *c = x->c;
+    if (!*x->module && !(*x->module = PyImport_ImportModule(x->modname))) return -1;
+    if (!c) continue;   /* (its module alone) */
+    *c->type = __ntc_import_type(*x->module, c->name, c->size, c->offset, c->vtable);
+    if (!*c->type) return -1;
+  }
+  return 0;
+}
+
 static PyObject *__ntc_call1(PyObject *f, PyObject *a) {
   return PyObject_Vectorcall(f, &a, 1, NULL);
 }

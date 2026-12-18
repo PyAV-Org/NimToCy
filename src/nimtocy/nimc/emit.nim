@@ -7482,15 +7482,26 @@ proc finish*(e: var Emitter): string =
     let v = mods[name]
     o.add "  " & v & " = PyImport_ImportModule(" & cstr(name) & ");"
     o.add "  if (!" & v & ") return -1;"
+  # (each a table's rows, which import a module as its first class is
+  # asked for: made at the end, once what the module uses is known)
+  var tableRows: seq[seq[(ClassInfo, string)]]
+  proc typeTable(o: var seq[string]; rows: seq[(ClassInfo, string)]) =
+    if rows.len == 0: return
+    tableRows.add rows
+    o.add "\x00types" & $tableRows.len
+  var rows: seq[(ClassInfo, string)]
   for (c, lines) in typeImports:
     if c.obj.id in baseIds:
-      o.importOf(c.home)
-      o.add lines
+      imported.incl c.home
+      rows.add (c, lines.join("\n"))
+  o.typeTable(rows)
   o.add late
+  rows = @[]
   for (c, lines) in typeImports:
     if c.obj.id notin baseIds:
-      o.importOf(c.home)
-      o.add lines
+      imported.incl c.home
+      rows.add (c, lines.join("\n"))
+  o.typeTable(rows)
   for name in e.importedModules.keys.toSeq: o.importOf(name)
   o.add e.importInits
   o.add litInit
@@ -7536,4 +7547,40 @@ proc finish*(e: var Emitter): string =
   o.add "  PySlot_END\n};"
   o.add "PyMODEXPORT_FUNC PyModExport_" & short & "(void) { return __ntc_module_slots; }"
   # (None is immortal: a reference to it is no call; see `__NTC_SET`)
+  # The tables of the other modules' classes: a class the module names
+  # nowhere is not imported, only its module, which another module of an
+  # import ring may rely on being imported by then (Cython imports them
+  # all, but has a module cimport only what it uses).
+  var used: HashSet[string]
+  for line in o.join("\n").splitLines:
+    if line.startsWith("static PyObject *__ntc_T_") or
+        line.startsWith("static Py_ssize_t __ntc_off_") or
+        line.startsWith("#define __ntc_D_") or line.startsWith("static void *__ntc_vti_"):
+      continue   # (a class's own declarations)
+    var at = line.find("__ntc_")
+    while at >= 0:
+      var b = at + 6
+      while b < line.len and line[b] in {'a'..'z', 'A'..'Z', '0'..'9', '_'}: inc b
+      let id = line[at ..< b]
+      for pre in ["__ntc_T_", "__ntc_D_", "__ntc_vti_", "__ntc_off_"]:
+        if id.startsWith(pre): used.incl id[pre.len .. ^1]
+      at = line.find("__ntc_", b)
+  var tables: seq[string]
+  var reached: HashSet[string]
+  for i, rows in tableRows:
+    var kept: seq[string]
+    for (c, class) in rows:
+      let row = "  {&" & e.importedModules[c.home] & ", " & cstr(c.home) & ", "
+      if c.mang in used:
+        tables.add class
+        kept.add row & "&__ntc_tc_" & c.mang & "},"
+      elif c.home notin reached: kept.add row & "NULL},"
+      reached.incl c.home
+    let at = o.find("\x00types" & $(i + 1))
+    let t = "__ntc_types" & $(i + 1)
+    if kept.len == 0: o.delete(at)
+    else:
+      tables.add "static const __ntc_timport " & t & "[] = {\n" & kept.join("\n") & "\n};"
+      o[at] = "  if (__ntc_import_types(" & t & ", " & $kept.len & ") < 0) return -1;"
+  o = o[0 ..< initAt] & tables & o[initAt .. ^1]
   o.join("\n").replace("Py_NewRef(Py_None)", "Py_None") & "\n"

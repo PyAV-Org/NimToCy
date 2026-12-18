@@ -1223,10 +1223,11 @@ proc foreignClass(e: var Emitter; c: ClassInfo; based: bool): seq[string] =
     L.add "static void __ntc_dealloc_" & m & "(PyObject *o) {"
     L.add "  __ntc_base_dealloc(" & T & ", o);\n}"
   e.typeDefs.add L.join("\n")
-  let mv = e.importedModule(c.home)
-  result.add "  " & c.tyVar & " = __ntc_import_type(" & mv & ", " & cstr(c.name) &
-    ", sizeof(struct __ntc_o_" & m & "), &__ntc_off_" & m & ", &__ntc_vti_" & m & ");"
-  result.add "  if (!" & c.tyVar & ") return -1;"
+  # (what its row of a table of `__ntc_import_types` points to)
+  discard e.importedModule(c.home)
+  result.add "static const __ntc_tclass __ntc_tc_" & m & " = {" & cstr(c.name) &
+    ", sizeof(struct __ntc_o_" & m & "), &" & c.tyVar & ", &__ntc_off_" & m &
+    ", &__ntc_vti_" & m & "};"
 
 proc autoInit(e: var Emitter; c: PyClassInfo): string =
   ## The `__init__` the translator writes for a plain Python class of only
