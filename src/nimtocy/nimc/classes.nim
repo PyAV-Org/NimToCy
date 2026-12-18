@@ -879,6 +879,24 @@ proc kwargsCinit(s: PSym): bool =
   let ps = s.typ.n
   ps.len == 4 and ps[2].typ.kind == tyVarargs and typeToString(ps[3].typ) == "PyKwargs"
 
+proc readsSym(n: PNode; s: PSym): bool =
+  ## Whether `n` names `s` anywhere.
+  if n == nil: return false
+  if n.kind == nkSym: return n.sym == s
+  if n.safeLen == 0: return false
+  for k in n:
+    if readsSym(k, s): return true
+
+proc vecNew(e: Emitter; c: ClassInfo): bool =
+  ## Whether the class and its bases are all this module's, of no `=cinit`
+  ## of `*args, **kwargs`: such a class is made by a vectorcall of its own
+  ## (`__ntc_vc_`), of a vectorcall's arguments (`__ntc_newv_`).
+  var b = c
+  while b != nil:
+    if b.home != e.modName or (b.cinit != nil and kwargsCinit(b.cinit)): return false
+    b = b.base
+  true
+
 proc emitClass(e: var Emitter; c: ClassInfo) =
   ## The type's slots and spec (see `classInit` for its making).
   let m = c.mang
@@ -897,21 +915,29 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
   # tp_new: the base's, the fields' objects None, and `=cinit`; and, of
   # a class whose bases are all this module's, its form of a vectorcall's
   # arguments (`__ntc_newv_`), for its own vectorcall (see below)
-  var vecNew = true
-  block:
-    var b = c
-    while b != nil:
-      if b.home != e.modName or (b.cinit != nil and kwargsCinit(b.cinit)):
-        vecNew = false
-      b = b.base
+  let vecNew = e.vecNew(c)
+  # (a root class's own, and this module's classes made from it: their
+  # slots are known, as Python's subclasses' and others' are not, so it
+  # needs not look them up: `PyType_GenericAlloc`, and `PyObject_Free`, or
+  # `PyObject_GC_Del` of a class of the collector's)
+  var known: seq[ClassInfo]
+  if c.base == nil:
+    for d in e.classes:
+      var b = d
+      while b.base != nil: b = b.base
+      if b == c and known.len < 8: known.add d
+  proc isOf(known: seq[ClassInfo]; v: string): string =
+    known.mapIt(v & " == (PyTypeObject *)" & it.tyVar).join(" || ")
   for vec in (if vecNew: @[false, true] else: @[false]):
     let (fn, params, args) =
       if vec: ("__ntc_newv_", "(PyTypeObject *t, PyObject *const *a, Py_ssize_t n, PyObject *k)", "(t, a, n, k)")
       else: ("__ntc_new_", "(PyTypeObject *t, PyObject *a, PyObject *k)", "(t, a, k)")
     L.add "static PyObject *" & fn & m & params & " {"
     if c.base == nil:
-      L.add "  PyObject *o = " & (if vec: "((allocfunc)PyType_GetSlot(t, Py_tp_alloc))(t, 0);"
-        else: "__ntc_base_new(&PyBaseObject_Type, t, a, k);")
+      L.add "  PyObject *o = " &
+        (if known.len > 0: known.isOf("t") & " ? PyType_GenericAlloc(t, 0) : " else: "") &
+        (if vec: "((allocfunc)PyType_GetSlot(t, Py_tp_alloc))(t, 0);"
+         else: "__ntc_base_new(&PyBaseObject_Type, t, a, k);")
     else:
       L.add "  PyObject *o = " & fn & c.base.mang & args & ";"
     L.add "  if (!o) return NULL;"
@@ -928,10 +954,15 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
       if kwargsCinit(c.cinit):
         # (`*args, **kwargs` alone: the call's tuple, and a dict of its own,
         # as Cython passes them)
-        L.add "  { PyObject *va = a ? Py_NewRef(a) : PyTuple_New(0);"
-        L.add "    PyObject *kw = k ? PyDict_Copy(k) : PyDict_New();"
-        L.add "    int r = va && kw ? " & e.procName(c.cinit) & "(o, va, kw) : -1;"
-        L.add "    Py_XDECREF(va); Py_XDECREF(kw);"
+        # (but a dict that the body never reads is not made, as Cython's)
+        let body = c.cinit.ast[bodyPos]
+        if body.readsSym(c.cinit.typ.n[3].sym):
+          L.add "  { PyObject *kw = k ? PyDict_Copy(k) : PyDict_New();"
+          L.add "    int r = kw ? " & e.procName(c.cinit) &
+            "(o, a ? a : __ntc_empty_tuple, kw) : -1;"
+          L.add "    Py_XDECREF(kw);"
+        else:
+          L.add "  { int r = " & e.procName(c.cinit) & "(o, a ? a : __ntc_empty_tuple, Py_None);"
         L.add "    if (r < 0) { Py_DECREF(o); return NULL; } }"
       else:
         let call =
@@ -1017,7 +1048,15 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
     L.add "    PyErr_SetRaisedException(exc); }"
   for f in c.fields:
     if f.holds: L.add "  Py_CLEAR(" & p & "->" & fieldName(f) & ");"
-  if c.base == nil: L.add "  __ntc_base_dealloc(&PyBaseObject_Type, o);"
+  if c.base == nil:
+    L.add "  { PyTypeObject *tp = Py_TYPE(o);"
+    for collected in [true, false]:
+      let these = known.filterIt(needsGc(it) == collected)
+      if these.len > 0:
+        L.add "    if (" & these.isOf("tp") & ") { " &
+          (if collected: "PyObject_GC_Del" else: "PyObject_Free") &
+          "(o); Py_DECREF(tp); return; }"
+    L.add "    __ntc_base_dealloc(&PyBaseObject_Type, o); }"
   else: L.add "  __ntc_dealloc_" & c.base.mang & "(o);"
   L.add "}"
   slots.add "{Py_tp_dealloc, __ntc_dealloc_" & m & "}"

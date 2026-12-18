@@ -2381,7 +2381,18 @@ proc dynCall(e: var Emitter; f, self, name: string; args: seq[DynArg];
       vals.add a.value
       names.add e.konst('n', a.name)
   let nargs = vals.len - names.len
-  if vals.len == 0: return e.objTmp("PyObject_CallNoArgs(" & f & ")", n)
+  # (a class of the module's that its own vectorcall makes: that, called,
+  # not found through the type)
+  var call = "PyObject_Vectorcall"
+  for c in e.classes:
+    if f.len > 0 and f == c.tyVar and e.vecNew(c):
+      call = "__ntc_vc_" & c.mang
+      let proto = "static PyObject *" & call &
+        "(PyObject *, PyObject *const *, size_t, PyObject *);"
+      if proto notin e.protos: e.protos.add proto
+  if vals.len == 0:
+    return e.objTmp(if call == "PyObject_Vectorcall": "PyObject_CallNoArgs(" & f & ")"
+                    else: call & "(" & f & ", NULL, 0, NULL)", n)
   let kwnames =
     if names.len == 0: "NULL"
     else: e.objTmp("PyTuple_Pack(" & $names.len & ", " & names.join(", ") &
@@ -2392,8 +2403,7 @@ proc dynCall(e: var Emitter; f, self, name: string; args: seq[DynArg];
   inc e.fn.ind
   let r =
     if f.len > 0:
-      e.objTmp("PyObject_Vectorcall(" & f & ", " & v & ", " & $nargs & ", " &
-        kwnames & ")", n)
+      e.objTmp(call & "(" & f & ", " & v & ", " & $nargs & ", " & kwnames & ")", n)
     else:
       e.objTmp("PyObject_VectorcallMethod(" & e.konst('n', name) & ", " & v &
         ", " & $nargs & ", " & kwnames & ")", n)
