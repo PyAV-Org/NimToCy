@@ -358,4 +358,7 @@ assert k1 == (slice(None, None), 2) and k2[1] == 3 and k1[0] is k2[0]
 assert m.slices([0, 1, 2, 3, 4]) == [[0, 1, 2, 3, 4], [1, 2], [3, 4], [1, 2], [2, 3], [1, 2, 3]]
 s1, s2 = m.slices(Keys()), m.slices(Keys())
 assert all(a is b for a, b in zip(s1, s2))
+assert m.intsIn(300) and m.intsIn(1.0) and m.intsIn(True) and not m.intsIn("1")
+assert not m.intsNotIn(-4) and m.intsNotIn(4)
+assert m.cIntsIn(1) and not m.cIntsIn(2) and not m.cIntsIn(5)
 print("fastpaths ok")

@@ -356,3 +356,9 @@ proc slices(a: PyObject): PyList {.def.} =
   result.add a[1..2]
   result.add a[^3..<(^1)]
   result.add a[1..<(^1)]
+
+# `x in {1, 2}` of int literals: Python's set of an object (its ints any),
+# Nim's own of a number
+proc intsIn(x: PyObject): bool {.def.} = x in {1, 2, 300}
+proc intsNotIn(x: PyObject): bool {.def.} = x notin {1, -4}
+proc cIntsIn(x: int): bool {.def.} = x in {1, 2} and (x + 1) notin {3, 9}

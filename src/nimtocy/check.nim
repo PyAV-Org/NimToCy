@@ -1481,6 +1481,24 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
         # Python's identity, of any two values
         edits.add (lineOf(n[0]), colOf(n[0]) - 1, op.len,
           (if op == "is": "=@=" else: "!@="))
+      elif op in ["in", "notin"] and not inType and n.len == 3 and
+          n[2].kind == nkCurly and n[2].len > 0 and textAt(n[0], op) and
+          textAt(n[2], "{") and n[2].allIt(it.kind in {nkIntLit .. nkInt64Lit} or
+            it.kind == nkPrefix and it[0].kind == nkIdent and it[0].ident.s == "-" and
+            it[1].kind in {nkIntLit .. nkInt64Lit}):
+        # `x in {1, 2}` of int literals: Nim's set of a number, Python's of
+        # an object, whose ints are any (see `pyInInts` in cy.nim)
+        var pos = (high(int), high(int))
+        firstPos(n[1], pos)
+        let (l, c) = (lineOf(n[2]), colOf(n[2]) - 1)
+        let stop = closing(m.lines, l, c)
+        if pos[0] == l and lineOf(n[0]) == l and stop[0] == l:
+          edits.add (l, pos[1] - 1, 0,
+            (if op == "in": "pyInInts(" else: "pyNotInInts("))
+          edits.add (l, colOf(n[0]) - 1, op.len, ",")
+          edits.add (l, stop[1] + 1, 0, ")")
+          walk(n[1], inType)
+          return
       elif op == "and" and not inType and n.len == 3:
         # `x of C and x.field`: on the right, `x` is a `C` (as the
         # translator reads it), where that side is on one line

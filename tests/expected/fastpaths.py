@@ -679,3 +679,15 @@ def slices(a: object):
     result.append(a[-3:-1])
     result.append(a[1:-1])
     return result
+
+
+def intsIn(x: object) -> c_bool:
+    return x in {1, 2, 300}
+
+
+def intsNotIn(x: object) -> c_bool:
+    return x not in {1, -4}
+
+
+def cIntsIn(x: cython.Py_ssize_t) -> c_bool:
+    return x in {1, 2} and x + 1 not in {3, 9}

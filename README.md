@@ -128,7 +128,7 @@ C libraries are declared in Nim's usual FFI style (`importc`, `header`), and bec
 
 Some of Python's syntax is valid Nim syntax, and the checker accepts it with Python's meaning, so a module can say what Nim can't express:
 
-- `[a, b]`, `{a, b}` and `{k: v}` are Python's list, set and dict, of any values (a list of like C values is still a C array).
+- `[a, b]`, `{a, b}` and `{k: v}` are Python's list, set and dict, of any values (a list of like C values is still a C array). In `x in {1, 2}` of int literals, the set is Python's where `x` is a Python object, so any ints work (`-4`, `300`), and Nim's own where `x` is a number.
 - `with x as y:`, `global x`, `del x`, `raise E from e`, `a is b` and `a isnot b`, `yieldFrom x`, `a[i, j]`.
 - Python's builtins: `isinstance`, `getattr`, `hasattr`, `str`, `dict`, `list`, `bytes`, `zip`, `range(n)` as a value, and calls with `*args` and `**kwargs`. `print`, `sorted` and `reversed` need `from py/builtins import ...`, since Nim's `echo` and `std/algorithm` are there.
 - `b"..."` is a bytes literal, and `pyOr(a, b)`/`pyAnd(a, b)` are Python's value-returning `or` and `and`.

@@ -595,6 +595,33 @@ macro `@~`*(lit: untyped): untyped =
         `setOf`
       else: `python`
 
+proc intItem(it: NimNode): NimNode =
+  ## (`-4`, which may be parsed as `-` of `4`: the literal)
+  if it.kind == nnkPrefix and it[0].eqIdent("-") and it[1].kind in {nnkIntLit .. nnkInt64Lit}:
+    newLit(-it[1].intVal)
+  else: it
+
+macro pyIntsSet*(lit: untyped): untyped =
+  ## `{1, 2}` of int literals as Python's set: see `pyInInts`.
+  result = newCall(bindSym"pyLit", newCall(bindSym"PySet"))
+  for it in lit: result.add newCall(bindSym"pyArg", intItem(it))
+
+macro pyNimInts(x: typed; lit: untyped): untyped =
+  ## (Nim's own `x in {1, 2}`)
+  let items = nnkCurly.newTree()
+  for it in lit: items.add intItem(it)
+  infix(x, "in", items)
+
+template pyInInts*(x: typed; lit: untyped): bool =
+  ## `x in {1, 2}`, of int literals, as the checker writes it: Python's set
+  ## where `x` is an object (whose ints are any, -4 or 300), Nim's own where
+  ## it is a number.
+  when typeof(x) is (ref | string): pyIntsSet(lit).contains(x)
+  else: pyNimInts(x, lit)
+
+template pyNotInInts*(x: typed; lit: untyped): bool = not pyInInts(x, lit)
+  ## `x notin {1, 2}`: see `pyInInts`.
+
 # Python's own names for the classes make an instance. (`PyDict(x)` is a
 # Nim conversion, of a Python object only: a proc named as the type would
 # make `PyDict()` and `PyListOf[PyInt]` ambiguous.)
