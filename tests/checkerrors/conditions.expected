@@ -1,0 +1,3 @@
+conditions.nim(6, 6) Error: type mismatch: got 'Box' for 'b' but expected 'bool'
+conditions.nim(8, 22) Error: type mismatch: got 'Box' for 'b' but expected 'bool'
+conditions.nim(12, 4) Error: type mismatch: got 'Box' for 'b' but expected 'bool'

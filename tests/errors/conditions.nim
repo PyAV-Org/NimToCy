@@ -1,3 +1,5 @@
+# A pointer or a class's instance is no `bool` (one alone in a condition
+# is Nim's error: see checkerrors/conditions.nim)
 type Box = ref object of RootObj
   n: int
 
@@ -13,14 +15,13 @@ proc pointers(p: ptr cint; b: Box; bag: Bag; xs: PyList): int =
     return 2
   while b and xs:
     return 3
-  if bag:
+  if bag and xs:
     return 4
-  let n = (if b: 5 else: 6)
+  let n = (if p: 5 else: 6)
   if p != nil and b != nil and xs:
     return n
   0
 
-proc described(b: Box; p: ptr cint): PyStr =
-  let line = &"box {(if b: 1 else: 0)}"
-  line & fmt"""
+proc described(p: ptr cint): PyStr =
+  fmt"""
   ptr {(if p: 1 else: 2)}"""

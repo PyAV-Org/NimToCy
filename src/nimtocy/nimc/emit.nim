@@ -183,8 +183,6 @@ type
     lines: Table[string, seq[(string, int)]]
       ## where each line of a file Nim read is from (see `checkFiles`)
     sources: Table[string, seq[string]]   ## the text of those files
-    shifts*: Table[string, seq[int]]
-      ## the columns the checker added before each of those lines
     ruleErrors: seq[(string, int, int, string)]   ## see rules.nim
     fn: Fn
 

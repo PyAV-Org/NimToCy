@@ -1,2 +1,2 @@
-block_label.nim(4, 7) Error: no block named there is around this break
-block_label.nim(5, 11) Error: a block that is a value can't be left by `break`
+block_label.nim(4, 11) Error: a block that is a value can't be left by `break`
+block_label.nim(12, 7) Error: a block that is a value can't be left by `break`

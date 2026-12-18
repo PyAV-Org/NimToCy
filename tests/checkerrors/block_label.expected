@@ -1,0 +1,2 @@
+block_label.nim(5, 13) Error: undeclared identifier: 'there'
+block_label.nim(5, 7) Error: invalid control flow: there

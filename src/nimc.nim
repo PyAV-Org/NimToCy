@@ -141,7 +141,6 @@ proc main() =
       # (each file's error: one run reports those of all of them)
       stderr.writeLine e.msg
       failed = true
-  for (f, e) in emitters.mitems: e.shifts = res.shifts
   linkClasses(run)
   for (f, e) in emitters.mitems:
     try: analyze(e)
