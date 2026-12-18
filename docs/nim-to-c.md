@@ -1,7 +1,9 @@
 # Nim to C: design
 
 Status: done, 2026-12-16. Every stage below is built; see also the
-[Stage 0 findings](#stage-0-findings).
+[Stage 0 findings](#stage-0-findings). A follow-up, [Three targets, one
+C](#three-targets-one-c), later made nimc's one C serve 3.12's limited API
+and a free-threaded 3.14's full API too, not abi3t alone.
 
 ## Goal
 
@@ -300,6 +302,54 @@ Stage 0 lists them and picks one for each.
    which `nimble build` builds beside it, so PyAV's `scripts/nimtocy.sh`
    is as it was, and PyAV so built passes its tests (673 and 27 skipped).
    `cgen/` is gone; nimc keeps its runtime and its `.pxd` parser.
+
+## Three targets, one C
+
+PyAV drops Cython entirely, rather than shipping its abi3 and 3.14t wheels
+from Cython's own output as the "Two backends" plan above had it: one
+`name.c` now serves three targets (the README's "The C Back End" has the
+build commands and entry points):
+
+1. abi3t, as before: `Py_TARGET_ABI3T`, exporting `PyModExport_name`.
+2. `-DPy_LIMITED_API=0x030C0000` against 3.12's headers, run by 3.12, 3.13
+   and 3.14 (the GIL): a classic multi-phase module, `PyInit_name`.
+3. The full API, no limited macro, against a free-threaded 3.14's headers:
+   the same classic multi-phase module as target 2's.
+
+Picked by what the build defines; failing that, `<patchlevel.h>` first,
+then abi3t on 3.15's headers or later, the full API below.
+
+`runtime.h` shims what targets 2 and 3 lack that abi3t has (3.12's and
+3.13's headers are missing some of what 3.14's and later add): `static
+inline` functions and macros behind `__NTC_HAVE_313`/`__NTC_HAVE_314`
+(from `Py_LIMITED_API`'s own value on a limited build, or `PY_VERSION_HEX`
+otherwise), so the generated C calls the same names on every target.
+`Py_tp_vectorcall` (3.13+ in the limited API) is left off a type's slots
+below that: `C(args)` goes through `tp_new`/`tp_init` there, as it does
+with no `=cinit` anyway. Two bugs of 3.12's and 3.13's own
+`PyType_FromMetaclass` needed working around, found by building every
+test case (and PyAV) for target 2 and watching real Pythons run them,
+not by reading: a `Py_RELATIVE_OFFSET` `__weaklistoffset__`,
+`__dictoffset__` or `__vectorcalloffset__` is taken at face value, as
+`tp_weaklistoffset` (etc.) itself, with no offset added for where the
+class's own fields start — unlike an ordinary member's offset, which the
+same call does adjust; a bad write at `obj + that`, with no SystemError
+or other sign of it, once a weakref (etc.) is made. Patched by hand, on
+such a target, right before such a type is made (`runtime.h`'s
+`__ntc_fix_relative_member(s)`): the base's own basicsize added to the
+offset, `Py_RELATIVE_OFFSET` taken back off. Separately, a class with a
+`Py_RELATIVE_OFFSET` `__dictoffset__` raises a `SystemError` from
+`PyObject_GenericGetAttr` for any missing attribute while its instance
+dict is still unset; worked around, below 3.14 only (3.14 fixes both),
+with the function's own `tp_getattro`/`tp_setattro`, managing the dict by
+hand.
+
+`tests/tester.nim` builds every case (and PyAV) for all three targets now
+(`NIMTOCY_PYTHON_312`/`_313`/`_314`/`_314T`, each skipped with its Python
+missing), and PyAV's own tests pass on targets 2 and 3 too, with no
+failures (675 passed, 25 skipped on target 2; 664 passed, 36 skipped on
+target 3, the extra skips there only Pillow missing from that scratch
+venv) against abi3t's own 673 passed, 27 skipped.
 
 ## Stage 0 findings
 

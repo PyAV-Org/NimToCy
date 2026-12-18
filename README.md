@@ -3,7 +3,7 @@
 NimToCy turns Nim into Python extension modules. You write a `.nim` file, in Nim, typed and checked by Nim's own checker, and get a module that Python imports. There are two back ends:
 
 - **Cython** (the default): NimToCy writes Cython in pure-Python mode, `name.py` (the code, with `@cython.cfunc`, `cython.pointer[...]` and the like) and `name.pxd` (the C declarations: `cdef class` layouts, structs, enums, exported signatures), which Cython 3 compiles.
-- **nimc** (`--c`): NimToCy writes C itself, one self-contained `name.c` for Python 3.15's free-threaded stable ABI, `abi3t`, which Cython does not target. See [The C back end](#the-c-back-end).
+- **nimc** (`--c`): NimToCy writes C itself, one self-contained `name.c` that serves three targets: Python 3.15's free-threaded stable ABI (`abi3t`, which Cython does not target), 3.12's limited API (run by 3.12 through 3.14 with the GIL), and the full API of a free-threaded Python. See [The C back end](#the-c-back-end).
 
 Both build the same module from the same source; the test cases check the two against each other.
 
@@ -16,7 +16,7 @@ nimble build
 ./nimtocy examples/codec_context.nim          # writes codec_context.py/.pxd
 ./nimtocy --stdout examples/codec_context.nim # print instead
 ./nimtocy -o:build --cython src/*.nim         # also run `cython` on the output
-./nimtocy -o:build --c src/*.nim              # or write C without Cython, for Python 3.15's abi3t
+./nimtocy -o:build --c src/*.nim              # or write C without Cython, for abi3t, 3.12+ or a free-threaded Python
 ./nimtocy -o:generated -p:. av include        # whole trees: generated/av/..., generated/include/...
 ./nimtocy --check -p:examples examples/filters.nim  # type-check with `nim check`
 ./nimtocy --check:on -p:examples examples/*.nim     # translate and type-check
@@ -388,7 +388,13 @@ What the checker accepts beyond regular Nim:
 
 ## The C Back End
 
-Python 3.15 has a stable ABI for free-threaded builds, `abi3t` ([PEP 803](https://peps.python.org/pep-0803/)): one extension binary that every CPython from 3.15 on loads, with the GIL or without. Cython does not target it, so `--c` writes C for it with `nimc`, which `nimble build` builds beside `nimtocy`. nimc compiles the Nim itself, from the tree that Nim's own semantic pass types (see [docs/nim-to-c.md](docs/nim-to-c.md)):
+`--c` writes C with `nimc`, which `nimble build` builds beside `nimtocy`. nimc compiles the Nim itself, from the tree that Nim's own semantic pass types (see [docs/nim-to-c.md](docs/nim-to-c.md)). One `name.c` serves three targets, picked by what the build defines (and, failing that, by `<patchlevel.h>`'s version: `Py_TARGET_ABI3T` on 3.15's headers or later, the full API below):
+
+1. **abi3t**, Python 3.15's stable ABI for free-threaded builds ([PEP 803](https://peps.python.org/pep-0803/)): one binary that every CPython from 3.15 on loads, with the GIL or without.
+2. **The limited API of 3.12** (`-DPy_LIMITED_API=0x030C0000`), against 3.12's headers: one binary that 3.12, 3.13 and 3.14 (with the GIL) all load.
+3. **The full API**, no limited macro, against a free-threaded Python's headers (`Py_GIL_DISABLED`): one binary for that one build, as Cython's own non-limited modules are.
+
+Cython does not target abi3t, and these two others are no longer built from Cython's output either (3.12's limited API lacks some of what Cython 3's own does): nimc writes C that works, and about as fast, on all three.
 
 ```sh
 ./nimtocy --c -o:build pkg                 # build/pkg/**/name.py, name.pxd and name.c
@@ -396,9 +402,11 @@ cc -shared -fPIC -I"$(python3.15 -c 'import sysconfig; print(sysconfig.get_paths
    build/pkg/name.c -o build/pkg/name.abi3t.so   # macOS: add -undefined dynamic_lookup
 ```
 
-Give all the files of a project in one run: their modules call each other's procs. Each `name.c` is one self-contained file: it includes `Python.h` and the C headers the module names, and nothing of Cython's. It asks for the limited API of 3.15 (`Py_TARGET_ABI3T`), exports `PyModExport_name` ([PEP 793](https://peps.python.org/pep-0793/)) and declares that it needs no GIL. Link it with whatever C libraries the module wraps, and give the result the suffix `.abi3t.so` (`.pyd` on Windows).
+Give all the files of a project in one run: their modules call each other's procs. Each `name.c` is one self-contained file: it includes `Python.h` and the C headers the module names, and nothing of Cython's. Link it with whatever C libraries the module wraps. On abi3t it exports `PyModExport_name` ([PEP 793](https://peps.python.org/pep-0793/)) and declares that it needs no GIL, and the built file's suffix is `.abi3t.so` (`.pyd` on Windows); on the other two targets it is a classic multi-phase module (`PyInit_name` returning `PyModuleDef_Init(&def)`, with `Py_mod_exec`, and `Py_mod_multiple_interpreters`/`Py_mod_gil` slots where those macros exist), the suffix `.abi3.so` for target 2 (3.12's limited API) or the version's own (`.cpython-314t-darwin.so`, say) for target 3, as Cython's own modules are named. `NIMTOCY_NO_PYINIT_EXPORT`, defined at the build, keeps `PyInit_name` out of the binary's exported symbols on targets 2 and 3 (as Cython's own `CYTHON_NO_PYINIT_EXPORT` does), for linking many modules into one binary under a renamed entry point each, as PyAV's `setup.py` does for its bundle (`PyModExport_name` is kept unexported the same way, by `-D"PyMODEXPORT_FUNC=PySlot *"`, on abi3t).
 
-The module behaves as the one Cython builds from the translator's output: the same classes, functions, exceptions and C arithmetic, as the test cases check against both.
+The module behaves as the one Cython built would, and no slower: the same classes, functions, exceptions and C arithmetic, as the test cases check on all three targets (compiled once each, with strict warnings, and run against every available Python of the versions each targets).
+
+A handful of stable-ABI or free-threading APIs that 3.12's and 3.13's headers lack (`PyDict_GetItemRef`, `PyObject_GetOptionalAttr[String]`, `PyObject_HasAttrWithError`, `PyList_GetItemRef`, `PyIter_NextItem`, `PyUnicode_Equal`, the critical-section macros and `PyCriticalSection` itself, `%T`/`%N` in `PyErr_Format`) are shimmed in runtime.h as `static inline` functions or macros, behind version checks, so the generated C can call them unconditionally; a true free-threaded build's real ones are used instead where the target has them. `Py_tp_vectorcall` (3.13+ in the limited API) is left out of a type's slots below that, which still construct through `tp_new`/`tp_init`. Two real bugs in 3.12's and 3.13's own `PyType_FromMetaclass` are also worked around there: it takes a `Py_RELATIVE_OFFSET` `__weaklistoffset__`/`__dictoffset__`/`__vectorcalloffset__` at face value, with no offset added for where a class's own fields start (patched by hand before such a type is made); and a class with a `Py_RELATIVE_OFFSET` `__dictoffset__` raises a `SystemError` from `PyObject_GenericGetAttr` on any missing attribute while its instance dict is still unset (worked around with the class's own `tp_getattro`/`tp_setattro`, managing the dict itself, below 3.14, which fixes both).
 
 - `--directive:c_string_type=str --directive:c_string_encoding=utf8` are Cython's directives of those names: a `char *` becomes a `str`, and a `str` a `char *`.
 - As Cython does, each module has a `__test__` of the docstrings with examples, so doctest finds the examples of a class's properties.
@@ -438,6 +446,6 @@ tests/nimc/                the .pxd parser, on its own (`nim r tests/nimc/tpxd.n
 tests/bench/               nimc's C timed against Cython's
 ```
 
-`nimble test` checks the golden files and error messages, and runs the Nim checker over every example and case. If a Python with Cython is available (`NIMTOCY_PYTHON=/path/to/python`, default `python3`), it also compiles every generated module. For cases that have a `_check.py`, it builds an extension module and runs the check against it. It also compiles every case and example with nimc; with a C compiler and a Python 3.15 or later (`NIMTOCY_PYTHON_ABI3T`, else `python3.15t` and `python3.15`), it builds the test cases as `.abi3t.so` once and runs the checks with each of those Pythons. Last, it times `tests/bench/guard.nim` built by nimc and by Cython's abi3 build, in one process, with the first of those Pythons that has the GIL and Cython. It runs its programs as many at once as there are processors, builds nimc again only when a source of it changed, and stops if another tester is running, since they share build directories in the temp dir.
+`nimble test` checks the golden files and error messages, and runs the Nim checker over every example and case. If a Python with Cython is available (`NIMTOCY_PYTHON=/path/to/python`, default `python3`), it also compiles every generated module. For cases that have a `_check.py`, it builds an extension module and runs the check against it. It also compiles every case and example with nimc; with a C compiler and a Python 3.15 or later (`NIMTOCY_PYTHON_ABI3T`, else `python3.15t` and `python3.15`), it builds the test cases as `.abi3t.so` once and runs the checks with each of those Pythons. The same C is then built again for the other two targets, each skipped (with its own Python missing): `-DPy_LIMITED_API=0x030C0000` against a 3.12's headers (`NIMTOCY_PYTHON_312`, else `python3.12`; run by it, and by 3.13 and 3.14 too, `NIMTOCY_PYTHON_313`/`NIMTOCY_PYTHON_314`, when the GIL and found), and the full API against a free-threaded 3.14's headers (`NIMTOCY_PYTHON_314T`, else `python3.14t`). Last, it times `tests/bench/guard.nim` built by nimc and by Cython's abi3 build, in one process, with the first of those Pythons that has the GIL and Cython. It runs its programs as many at once as there are processors, builds nimc again only when a source of it changed, and stops if another tester is running, since they share build directories in the temp dir.
 
 The compiler's parser comes from the Nim sources. `config.nims` uses the running compiler's tree if it is complete. Otherwise (Homebrew ships it without `dist/`) it falls back to the nimble `nim` package of the same version (`nimble install nim@2.4.4`).
