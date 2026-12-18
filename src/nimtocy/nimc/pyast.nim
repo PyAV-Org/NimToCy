@@ -1,6 +1,5 @@
-## Syntax trees of what the translator writes: the pure-Python `.py` (as
-## Python's own `ast` module shapes it) and the `.pxd` declarations. The C
-## backend compiles these, so it reads exactly what Cython would.
+## Syntax trees of Cython's declarations (`.pxd`), as pxdparse.nim reads
+## them (shaped as Python's own `ast` module shapes Python's).
 
 type
   ExprKind* = enum

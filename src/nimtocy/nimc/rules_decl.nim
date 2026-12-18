@@ -357,7 +357,32 @@ proc checkDocTypes(e: var Emitter) =
       e.reportAt(file, line, 1, "the doc comment says `:type:" & written &
         "` but the return type is `" & ty & "`: they disagree about None")
 
+proc checkModuleNames(e: var Emitter) =
+  ## Python has one function of a name in a module, where Nim has
+  ## overloads: of two def or cpdef procs of one name (as Nim compares
+  ## names), the second would replace the first, to Python.
+  var seen: seq[PSym]
+  var at: Table[int, int]
+  var own: seq[PSym]
+  for s in e.symbols:
+    if s.kind notin {skProc, skFunc, skIterator} or not isDefLike(s) or
+        s.id in e.twinOf or e.homeFile(s) != e.ownFile or
+        selfClass(e.run, s) != nil:
+      continue
+    at[s.id] = e.srcLine(s.info)
+    own.add s
+  own.sort(proc (a, b: PSym): int = cmp(at[a.id], at[b.id]))
+  for s in own:
+    for m in seen:
+      if cmpIgnoreStyle(m.name.s, s.name.s) == 0:
+        e.report(s.ast, "a proc named " & s.name.s & " is already declared " &
+          "here, at line " & $at[m.id] & ", and a Python module has one " &
+          s.name.s & "; rename one")
+        break
+    seen.add s
+
 proc checkDeclRules(e: var Emitter) =
+  e.checkModuleNames()
   var d: DeclSources
   d.checkTypes(e)
   d.checkUnions(e)

@@ -1,7 +1,7 @@
 ## For `nimtocy --check` and nimc: `std/algorithm`'s procs of a Python
 ## object, which a module that imports `std/algorithm` has besides Nim's
 ## own of an `openArray` (a `seq` keeps those). Each has no body: nimc has
-## its C, and the translator its Python (see `stdProcs` in translate.nim).
+## its C.
 ## A sequence is any of Python's (a list, a tuple, a str); `sorted` and
 ## `reversed` take any iterable, as Python's do, and give a list.
 

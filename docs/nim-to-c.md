@@ -3,7 +3,11 @@
 Status: done, 2026-12-16. Every stage below is built; see also the
 [Stage 0 findings](#stage-0-findings). A follow-up, [Three targets, one
 C](#three-targets-one-c), later made nimc's one C serve 3.12's limited API
-and a free-threaded 3.14's full API too, not abi3t alone.
+and a free-threaded 3.14's full API too, not abi3t alone. Since 2026-12-18
+the Cython backend and `translate.nim` are gone: `imports.nim` finds what
+the files import, and NimToCy's rules beyond Nim's are nimc's own, checked
+on the typed tree (`nimc/rules*.nim`). Where this document says what "the
+translator" does, read it as the record of what nimc kept from it.
 
 ## Goal
 
@@ -103,7 +107,7 @@ backend (6.2k lines in `cgen/`) then reads the Cython back.
 | `raise` / `try` | Python exceptions, error labels (as today) |
 | `seq`-like `PyList` | a Python list; copy on assignment, unless moved (`sink`, last read) |
 | `div`, `mod` of C integers | C's `/`, `%`, unchecked (as `-d:danger`) |
-| generics, templates | instantiated by `sem`: one C function per instance |
+| generics, templates | templates expanded by `sem`; generic procs are not compiled yet (an error) |
 
 ## Semantics that change
 

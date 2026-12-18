@@ -2,7 +2,7 @@
 # `=destroy` and the GC (`ownCheckGc`), `{.noGcClear.}` and `=del`, and `var`
 # parameters that nimc can't pass.
 #
-# Most of what translate.nim checked here Nim's checker checks now (`lent`
+# Most of what NimToCy's translator checked here Nim's checker checks now (`lent`
 # and `sink` results and parameters, a `var` argument that is no variable,
 # `(a, b) = t` of an undeclared `b`), or nimc does as Nim does (a call of a
 # proc with a `var` parameter of a Python type anywhere, one variable

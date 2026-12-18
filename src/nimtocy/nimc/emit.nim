@@ -4518,8 +4518,8 @@ proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
     e.ln e.hoist(e.decl(s.typ, name, n), e.expr(value))
 
 
-# Copies. Nim's `seq` is a value, and so a `PyList` is, as the translator
-# has it (see `copied` in translate.nim): one read from a variable, a
+# Copies. Nim's `seq` is a value, and so a `PyList` is, as the README has
+# it ("A `seq` is a value"): one read from a variable, a
 # field, an item or a `lent` call is copied where it is stored, unless Nim
 # would move it, the proc's own variable read for the last time.
 

@@ -16,7 +16,7 @@ nimble build
 nimble test
 ```
 
-Translate a project in one run, by naming its files or directories together: the modules they import are then read once, and one run reports every file's errors. `-p:DIR` adds a search path (to find `libav.nim`, say). An output file whose content would not change is not rewritten, so the C compiler rebuilds only what did change. The results of compile-time evaluation (`when`, `{.compileTime.}`) are kept in the temp dir between runs; `NIMTOCY_NO_CACHE=1` turns that off.
+Translate a project in one run, by naming its files or directories together: the modules they import are then read once, and one run reports every file's errors. `-p:DIR` adds a search path (to find `libav.nim`, say). An output file whose content would not change is not rewritten, so the C compiler rebuilds only what did change.
 
 ## Example
 
@@ -107,12 +107,12 @@ Python's comprehensions (`[x for x in xs]`) are not Nim syntax: write the loop. 
 
 A Python module can't express everything a Nim module can. These work, but differently from regular Nim, or only in a narrower form:
 
-- **One proc per name:** a Python module has one function of each name. Procs of one name may be imported from different modules, and a call goes to the one whose first parameter is nearest the argument's class, but two procs of one name in one module are an error. So are two names that differ only in case or `_`, which Nim treats as one.
+- **One Python function per name:** a Python module has one function of each name, so two `{.def.}` or `{.cpdef.}` procs of one name in one module are an error, and so are two names that differ only in case or `_`, which Nim treats as one. C procs overload as in Nim.
 - **`C(x)` of a class:** where `x` is of a class that `C` derives from, or one that derives from `C`, it is Nim's conversion, the object itself, not a call of the class: `Base(sub)` is `sub`, and `Sub(base)` checks that the object is a `Sub` (TypeError if not; `nil` passes). Any other `C(x)` calls the class, as Python does.
-- **Only `method` dispatches:** a `method` is a vtable slot in its class, which a subclass overrides. A `proc` of a class is a plain function of the module, and a `proc` named like a method of the class or its base is an error.
-- **Default arguments** must be constants, conversions of constants (`cint(3)`) or `seq`s of them (`@[]`, `@[1, 2]`). Python makes a default once, when the function is defined, and Nim at each call, so a default that calls a proc or makes an object, list, dict, set or bytearray is an error: make the value in the body.
-- **Templates and compile-time procs** are not emitted: a `{.compileTime.}` proc's calls, and a template's whose arguments are all `static`, are replaced by their values. Other templates are errors.
-- **`var` parameters of Python types** (`acc: var PyObject`) need a C proc (not `{.def.}`): the body reads and writes `acc[]` through a pointer, and callers must pass a variable, which changes as the proc runs. Python callers can't pass a variable, so `var` on a `{.def.}` or `{.cpdef.}` proc is an error.
+- **Only `method` dispatches:** a `method` is a vtable slot in its class, which a subclass overrides. A `proc` of a class is a plain function of the module, which Nim picks by the declared type of its argument, not by the object's class.
+- **Default arguments** are made at each call, as in Nim, not once as Python makes them. A `{.def.}` proc's default that needs a temporary (a call that may raise, a new object) is not compiled yet: make the value in the body.
+- **Templates, macros and converters** are Nim's, expanded before nimc compiles the module, and a `{.compileTime.}` proc runs when compiling. Generic procs are not compiled yet.
+- **`var` parameters of Python types** (`acc: var PyObject`) need a C proc (not `{.def.}`): the body reads and writes `acc[]` through a pointer, and callers must pass a variable, which changes as the proc runs. Python callers can't pass a variable, so `var` on a `{.def.}` or `{.cpdef.}` proc is an error, and so is `var` of a Python type on a `method` or an iterator, or `var` of a C array.
 - **`cpuEndian`** is read from Python's `PY_BIG_ENDIAN` where the C compiler runs, not folded to the translating machine's byte order.
 - **`isMainModule` is false:** an extension module is imported.
 - **Closures** are Nim's: a proc keeps the variables its closures read in an environment it and they share.
@@ -124,9 +124,9 @@ Some code that Nim compiles is an error, because its answer is already known or 
 - A comparison whose answer the types decide, such as `s == 3` of a `str`, `u < 0` of an unsigned `u`, or `x == nil` of a C number.
 - A negative literal index, `x[-1]`, on a list, str or C array.
 - `` `=del` `` without a key on a class (a `ref object`, not a `{.pyclass.}`): use `=destroy` instead.
-- `declared` and `compiles` in a `when`, whose evaluation doesn't see the module's other declarations.
+- A `when` condition that is no `bool`, such as a number or a string.
 
-Not supported yet: `mitems` and `mpairs`, a `seq` field or a module's `seq`, a `seq` that a closure shares, comprehension syntax, and Nim's other hooks.
+Not supported yet: `mitems` and `mpairs` of a `seq`, a `seq` field or a module's `seq`, a `seq` that a closure shares, generic procs, a class made with its fields named (`C(f: v)`), comprehension syntax, and Nim's other hooks.
 
 ## Reference
 
@@ -169,9 +169,9 @@ Not supported yet: `mitems` and `mpairs`, a `seq` field or a module's `seq`, a `
 | `{.inline.}`, `{.nogil.}`, `{.raises: [].}` | An inline C function; one that runs without the GIL; one that raises nothing, so its callers check no error |
 | `method m(self: C, ...)` | A vtable slot of class `C`; see [Python-level constructs](#python-level-constructs) for how methods map. |
 | `let PyDunderAll = [...]` | `__all__ = [...]` |
-| `` `=x` ``, `x` one of Python's special names (its data model's methods, and attributes such as `name`, `qualname`, `module`, `doc`, `dict`, `mro`) | `__x__`. `` x.`=name` `` is `x.__name__`; ``proc `=lt`(self: C; other: auto): bool`` is `__lt__(self, other)`, a Python method without `{.def.}`; ``proc `=new`(cls: typedesc[C]; ...)`` is `__new__(cls, ...)`; a field `` `=weakref`: PyObject `` makes a class weakly referenceable. Python's spelling is kept (`=class_getitem`), and any other `` `=x` `` is an error. For a name of your own, or for `__copy__` and `__deepcopy__`, give the proc `{.exportc: "__x__".}`. |
+| `` `=x` ``, `x` one of Python's special names (its data model's methods, and attributes such as `name`, `qualname`, `module`, `doc`, `dict`, `mro`) | `__x__`. `` x.`=name` `` is `x.__name__`; ``proc `=lt`(self: C; other: auto): bool`` is `__lt__(self, other)`, a Python method without `{.def.}`; ``proc `=new`(cls: typedesc[C]; ...)`` is `__new__(cls, ...)`; a field `` `=weakref`: PyObject `` makes a class weakly referenceable. Python's spelling is kept (`=class_getitem`, not `=classGetitem`), and any other `` `=x` `` is `__x__` too, but Nim's own hooks (`=copy`, `=sink`, `=dup`, `=wasMoved`), which are errors. |
 | `proc f(...): T {.compileTime.}` | Not emitted. The proc is plain Nim, run by `nim` when translating; each call `f(args)` is replaced by its result (a number, bool or string literal). |
-| `template f*(a, b: static[T]): R = ...` | Not emitted, as a `{.compileTime.}` proc: each call is a constant, which `nim` computes when translating, e.g. `MKTAG('a', 'v', 'c', '1')` becomes `828601953`. Another module can import both, unqualified or as `m.f(...)`. Other templates are errors. |
+| `template`, `macro`, `converter` | Not emitted: Nim expands them where they are used. A template whose arguments are all `static` gives a constant, e.g. `MKTAG('a', 'v', 'c', '1')` is `828601953`. |
 | `x.className`, `x.classModule` | `x.__class__.__name__`, `x.__class__.__module__` |
 | On a class: `` `$` ``, `len`, `` `[]` ``, `` `[]=` ``, `` `=del`(self, key) ``, `contains`, `iterator items`, ``proc `=getbuffer`(self: C; view: ptr Py_buffer; flags: cint)``, ``proc `=releasebuffer`(self: C; view: ptr Py_buffer)`` | `__str__`, `__len__`, `__getitem__`, `__setitem__`, `__delitem__`, `__contains__`, `__iter__`, and the buffer protocol's `__getbuffer__`, `__releasebuffer__` |
 | `proc f(...): T {.def.}` | `T` converted to Python on return, when it is a C type |
@@ -181,7 +181,7 @@ Not supported yet: `mitems` and `mpairs`, a `seq` field or a module's `seq`, a `
 | ``proc `=del`(self: C)`` | An error on a class (a `ref object`): free resources in `=destroy` instead. On a `{.pyclass.}` it is `__del__`; with a key, `` `=del`(self, key) `` is `__delitem__`. |
 | `result` | Declared with Nim's zero value (`0`, `NULL`, an empty list/dict/set/string, else `None`) and returned at the end. |
 | Trailing expression, also inside `if`/`case` | Returned |
-| Default arguments | Only a constant, a conversion (`cint(3)`) or a `seq` of constants (`@[]`, `@[1, 2]`, a value no call can change); see [Nim that takes another shape](#nim-that-takes-another-shape). |
+| Default arguments | Made at each call, as in Nim; see [Nim that takes another shape](#nim-that-takes-another-shape). |
 | `{.raises: [...].}` | Checked, as in Nim: a proc may raise only what it lists. A call into Python, a Python value's truth, iterating or unpacking one, and taking one as a C type may each raise `Exception`. An override may raise only what the method it overrides allows. An imported C function reports an exception only through an error value (`{.exceptval: v.}`), or declares `{.raises: [].}`. |
 
 ### Statements and Expressions
@@ -202,16 +202,16 @@ Not supported yet: `mitems` and `mpairs`, a `seq` field or a module's `seq`, a `
 - **`sink` and `lent`:** a `sink T` parameter is the proc's own, which it may change; callers copy into it unless their last read moves it (Python callers pass their own). A `lent T` result is the location itself, not a copy: as in Nim, one reached from the first parameter or a global, or through a class instance (`self.items`). A caller that stores it copies it; one that only reads it (`len(b.items())`) doesn't.
 - **Dicts and sets are references,** as lists are: `PyDict`, `PySet`, their `Of` forms and `PyKwargs` are Nim's `TableRef` and `ref HashSet`, never copied, as in Python: a getter that returns a field's dict hands the caller that dict (`container.metadata["title"] = ...`). `Table`, `OrderedTable` and `HashSet` become the same `dict` and `set`, so they are references too; copy one with `PyDict(d)` or `PySet(s)` where Nim would.
 - **Conditions:** as in Nim, a C pointer or a class instance is not a `bool`: test it with `== nil` or `!= nil`. A Python value (`PyObject`, `PyList`, `PyStr`, ...) keeps Python's truthiness, so `if xs:` tests for an empty list. Where a class has `=bool` or `len`, which Python's truth test would call, call it yourself.
-- **`var` parameters:** a C proc (or an imported C function) may take `x: var T` of a C type, passed by reference as Nim does: a pointer that the body reads and writes. The argument must be a variable that may be changed. A module's C proc may also take `var` of a Python type (`acc: var PyObject`, `b: var Box`), given a variable or a field, as a `PyObject **`. Python callers can't pass a variable, so `var` on a def or cpdef proc is an error.
+- **`var` parameters:** a C proc (or an imported C function) may take `x: var T` of a C type, passed by reference as Nim does: a pointer that the body reads and writes. The argument must be a variable that may be changed. A module's C proc may also take `var` of a Python type (`acc: var PyObject`, `b: var Box`), given a variable or a field, as a `PyObject **`. Python callers can't pass a variable, so `var` on a def or cpdef proc is an error. A `method`'s or an iterator's `var` of a Python type, and a `var` C array, are errors too.
 - **Discarding:** as in Nim, a value may not be thrown away silently. A call or expression used as a statement is an error when it has a value; write `discard f(x)`, or mark the proc `{.discardable.}` when callers usually ignore its result (an error-checking helper, say). Only what NimToCy can type is checked: a call into Python (an untyped or `auto` callee) is not.
 - **Comparisons the types decide:** a comparison whose answer the types already give is an error. That covers `==`/`!=` of values that are never equal: a `str` with a number, `bytes`, a `list` or another builtin (`s == 3`), two of Python's unlike builtins (`list` and `dict`), two unlike enums, an enum or C number with a `str`, a pointer with a Python object, and two `{.final.}` classes without `=eq` when neither derives from the other. It also covers `nil` compared with a value that is never nil: a C number, `bool` or enum, or a parameter of `PyStr`, `PyList` and the like (a field, or a variable declared without a value, may hold None). An integer compared with a literal it can never reach is an error too: `u == -1` or `u < 0` of an unsigned `u`, `i == 300` of an `int8`. And so is `c of Dog` when `c` is a `Cat` and neither class derives from the other (a class has one base). A class that is not final, or that defines `=eq`, may equal anything.
 - **Limits:** `high(T)` and `low(T)` of an integer type are C's names for them: `high(int32)` is `INT32_MAX`, `low(cint)` is `INT_MIN`, `high(int)` is `PTRDIFF_MAX` (a `Py_ssize_t`), and `low` of an unsigned type is `0`.
-- **Loops:** `for i in a..b`, `a..<b`, `countup` and `countdown` count with a C integer. `for i, x in xs` and `xs.pairs` are Nim's `pairs`: a class's own `pairs` iterator, a dict's items, and of a list, tuple, `str`, `bytes`, `bytearray` or C array, a C integer index with each item. Python's `enumerate` is not declared, as Nim has none: `for i, x in xs` is it. Two loop variables over a value of unknown type unpack its items, as in Python. `mitems` and `mpairs` are unsupported.
-- **Indexing:** `x[a..b]`, `x[a..<b]`, `x[a..^1]` and `x[^1]` are slices and indexes. As in Nim, `^1` is the last item and `^0` is out of bounds. In a C array of `N`, `a[^k]` is `a[N - k]`; a pointer has no end to count from. A negative literal index, `x[-1]`, is an error on a list, tuple, `str`, `bytes`, `bytearray`, C array or memoryview, where Python would count from the end but Nim would fail. It is still allowed on a pointer (C pointer arithmetic) and on a dict or other Python object, where it may be a key.
-- **`when`:** the branch Nim would compile is chosen when translating, and only it is compiled, in statements, expressions, object fields and at module level (where a branch may declare procs and types). A condition may use `defined(X)` (set with `-d:X`, as with `nim`; platform symbols such as `posix` are the host's), the module's consts and `{.compileTime.}` procs, and `isMainModule`, which is false (an extension module is imported). `declared` and `compiles` are errors: the evaluation does not see the module's other declarations.
+- **Loops:** `for i in a..b`, `a..<b`, `countup` and `countdown` count with a C integer. `for i, x in xs` and `xs.pairs` are Nim's `pairs`: a class's own `pairs` iterator, a dict's items, and of a list, tuple, `str`, `bytes`, `bytearray` or C array, a C integer index with each item. Python's `enumerate` is not declared, as Nim has none: `for i, x in xs` is it. Two loop variables over a value of unknown type unpack its items, as in Python. `mitems` and `mpairs` work over a C array, not yet over a `seq`.
+- **Indexing:** `x[a..b]`, `x[a..<b]`, `x[a..^1]` and `x[^1]` are slices and indexes. As in Nim, `^1` is the last item and `^0` is out of bounds. In a C array of `N`, `a[^k]` is `a[N - k]`; a pointer has no end to count from, so `p[^1]` is an error. A negative literal index, `x[-1]`, is an error on a list, tuple, `str`, `bytes`, `bytearray`, C array or memoryview, where Python would count from the end but Nim would fail. It is still allowed on a pointer (C pointer arithmetic) and on a dict or other Python object, where it may be a key.
+- **`when`:** the branch Nim would compile is chosen when translating, and only it is compiled, in statements, expressions, object fields and at module level (where a branch may declare procs and types). A condition may use `defined(X)` (set with `-d:X`, as with `nim`; platform symbols such as `posix` are the host's), the module's consts and `{.compileTime.}` procs, and `isMainModule`, which is false (an extension module is imported). `declared` and `compiles` are Nim's. A condition that is no `bool` (a number, a string, arithmetic) is an error.
 - **Computed when translating:** a `const` whose value calls Nim's procs (`const primes = sorted([7, 2, 5, 3])`, `"b a".split(' ').sorted`) is computed by `nim`, as Nim computes it when compiling, and written as its value. So is `static(e)`. A `static:` block, at module level or in a proc, runs when translating: a failed `doAssert` is an error, and what it echoes is shown. A value Nim computes is a number, bool, string or character, or a seq, array or tuple of them. A const that holds a Python literal (`["b", "a"]`, a list of strs, or tuples) is a Python object, made when the module is imported; one made with a call is an error: use `let`.
 - **`cpuEndian`:** unlike other consts, Nim folds it to the byte order of the host that is translating, which may differ from the one that later builds the C. So it (and a comparison with `bigEndian`/`littleEndian`) is read instead from Python's own `PY_BIG_ENDIAN` (`Python.h`), decided where the C compiler runs.
-- **Overloads:** Nim picks among procs of one name by their arguments; a Python module has one name per function. Procs of one name from different modules may be imported (or one declared locally), and a call goes to the one whose first parameter is nearest the argument's class. Two procs of one name in one module are an error, and so are two methods of one name in one class (Python keeps only the last), including names that differ only in case or `_`, which Nim treats as one. A property's setter `` `x=` `` may share its getter's name.
+- **Overloads:** Nim picks among procs of one name by their arguments, as in Nim; but a Python module has one name per function, so two def or cpdef procs of one name in one module are an error, and so are two Python methods of one name in one class (Python keeps only the last), including names that differ only in case or `_`, which Nim treats as one. A property's setter `` `x=` `` may share its getter's name.
 
 A name that Nim can't tell apart from another (`py_result`/`pyResult`, or `result`) must be spelled differently in the Nim source.
 
@@ -236,10 +236,10 @@ Two ways out: test the field for `nil` first, or mark the class `{.noGcClear.}`,
 | Nim | Python |
 |---|---|
 | `method m(self: C; ...) {.base.}`, where `C` is a class of the module | a slot in `C`'s vtable: a subclass overrides it with `method m(self: D; ...)`. With `{.cpdef.}`, Python can call it too. |
-| `proc m(self: C; ...)` | a plain C function of the module, called as `m(x)` or `x.m()`. Only `method` makes a vtable entry: a cpdef `proc` of `C` is an error, and so is a `proc` named like a method of `C` or its base. |
+| `proc m(self: C; ...)` | a plain C function of the module, called as `m(x)` or `x.m()`, which Nim picks by the argument's declared type. Only `method` makes a vtable entry. A cpdef `proc` of `C` is a Python method of `C` too. |
 | `proc m(self: C; ...) {.def.}` | a Python method of `C`. Nim's calls (`x.m()`, `m(x)`, on `x` of a class) call its C body directly: as in Nim, only `method` dispatches dynamically, so a Python subclass's `m` is Python's to call. A subclass's `proc m {.def.}` is an error (Nim's calls through `C` would run `C`'s): declare both with `method`. Named arguments are passed in the parameters' order, as Nim evaluates them. |
 | `proc p(self: C): T {.def, property.}`, ``proc `p=`(self: C; v: T) {.def.}`` | a Python property of `C`; Nim's reads of `x.p` and assignments to it call its C getter and setter directly. A subclass's property of the same name is an error: have `C`'s call a `method` that the subclass overrides. |
-| `{.property.}`, special methods (`=init`, `$`, `len`, ...) | a Python method of `C`, written with `proc`; a special method declared with `method` is an error, since Python, not a vtable, dispatches it. |
+| `{.property.}`, special methods (`=init`, `$`, `len`, ...) | a Python method of `C`, which Python, not a vtable, dispatches (a special method declared with `method` is one too). |
 | `proc f(_: typedesc[C])`, called `C.f()`; `proc f(cls: typedesc[C]) {.classmethod.}` | a static method; a class method, whose `cls` is the class it is called on (maybe a subclass). `=init_subclass` and `=class_getitem` are class methods without the pragma, and `=new` takes `cls` with none, as in Python. |
 | `type P {.pyclass.} = ref object of B` (or `{.bases: [A, B].}`) | a plain Python `class`; fields with defaults are class attributes. With no base, decorator or `__init__` of its own, an `__init__` taking the other fields is generated. |
 | `{.exceptval: v.}`, `{.exceptvalCheck: v.}`, `{.final.}` | a C function that returns `v` on error (always, or where `PyErr_Occurred` says so); a class that can't be subclassed |
@@ -299,13 +299,13 @@ The Nim checker doesn't model the GIL: code without it must not touch Python obj
 - the NimToCy pragmas (`cpdef`, `def`, `readonly`, `public`, `nogil`, `withGil`, `property`, `pyclass`, `exceptval`, ...) and helper types (`OrNone`, `PyListOf`, `KwOnly`, ...);
 - the GIL blocks.
 
-The checker catches mistakes the translator alone can't, such as wrong argument types, misspelled fields, missing arguments to C functions and undeclared names (see `tests/checkerrors/`). The translator itself works from the parsed syntax tree.
+The checker catches Nim's mistakes, such as wrong argument types, misspelled fields, missing arguments to C functions and undeclared names (see `tests/checkerrors/`). NimToCy's own rules (see [How it differs](#how-it-differs-from-regular-nim)) are nimc's, on the tree Nim typed, once the checker has passed (see `tests/errors/`).
 
 `--check:on` translates and checks in the same run, and writes nothing for a file the checker finds an error in. Either way, all the files of a run are checked by one `nim check`, which reads each module once, and a check that passed isn't run again until a file, an option or the Nim compiler changes.
 
 What the checker accepts beyond regular Nim:
 
-- **Reading the source:** the checker reads each module as its imports, its types in one type section, a forward declaration of each proc, then the rest (with Nim's experimental `codeReordering`), so declarations can come in any order, as they can for the translator. A file that another one `include`s is checked as part of that one. Where the checker rewrites a line (as for `CPyClass`), columns after that point are off by what it added. `NIMTOCY_KEEP_CHECK=1` leaves the files Nim read in the temp dir, with `nim-command.txt` and `nim-output.txt`.
+- **Reading the source:** the checker reads each module as its imports, its types in one type section, a forward declaration of each proc, then the rest (with Nim's experimental `codeReordering`), so declarations can come in any order. A file that another one `include`s is checked as part of that one. Where the checker rewrites a line (as for `CPyClass`), columns after that point are off by what it added. `NIMTOCY_KEEP_CHECK=1` leaves the files Nim read in the temp dir, with `nim-command.txt` and `nim-output.txt`.
 - **Cython's modules:** `libc/...` and `cpython/...` have no `.nim` file. The checker gets declarations for the common ones from [`src/nimtocy/stubs/`](src/nimtocy/stubs).
 - **Modules that import each other** are read as one module, and each message is reported at the line of the file it is from. So within a cycle, a name that one module doesn't export is visible to the others, two of them can't declare a type or variable of one name, and a class of another that a file names without importing it is still undeclared. A name that two of them each keep to themselves gets a name of its own in each (`cinitSentinelIn3`).
 - **Names:** `import m as name` gives only `name.x`, so a module's names do not clash with what a `from ... import` gives; a module may import from itself; an `{.anonymous.}` enum's name may be used again in another file; and `` `_ Name` `` is a name like any other.
@@ -360,8 +360,7 @@ The APIs that 3.12's and 3.13's headers lack (`PyDict_GetItemRef`, `PyObject_Get
 ```
 src/nimtocy.nim            CLI
 src/nimtocy/parse.nim      wrapper over compiler/parser
-src/nimtocy/types.nim      Cython type model (still used internally: see below)
-src/nimtocy/translate.nim  finds a file's imports and reports its errors
+src/nimtocy/imports.nim    finds what a run's files import, for the checker
 src/nimtocy/check.nim      `--check`: runs `nim check` with cy.nim
 src/nimtocy/cy.nim         declarations for the Nim checker (embedded)
 src/nimtocy/cytypes.nim    Python's object and exception types, for cy.nim
@@ -369,25 +368,19 @@ src/nimtocy/stubs/         Cython's libc/ and cpython/ modules, for the checker 
 src/nimc.nim               `nimc`: Nim to C (docs/nim-to-c.md)
 src/nimtocy/nimc/          its front end (Nim's semantic pass) and its C
   emit.nim, classes.nim      code generation, of procs and of classes
+  rules.nim, rules_*.nim     NimToCy's rules beyond Nim's, on the typed tree
   stdpxd.nim, pxdparse.nim   Cython's libc/ and cpython/ modules, as C declarations
   runtime.h                  the C that every generated file starts with (embedded)
 tools/cy2nim.py            one-time converter: pure-Python-mode Cython (.py + .pxd) -> .nim
 tools/cycompare.py         compares a port's generated .py with the Cython it replaced
 examples/                  codec-context and GIL examples, libav bindings in Nim
 tests/cases/               feature tests (+ *_check.py behavior checks)
-tests/errors/              translator error-reporting tests
+tests/errors/              the errors of NimToCy's rules, as nimc reports them
 tests/checkerrors/         mistakes `--check` must catch
 tests/nimc/                the .pxd parser, on its own (`nim r tests/nimc/tpxd.nim`)
 tests/bench/               nimc's C, timed
 ```
 
-`translate.nim` still generates Cython-style `.py`/`.pxd` text internally (the
-code the Cython backend used to write), but nothing reads or writes it now:
-`nimc` only uses `translate()` to find a file's imports and to report
-translation errors, which still define what NimToCy accepts beyond regular
-Nim. Replacing that code generation with something nimc can use directly is
-future work.
-
-`nimble test` checks the error messages and runs the Nim checker over every example and case. It compiles every case and example with nimc; with a C compiler and a Python 3.15 or later (`NIMTOCY_PYTHON_ABI3T`, else `python3.15t` and `python3.15`), it builds the test cases as `.abi3t.so` once and runs the checks with each of those Pythons. The same C is then built again for the other two targets, each skipped when its Python is missing: `-DPy_LIMITED_API=0x030C0000` against a 3.12's headers (`NIMTOCY_PYTHON_312`, else `python3.12`; run by it, and by 3.13 and 3.14 too, `NIMTOCY_PYTHON_313`/`NIMTOCY_PYTHON_314`, when found), and the full API against a free-threaded 3.14's headers (`NIMTOCY_PYTHON_314T`, else `python3.14t`). Last, it times `tests/bench/guard.nim` built by nimc, with the first of those Pythons that has the GIL, and prints the table. It runs its programs as many at once as there are processors, builds nimc again only when a source of it changed, and stops if another tester is running, since they share build directories in the temp dir.
+`nimble test` runs the Nim checker over every example and case, and nimc over each of `tests/errors`, whose messages must be those expected. It compiles every case and example with nimc; with a C compiler and a Python 3.15 or later (`NIMTOCY_PYTHON_ABI3T`, else `python3.15t` and `python3.15`), it builds the test cases as `.abi3t.so` once and runs the checks with each of those Pythons. The same C is then built again for the other two targets, each skipped when its Python is missing: `-DPy_LIMITED_API=0x030C0000` against a 3.12's headers (`NIMTOCY_PYTHON_312`, else `python3.12`; run by it, and by 3.13 and 3.14 too, `NIMTOCY_PYTHON_313`/`NIMTOCY_PYTHON_314`, when found), and the full API against a free-threaded 3.14's headers (`NIMTOCY_PYTHON_314T`, else `python3.14t`) and a GIL 3.14's (`NIMTOCY_PYTHON_314`, else `python3.14`). Last, it times `tests/bench/guard.nim` built by nimc, with the first of those Pythons that has the GIL, and prints the table. It runs its programs as many at once as there are processors, builds nimc again only when a source of it changed, and stops if another tester is running, since they share build directories in the temp dir.
 
 The compiler's parser comes from the Nim sources. `config.nims` uses the running compiler's tree if it is complete. Otherwise (Homebrew ships it without `dist/`) it falls back to the nimble `nim` package of the same version (`nimble install nim@2.4.4`).

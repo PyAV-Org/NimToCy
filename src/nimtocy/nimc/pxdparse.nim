@@ -1,8 +1,6 @@
-## A tokenizer and parser for the `.pxd` files the translator writes:
-## Cython declarations, covering every form `translate.nim`'s `pxdSignature`,
-## `externProcDecl`, `externTypeDecl`, `externBlocks`, `pxdType`,
-## `enumItems`, `structFields` and `types.cDecl` emit. Builds the tree
-## `pyast.nim` declares.
+## A tokenizer and parser for Cython declarations (`.pxd`): those of
+## Cython's own `libc` and `cpython` modules that stdpxd.nim has, as C
+## declarations. Builds the tree `pyast.nim` declares.
 import std/[strutils, sets, sequtils]
 import pyast
 export pyast
@@ -265,9 +263,8 @@ proc captureSimpleValue(p: var Parser): string =
       result.add p.expectName()
 
 proc dedentDoc(raw: string): string =
-  ## Recovers a docstring/verbatim block's original text: the translator
-  ## indents every non-blank line it writes by 4 spaces (see
-  ## `externBlocks`/`pxdType` in translate.nim).
+  ## Recovers a docstring/verbatim block's original text, whose every
+  ## non-blank line is indented by 4 spaces.
   let lines = raw.splitLines()
   var outLines: seq[string]
   for i, line in lines:

@@ -1,0 +1,2 @@
+hooks_nim.nim(6, 1) Error: signature for '=copy' must be proc[T: object](x: var T; y: T)
+hooks_nim.nim(7, 1) Error: signature for '=sink' must be proc[T: object](x: var T; y: T)

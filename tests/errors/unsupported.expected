@@ -1,9 +1,2 @@
-unsupported.nim(6, 1) Error: a cpdef proc cannot return a C pointer/array
-unsupported.nim(6, 1) Error: a proc named f is already declared or imported here, and a Python module has one f; rename one
-unsupported.nim(6, 1) Error: parameter 'p' has a C pointer/array type, but cpdef procs are callable from Python; make the proc cdef (drop {.cpdef.})
-unsupported.nim(9, 14) Error: this value is discarded; `return` it, or give the proc a return type other than `auto` so its last expression is returned
-unsupported.nim(9, 22) Error: this value is discarded; `return` it, or give the proc a return type other than `auto` so its last expression is returned
-unsupported.nim(12, 6) Error: a declaration inside an expression declares one name with a value, then gives the expression: `(var x = value; x != nil)`
-unsupported.nim(18, 1) Error: a cpdef proc of class Shape is a method in its vtable; declare it with `method`
-unsupported.nim(23, 1) Error: a proc named grow is already declared or imported here, and a Python module has one grow; rename one, or make it a `method`
-unsupported.nim(25, 15) Error: a `var` parameter needs a cdef proc: Python callers cannot pass a variable by reference
+unsupported.nim(6, 1) Error: a proc named show is already declared here, at line 5, and a Python module has one show; rename one
+unsupported.nim(8, 15) Error: a `var` parameter needs a cdef proc: Python callers cannot pass a variable by reference
