@@ -480,7 +480,7 @@ proc isMarker(t: PType): bool =
   t.skipTypes({tyGenericInst, tyAlias}).kind == tyObject and
     typeToString(t) in ["KwOnly", "PosOnly"]
 
-const builtinNames = {"PyList": "list", "PyListOf": "list", "PyDict": "dict",
+const builtinNames = {"PyStr": "str", "PyList": "list", "PyListOf": "list", "PyDict": "dict",
   "PyDictOf": "dict", "PyKwargs": "dict", "PyTuple": "tuple",
   "PyTupleOf": "tuple", "PySet": "set", "PySetOf": "set",
   "PyBytes": "bytes"}.toTable
@@ -496,7 +496,10 @@ proc builtinOf(t: PType): string =
   if s.kind == tyVarargs: return "tuple"
   var name = typeToString(t.skipTypes({tyVar, tyLent, tySink}))
   name = name.split('[')[0]
-  builtinNames.getOrDefault(name, "")
+  result = builtinNames.getOrDefault(name, "")
+  if result.len == 0 and s.kind == tyRef and s.elementType != nil and
+      s.elementType.sym != nil and s.elementType.sym.name.s == "PyStr:ObjectType":
+    result = "str"   # (`PyStr` by another name, as the checker gives a branch's type)
 
 proc typeObj(b: string): string = "(PyObject *)&" & builtinTypes[b]
 
@@ -953,6 +956,7 @@ proc stmt(e: var Emitter; n: PNode)
 proc varArg(n: PNode; i: int): PNode
 proc stored(e: var Emitter; value: PNode; dest: PType): string
 proc assignInto(e: var Emitter; dst: string; t: PType; src: PNode)
+proc assignValue(e: var Emitter; dst: string; t: PType; src: PNode)
 
 proc box(e: var Emitter; t: PType; c: string; n: PNode): string
 proc setText(e: var Emitter; n: PNode): string
@@ -1143,6 +1147,10 @@ proc ucs4(e: Emitter; x: PNode): bool =
   if x.kind == nkSym: return x.sym.id in e.fn.ucs4
   if x.kind == nkBracketExpr:
     return x.len == 2 and isPy(x[0].typ) and builtinOf(x[0].typ) == "str"
+  if x.kind in nkCallKinds and x.len == 3 and x[0].kind == nkSym and
+      x[0].sym.name.s == "[]" and fromCy(x[0].sym) and builtinOf(x[1].typ) == "str" and
+      x.typ != nil and x.typ.skipTypes(abstractRange).kind == tyChar:
+    return true   # (cy.nim's `s[i]` of a `PyStr`)
   x.kind in nkCallKinds and x.len == 2 and x[0].kind == nkSym and
     isAsciiCase(x[0].sym) and e.ucs4(x[1])
 
@@ -2928,6 +2936,29 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
   if s.name.s == "yieldFrom":
     e.yieldFrom(n)
     return ""
+  if n.len >= 2 and builtinOf(n[1].typ) == "str" and
+      s.name.s in ["high", "[]", "cmp", "contains"]:
+    # (cy.nim's of a `PyStr`: Python's, as the translator writes them)
+    case s.name.s
+    of "high":
+      let t = e.cVar("Py_ssize_t")
+      e.ln t & " = PyUnicode_GetLength(" & e.obj(n[1]) & ");"
+      e.chk(t & " < 0", n)
+      return "(" & t & " - 1)"
+    of "[]":
+      if n.len == 3 and not isPy(n.typ): return e.strAt(n[1], n[2], n)
+      if n.len == 3:
+        let r = e.cSlice(n[1], n[2])
+        if r.len > 0: return r
+        return e.objTmp("PyObject_GetItem(" & e.obj(n[1]) & ", " & e.indexKey(n[2]) & ")", n)
+    of "cmp":
+      let r = e.cVar("int")
+      e.ln r & " = __ntc_cmp3(" & e.obj(n[1]) & ", " & e.obj(n[2]) & ");"
+      e.chk(r & " == -2", n)
+      return r
+    of "contains":
+      if n.len == 3: return e.capiCall(n, s, "__ntc_str_contains(#1, #2)")
+    else: discard
   if s.name.s == "add" and n.len == 3 and builtinOf(n[1].typ) == "list":
     # (Nim's `add` takes its item over: a list, a copy, where Nim's is)
     let item = if isPy(n[2].typ): e.stored(n[2], nil) else: e.obj(n[2])
@@ -3031,7 +3062,8 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     e.ln p & "[" & i & "] = (" & ct & ")(" & e.expr(n[3]) & ");"
     return ""
   if s.name.s == "[]" and n.len == 3 and isPy(n[1].typ) and isPy(n.typ) and
-      n[2].kind == nkHiddenCallConv and n[2].len == 2 and isPy(n[2][1].typ):
+      n[2].kind == nkHiddenCallConv and n[2].len == 2 and isPy(n[2][1].typ) and
+      not isPy(n[2].typ):
     # (`xs[i]` of an object Nim converts to an integer: Python's `xs[i]`,
     # which takes a slice too)
     return e.objTmp("PyObject_GetItem(" & e.obj(n[1]) & ", " & e.obj(n[2][1]) & ")", n)
@@ -4740,27 +4772,40 @@ proc assignInto(e: var Emitter; dst: string; t: PType; src: PNode) =
     e.assignInto(dst, t, src[1])
     dec e.fn.ind
     e.ln "}"
+  of nkHiddenCallConv:
+    if isPy(t) and src.len == 2 and src[0].kind == nkSym and fromCy(src[0].sym) and
+        src[0].sym.name.s == "toPyStr" and
+        src[1].kind in {nkIfExpr, nkIfStmt, nkCaseStmt, nkStmtListExpr, nkBlockExpr}:
+      # (a `string` made by statements, where a `PyStr` is expected: each
+      # branch's, as a `str`)
+      e.assignInto(dst, t, src[1])
+    else: e.assignValue(dst, t, src)
+  else: e.assignValue(dst, t, src)
+
+proc assignValue(e: var Emitter; dst: string; t: PType; src: PNode) =
+  ## `dst = src` of a value that no statements make (see `assignInto`).
+  if src.typ.isVoid or src.kind in {nkReturnStmt, nkRaiseStmt, nkBreakStmt,
+      nkContinueStmt, nkDiscardStmt, nkAsgn, nkFastAsgn}:
+    e.stmt(src)   # (a branch that leaves, or is no value)
+  elif t.skipTypes({tyGenericInst, tyAlias, tySink}).kind == tyArray:
+    e.ln "memcpy(" & dst & ", " & e.expr(src) & ", sizeof(" & dst & "));"
+  elif isCSeq(t):
+    e.seqAssign(dst, t, src)
+  elif pyItems(t).len > 0:
+    e.copyTuple(dst, e.expr(src), t, src)
+  elif isPy(t):
+    let c = if isPy(src.typ) or src.typ == nil or
+                 src.typ.skipTypes(abstractVarRange).kind != tyString: e.stored(src, t)
+            else: e.obj(src)
+    let k = e.fn.scopes[^1].find(c)
+    if k >= 0 and c != dst:
+      # (a new object the statement holds: `dst` takes it over)
+      e.fn.scopes[^1].delete k
+      e.ln "__NTC_SET(" & dst & ", " & c & ");"
+      e.ln c & " = NULL;"
+    else: e.setObj(dst, c)
   else:
-    if src.typ.isVoid or src.kind in {nkReturnStmt, nkRaiseStmt, nkBreakStmt,
-        nkContinueStmt, nkDiscardStmt, nkAsgn, nkFastAsgn}:
-      e.stmt(src)   # (a branch that leaves, or is no value)
-    elif t.skipTypes({tyGenericInst, tyAlias, tySink}).kind == tyArray:
-      e.ln "memcpy(" & dst & ", " & e.expr(src) & ", sizeof(" & dst & "));"
-    elif isCSeq(t):
-      e.seqAssign(dst, t, src)
-    elif pyItems(t).len > 0:
-      e.copyTuple(dst, e.expr(src), t, src)
-    elif isPy(t):
-      let c = e.stored(src, t)
-      let k = e.fn.scopes[^1].find(c)
-      if k >= 0 and c != dst:
-        # (a new object the statement holds: `dst` takes it over)
-        e.fn.scopes[^1].delete k
-        e.ln "__NTC_SET(" & dst & ", " & c & ");"
-        e.ln c & " = NULL;"
-      else: e.setObj(dst, c)
-    else:
-      e.ln dst & " = " & e.expr(src) & ";"
+    e.ln dst & " = " & e.expr(src) & ";"
 
 proc pyField(e: Emitter; n: PNode): (PNode, PSym) =
   ## A Python class's attribute that `n` is: the object and the field.

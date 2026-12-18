@@ -18,8 +18,6 @@ import ./cytypes
 export cytypes   # PyObject, PyDict, ... and Python's exception classes
 
 type
-  PyStr* = string                     ## `str`; Nim's string ops map 1:1
-
   ConstPointer* = pointer
     ## `ptr Const[void]`, as the checker writes it: C's `const void *`.
 
@@ -78,7 +76,7 @@ macro `[]`*(m: PyLiteralMaker; values: varargs[untyped]): untyped =
   for v in values:
     if v.kind notin {nnkStrLit .. nnkTripleStrLit}: strings = false
     if v.kind notin {nnkIntLit .. nnkUInt64Lit}: ints = false
-  if strings: newLit("")
+  if strings: newCall(bindSym"PyStr")
   elif ints: newCall(bindSym"PyInt")
   else: newCall(bindSym"PyObject")
 
@@ -249,6 +247,18 @@ proc `==`*[T: PyInt | PyFloat | PyBool | PyBytes | PyList | PyDict | PySet | PyT
 proc `==`*[T: PyInt | PyFloat | PyBool | PyBytes | PyList | PyDict | PySet | PyTuple](a: T; b: string): bool {.error: "type mismatch: a `str` is never equal to another of Python's builtin types".}
 proc `==`*[T: enum](a: T; b: string): bool {.error: "type mismatch: an enum's value is never equal to a `str`".}
 proc `==`*[T: enum](a: string; b: T): bool {.error: "type mismatch: a `str` is never equal to an enum's value".}
+proc `==`*(a: PyStr; b: PyObject): bool {.capi: "__ntc_cmp_bool(#1, #2, Py_EQ)".} = discard
+proc `==`*(a: PyObject; b: PyStr): bool {.capi: "__ntc_cmp_bool(#1, #2, Py_EQ)".} = discard
+proc `==`*(a: PyStr; b: PyDyn): bool {.capi: "__ntc_cmp_bool(#1, #2, Py_EQ)".} = discard
+proc `==`*(a: PyDyn; b: PyStr): bool {.capi: "__ntc_cmp_bool(#1, #2, Py_EQ)".} = discard
+proc `==`*(a: PyStr; b: SomeNumber): bool {.error: "type mismatch: a `str` is never equal to a number".}
+proc `==`*(a: SomeNumber; b: PyStr): bool {.error: "type mismatch: a number is never equal to a `str`".}
+proc `==`*(a: PyStr; b: bool): bool {.error: "type mismatch: a `str` is never equal to a `bool`".}
+proc `==`*(a: bool; b: PyStr): bool {.error: "type mismatch: a `bool` is never equal to a `str`".}
+proc `==`*[T: PyInt | PyFloat | PyBool | PyBytes | PyList | PyDict | PySet | PyTuple](a: PyStr; b: T): bool {.error: "type mismatch: a `str` is never equal to another of Python's builtin types".}
+proc `==`*[T: PyInt | PyFloat | PyBool | PyBytes | PyList | PyDict | PySet | PyTuple](a: T; b: PyStr): bool {.error: "type mismatch: a `str` is never equal to another of Python's builtin types".}
+proc `==`*[T: enum](a: T; b: PyStr): bool {.error: "type mismatch: an enum's value is never equal to a `str`".}
+proc `==`*[T: enum](a: PyStr; b: T): bool {.error: "type mismatch: a `str` is never equal to an enum's value".}
 # One of C's enums compared with a Python object: Python's comparison, of
 # the enum's integer. (To Nim alone each side could be taken for the other.)
 proc `==`*[T: enum](a: T; b: PyObject): bool = discard
@@ -472,6 +482,11 @@ converter toPyList*(x: array[0, PyObject]): PyList = discard   ## `[]`
 converter toPySet*[T](x: set[T]): PySet = discard              ## `{a, b}`
 converter toPy*[T](x: set[T]): PyObject = discard
 
+template pyItemOf*(x: typed): typedesc =
+  ## The type of a Python list's or set's items of which `x` is one: a
+  ## `PyStr` of a `string`.
+  when typeof(x) is string: PyStr else: typeof(x)
+
 proc comprehended(n: NimNode): NimNode =
   ## What a comprehension's body reads, as statements.
   if n.kind == nnkPrefix and n[0].eqIdent("@~") and n[1].kind == nnkTableConstr:
@@ -575,7 +590,7 @@ macro `@~`*(lit: untyped): untyped =
   elif lit.kind == nnkBracket:
     let first = lit[0]
     let listOf = literal(nnkBracketExpr.newTree(bindSym"PyListOf",
-      newCall(bindSym"typeof", first)))
+      newCall(bindSym"pyItemOf", first)))
     result = quote do:
       when not compiles(`lit`): `python`
       elif typeof(`first`) is (ref | string | tuple):
@@ -586,7 +601,7 @@ macro `@~`*(lit: untyped): untyped =
     let asList = nnkBracket.newTree()
     for it in lit: asList.add it
     let setOf = literal(nnkBracketExpr.newTree(bindSym"PySetOf",
-      newCall(bindSym"typeof", first)))
+      newCall(bindSym"pyItemOf", first)))
     result = quote do:
       # (Nim's own set is of a small type: flags, chars)
       when compiles(`lit`) and typeof(`first`) is
@@ -650,6 +665,54 @@ converter toUint*(x: PyObject): uint = discard
 converter toFloat32*(x: PyObject): float32 = discard
 converter toStr*(x: PyObject): PyStr = discard
 
+# --- Python's str -------------------------------------------------------------
+
+# `PyStr` is Python's `str`, an object, with what Nim's `string` has (as
+# Python has it: `len` counts its code points, and `s[i]` is one of them)
+# and Python's methods. Nim's `string` is Nim's own, UTF-8 bytes; each
+# converts to the other where it is expected (and a literal is a `str`
+# made once).
+converter toPyStr*(x: string): PyStr = discard
+converter toNimStr*(x: PyObject): string = discard
+  ## a `str` where a `string` is expected (a TypeError if it is none)
+# (Of a `PyStr` itself, `S`, where another object that converts to one
+# would take the call from Nim's own: `a[i]` of a bytearray, `x & "s"`.)
+type PyStrItself* = concept x
+  x is PyStr
+proc len*[S: PyStrItself](s: S): int {.magic: "LengthStr".}
+proc high*[S: PyStrItself](s: S): int = discard
+proc `[]`*[S: PyStrItself](s: S; i: int): char = discard
+proc `[]`*[S: PyStrItself](s: S; i: BackwardsIndex): char = discard
+proc `[]`*[S: PyStrItself; U, V](s: S; x: HSlice[U, V]): PyStr = discard
+proc `&`*[S: PyStrItself](a, b: S): PyStr {.magic: "ConStrStr".}
+proc `&`*[S: PyStrItself](a: S; b: string): PyStr {.magic: "ConStrStr".}
+proc `&`*[S: PyStrItself](a: string; b: S): PyStr {.magic: "ConStrStr".}
+proc `&`*[S: PyStrItself](a: S; b: char): PyStr {.magic: "ConStrStr".}
+proc `&`*[S: PyStrItself](a: char; b: S): PyStr {.magic: "ConStrStr".}
+proc add*[S: PyStrItself](s: var S; c: char) {.magic: "AppendStrCh".}
+proc add*[S: PyStrItself](s: var S; t: S) {.magic: "AppendStrStr".}
+proc add*[S: PyStrItself](s: var S; t: string) {.magic: "AppendStrStr".}
+proc `&=`*[S: PyStrItself](s: var S; t: S) {.magic: "AppendStrStr".}
+proc `&=`*[S: PyStrItself](s: var S; t: string) {.magic: "AppendStrStr".}
+proc `==`*(a, b: PyStr): bool {.magic: "EqStr".}
+proc `==`*[S: PyStrItself](a: S; b: string): bool {.magic: "EqStr".}
+proc `==`*[S: PyStrItself](a: string; b: S): bool {.magic: "EqStr".}
+proc `<`*(a, b: PyStr): bool {.magic: "LtStr".}
+proc `<`*[S: PyStrItself](a: S; b: string): bool {.magic: "LtStr".}
+proc `<`*[S: PyStrItself](a: string; b: S): bool {.magic: "LtStr".}
+proc `<=`*(a, b: PyStr): bool {.magic: "LeStr".}
+proc `<=`*[S: PyStrItself](a: S; b: string): bool {.magic: "LeStr".}
+proc `<=`*[S: PyStrItself](a: string; b: S): bool {.magic: "LeStr".}
+proc cmp*[S: PyStrItself](a, b: S): int = discard
+proc contains*[S: PyStrItself](s: S; c: char): bool = discard
+proc contains*[S: PyStrItself](s, sub: S): bool = discard
+proc contains*[S: PyStrItself](s: S; sub: string): bool = discard
+proc `$`*[S: PyStrItself](s: S): string {.magic: "StrToStr".}
+iterator items*[S: PyStrItself](s: S): char = discard
+iterator pairs*[S: PyStrItself](s: S): (int, char) = discard
+converter strToChars*(x: PyStr): ptr cchar = discard
+converter strTruth*(x: PyStr): bool = discard   ## `if name:`
+
 # What comes of a dynamic access is taken for the class that is expected, as
 # Cython takes it (with a check when it runs). The checker declares the same
 # of each class of a module.
@@ -665,7 +728,7 @@ template pyDynOf(T: untyped; listed, held: untyped) =
   converter listed*(x: PyDyn): PyListOf[T] = discard
   converter held*(x: PyDyn): PySetOf[T] = discard
 # (an unchecked value, where a list or a set of these is expected)
-pyDynOf(string, dynListStr, dynSetStr)
+pyDynOf(PyStr, dynListStr, dynSetStr)
 pyDynOf(PyInt, dynListInt, dynSetInt)
 pyDynOf(PyFloat, dynListFloat, dynSetFloat)
 pyDynOf(PyBytes, dynListBytes, dynSetBytes)
@@ -897,6 +960,8 @@ template `()`*(o: PyObject; args: varargs[untyped]): PyDyn = pyOp(3, o, _, args)
   ## a call of a Python object
 template `.()`*(s: string; field: untyped; args: varargs[untyped]): PyDyn =
   ## a `str`'s methods: `s.upper()`
+  pyOp(2, s, field, args)
+template `.()`*(s: PyStr; field: untyped; args: varargs[untyped]): PyDyn =
   pyOp(2, s, field, args)
 template `.()`*(s: char; field: untyped; args: varargs[untyped]): PyDyn =
   ## (and those of one of its characters, a `str` to Python: `s[0].upper()`)
@@ -1471,6 +1536,8 @@ proc `[]=`*(a: PyObject; i, j, k, v: auto) = discard
 proc `[]`*(a: PyTuple; i: int): PyDyn {.capi: "PySequence_GetItem(#1, $2)".} = discard
 proc `[]`*(a: PyTuple; i: BackwardsIndex): PyDyn {.capi: "PySequence_GetItem(#1, $2)".} = discard
 proc `[]`*(a: PyDict; i: int): PyDyn {.capi: "PyObject_GetItem(#1, #2)".} = discard
+proc `[]`*(a: PyDict; k: PyStr): PyDyn {.capi: "PyObject_GetItem(#1, #2)".} = discard
+  ## (a `str` key: not the `int` that it converts to)
 proc `[]`*(a: PySet; i: int): PyDyn {.capi: "PyObject_GetItem(#1, #2)".} = discard
 proc `[]`*(a: PyBytes; i: int): PyByte = discard
 proc `[]`*(a: PyBytes; i: BackwardsIndex): PyByte = discard
@@ -1583,15 +1650,15 @@ macro pySpread*(call: varargs[untyped]): untyped =
   result.add quote do:
     when compiles(`made`): `made` else: `read`
 
-proc className*[T: ref](x: T): string = discard
+proc className*[T: ref](x: T): PyStr = discard
   ## `x.className` is `x.__class__.__name__`: the name of x's run-time class.
 
-proc classModule*[T: ref](x: T): string = discard
+proc classModule*[T: ref](x: T): PyStr = discard
   ## `x.classModule` is `x.__class__.__module__`: the module of x's class.
 
 # --- f-strings ---------------------------------------------------------------
 
-proc pyFormat(text: string; parts: varargs[PyObject, toPy]): string = discard
+proc pyFormat(text: string; parts: varargs[PyObject, toPy]): PyStr = discard
   ## An f-string: its text, as written, and the values of its `{...}`.
 
 template pyNames*(names: varargs[untyped]) = discard
@@ -1658,10 +1725,10 @@ proc fstring(lit: NimNode): NimNode =
       result.add e
       i = close + 1
 
-macro `&`*(format: string{lit}): string = fstring(format)
+macro `&`*(format: string{lit}): PyStr = fstring(format)
   ## `&"{name}: {value!r}"` is Python's `f"..."`.
-macro fmt*(format: string{lit}): string = fstring(format)
-macro f*(format: string{lit}): string = fstring(format)
+macro fmt*(format: string{lit}): PyStr = fstring(format)
+macro f*(format: string{lit}): PyStr = fstring(format)
 
 # --- Python builtins --------------------------------------------------------
 
@@ -1708,7 +1775,7 @@ proc setattr*(o: auto; name: string; value: auto) {.capi: "PyObject_SetAttr(#1, 
 proc hasattr*(o: auto; name: string): bool {.capi: "PyObject_HasAttrWithError(#1, #2)".} = discard
 proc delattr*(o: auto; name: string) {.capi: "PyObject_DelAttr(#1, #2)".} = discard
 proc callable*(o: auto): bool {.capi: "PyCallable_Check(#1)", raises: [].} = discard
-proc str*(x: auto): string {.capi: "PyObject_Str(#1)".} = discard
+proc str*(x: auto): PyStr {.capi: "PyObject_Str(#1)".} = discard
 proc hash*(x: auto): int {.capi: "PyObject_Hash(#1)".} = discard
 proc slice*(args: varargs[PyObject, toPy]): PyObject {.capiBuiltin: "slice".} = discard
 proc all*(x: PyObject): bool {.capiBuiltin: "all".} = discard
@@ -1833,7 +1900,7 @@ proc yieldFrom*[T](source: T) = discard
 proc b*(s: string): PyBytes = discard
   ## `b"..."` is a bytes literal.
 
-let `=name`*: string = ""
+let `=name`*: PyStr = nil
   ## The module's `__name__`. (``x.`=name``` is `x.pyDunderName`, which the
   ## checker writes: see below.)
 template pyDunderName*[X](x: X): PyDyn = pyGetAttr(x, "__name__")
@@ -1907,9 +1974,12 @@ template pyNoPlus(T: typedesc) =
   proc `+`*(a, b: T): T {.error: "strings are concatenated with `&`, not `+`".}
   proc `+=`*(a: var T; b: auto) {.error: "strings are appended with `&=`, not `+=`".}
 pyNoPlus(string)
+pyNoPlus(PyStr)
 pyNoPlus(PyBytes)
 proc `+`*(a: string; b: PyBytes): string {.error: "strings are concatenated with `&`, not `+`".}
 proc `+`*(a: PyBytes; b: string): PyBytes {.error: "strings are concatenated with `&`, not `+`".}
+proc `+`*(a: PyStr; b: PyBytes): PyStr {.error: "strings are concatenated with `&`, not `+`".}
+proc `+`*(a: PyBytes; b: PyStr): PyBytes {.error: "strings are concatenated with `&`, not `+`".}
 
 # (A `bytes`' item is a number: its arithmetic, said of it for the same
 # reason.)

@@ -14,6 +14,8 @@ type
   PyTuple* = ref object of PyObject
   PySet* = ref object of PyObject
   PyBytes* = ref object of PyObject
+  PyStr* = ref object of PyObject
+    ## Python's `str`. (Nim's `string` is Nim's own: UTF-8 bytes, a value.)
   PyInt* = ref object of PyObject
   PyFloat* = ref object of PyObject
   PyBool* = ref object of PyObject
