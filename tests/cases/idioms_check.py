@@ -222,3 +222,4 @@ assert idioms.pairsSwapped([(1, 2), (3, 4)]) == [[2, 1], [4, 3]]
 assert failure(idioms.present, None) == ("missing None",)
 idioms.setTicks(5)
 assert idioms.ticked() == 7 and idioms.ticks == 7
+assert idioms.withEmpty(3) == (3, ())

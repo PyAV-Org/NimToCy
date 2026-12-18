@@ -557,3 +557,8 @@ proc ticked*(): int {.def.} =
   tick()
   tick()
   ticks
+
+proc withEmpty*(n: int): PyObject {.def.} =
+  ## (a tuple with an empty one in it, as a `=reduce`'s `(Class, ())`)
+  let t = (n, ())
+  t

@@ -378,6 +378,9 @@ proc tupleName(e: var Emitter; t: PType; n: PNode): string =
     if t[i].skipTypes({tyGenericInst, tyAlias}).kind == tySequence and not isPy(t[i]):
       e.fail(n, "a seq in a tuple is not done yet")
     fields.add "  " & e.decl(t[i], "f" & $i, n) & ";"
+  # (`()`: C has no struct of no member, as MSVC says, though GCC and Clang
+  # let it be)
+  if fields.len == 0: fields.add "  char __ntc_unused;"
   e.typeDefs.add "typedef struct " & result & " {\n" & fields.join("\n") &
     "\n} " & result & ";"
 
@@ -4224,7 +4227,7 @@ proc expr(e: var Emitter; n: PNode): string =
       # (lent: a variable that holds the tuple takes references of its own;
       # a seq read into it is copied, as Nim's is)
       items.add c
-    "((" & e.cType(n.typ, n) & "){" & items.join(", ") & "})"
+    "((" & e.cType(n.typ, n) & "){" & (if items.len == 0: "0" else: items.join(", ")) & "})"
   of nkBracket:
     let a = n.typ.skipTypes({tyGenericInst, tyAlias})
     if a.elementType.kind == tyEmpty or isPy(a.elementType):
