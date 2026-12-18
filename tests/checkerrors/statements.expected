@@ -1,0 +1,21 @@
+statements.nim(8, 11) Error: undeclared identifier: 'inner'
+statements.nim(8, 5) Error: invalid control flow: inner
+statements.nim(11, 13) Error: strings are concatenated with `&`, not `+`
+statements.nim(12, 5) Error: strings are appended with `&=`, not `+=`
+statements.nim(16, 13) Error: strings are concatenated with `&`, not `+`
+statements.nim(17, 5) Error: strings are appended with `&=`, not `+=`
+statements.nim(20, 9) Error: undeclared identifier: ':='
+statements.nim(20, 7) Error: undeclared identifier: 'y'
+statements.nim(28, 8) Error: expression 'count(x)' is of type 'cint' and has to be used (or discarded)
+statements.nim(31, 5) Error: expression 'x + 1' is of type 'int32' and has to be used (or discarded)
+statements.nim(37, 5) Error: 'y' cannot be assigned to
+statements.nim(42, 11) Error: undeclared identifier: 'i'
+statements.nim(51, 3) Error: 'x' cannot be assigned to
+statements.nim(52, 5) Error: type mismatch
+statements.nim(53, 3) Error: type mismatch
+statements.nim(54, 4) Error: 'r.num' cannot be assigned to
+statements.nim(64, 3) Error: 'x' cannot be assigned to
+statements.nim(66, 7) Error: type mismatch
+statements.nim(72, 8) Error: type mismatch
+statements.nim(73, 8) Error: type mismatch
+statements.nim(74, 8) Error: type mismatch

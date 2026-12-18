@@ -397,8 +397,10 @@ proc structName(e: var Emitter; t: PType; n: PNode): string =
   let id = t.id
   if id in e.typeNames: return e.typeNames[id]
   if t.baseClass != nil: e.fail(n, "an object that inherits is not done yet")
-  let name = "__ntc_t_" & mangle(e.modName) & "_" &
+  var name = "__ntc_t_" & mangle(e.modName) & "_" &
     mangle(if t.sym != nil: t.sym.name.s else: "anon" & $id)
+  if toSeq(e.typeNames.values).contains(name):
+    name.add "_" & $id   # (another instance of a generic object)
   e.typeNames[id] = name
   # (its name first: a field may point at it, through a function's type)
   e.typeDefs.add "typedef struct " & name & " " & name & ";"
@@ -764,6 +766,7 @@ proc declName(d: string): string =
   s = s.strip(chars = {';', ' '})
   let br = s.find('[')
   if br >= 0: s = s[0 ..< br]
+  if s.endsWith(")"): s = s[0 ..< ^1]   # (`T (*p)[n]`)
   var i = s.high
   while i >= 0 and s[i] in IdentChars: dec i
   s[i + 1 .. ^1]
@@ -5146,6 +5149,18 @@ proc seqLoop(e: var Emitter; src: PNode; iv, xv: PSym; body, n: PNode) =
   dec e.fn.ind
   e.ln "}"
 
+proc itemPtr(e: var Emitter; item: PType; name: string; n: PNode): string =
+  ## A pointer to an array's item, declared: `T *p`, or of an item that is
+  ## an array itself, `T (*p)[n]`.
+  if item.skipTypes({tyGenericInst, tyAlias}).kind == tyArray:
+    e.decl(item, "(*" & name & ")", n)
+  else: e.decl(item, "*" & name, n)
+
+proc arrayOf(e: var Emitter; a: PNode): string =
+  ## An array to loop over, as a pointer to its first item (of `mitems`'s
+  ## `var` one, the array itself, not its address).
+  e.expr(if a.kind == nkHiddenAddr and a.len == 1: a[0] else: a)
+
 proc pairsLoop(e: var Emitter; n: PNode) =
   ## `for i, x in a`, over an array: its indexes and items.
   let call = n[2]
@@ -5164,12 +5179,16 @@ proc pairsLoop(e: var Emitter; n: PNode) =
   let item = a.elementType
   e.ln "{"
   inc e.fn.ind
-  e.ln e.hoist(e.decl(item, "*" & p, n), e.expr(call[1]))
+  e.ln e.hoist(e.itemPtr(item, p, n), e.arrayOf(call[1]))
   e.ln "for (" & e.forInit("Py_ssize_t", [(k, "0")]) & "; " & k & " < " & $len & "; " & k & "++) {"
   e.ln "  " & e.hoist(e.decl(iv.typ, e.localName(iv), n),
     e.castTo(iv.typ, k & " + " & $first, n))
   if xv.typ.kind in {tyVar, tyLent}:
-    e.ln "  " & e.hoist(e.decl(item, "*" & e.localName(xv), n), "&" & p & "[" & k & "]")
+    e.ln "  " & e.hoist(e.itemPtr(item, e.localName(xv), n), "&" & p & "[" & k & "]")
+  elif item.skipTypes({tyGenericInst, tyAlias}).kind == tyArray:
+    e.ln "  " & e.hoist(e.decl(item, e.localName(xv), n), "")
+    e.ln "  memcpy(" & e.localName(xv) & ", " & p & "[" & k & "], sizeof(" &
+      e.localName(xv) & "));"
   else:
     e.ln "  " & e.hoist(e.decl(item, e.localName(xv), n), p & "[" & k & "]")
   e.body(n[3])
@@ -5334,11 +5353,11 @@ proc forStmt(e: var Emitter; n: PNode) =
     let item = a.elementType
     e.ln "{"
     inc e.fn.ind
-    e.ln e.hoist(e.decl(item, "*" & p, n), e.expr(call[1]))
+    e.ln e.hoist(e.itemPtr(item, p, n), e.arrayOf(call[1]))
     e.ln "for (" & e.forInit("Py_ssize_t", [(k, "0")]) & "; " & k & " < " & $len & "; " & k & "++) {"
     if v.typ.kind in {tyVar, tyLent}:
       # (`lent T` or `var T`: the item itself, which Nim reads through `[]`)
-      e.ln "  " & e.hoist(e.decl(item, "*" & name, n), "&" & p & "[" & k & "]")
+      e.ln "  " & e.hoist(e.itemPtr(item, name, n), "&" & p & "[" & k & "]")
     elif item.skipTypes({tyGenericInst, tyAlias}).kind == tyArray:
       e.ln "  " & e.hoist(e.decl(item, name, n), "")
       e.ln "  memcpy(" & name & ", " & p & "[" & k & "], sizeof(" & name & "));"
