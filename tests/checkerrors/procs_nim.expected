@@ -1,0 +1,5 @@
+procs_nim.nim(15, 1) Error: implementation of 'to_text' expected
+procs_nim.nim(18, 38) Error: invalid pragma: final
+procs_nim.nim(21, 44) Error: invalid pragma: staticmethod
+procs_nim.nim(9, 3) Error: type mismatch
+procs_nim.nim(15, 1) Error: redefinition of 'to_text'

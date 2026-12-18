@@ -1,0 +1,13 @@
+raises_nim.nim(33, 33) Error: invalid pragma: noexcept
+raises_nim.nim(61, 42) Error: ValueError can raise an unlisted exception: ValueError
+raises_nim.nim(10, 8) Error: parse(n) can raise an unlisted exception: ValueError
+raises_nim.nim(13, 8) Error: parse(n) can raise an unlisted exception: ValueError
+raises_nim.nim(19, 11) Error: inferred(n) can raise an unlisted exception: ValueError
+raises_nim.nim(25, 5) Error: ValueError can raise an unlisted exception: ValueError
+raises_nim.nim(29, 19) Error: parse(n) can raise an unlisted exception: ValueError
+raises_nim.nim(39, 72) Error: speak(a) can raise an unlisted exception: Exception
+raises_nim.nim(42, 71) Error: Exception can raise an unlisted exception: Exception
+raises_nim.nim(44, 70) Error: parse(n) can raise an unlisted exception: ValueError
+raises_nim.nim(54, 11) Error: level=(h, -1) can raise an unlisted exception: ref ValueError
+raises_nim.nim(58, 38) Error: parse(n) can raise an unlisted exception: ValueError
+raises_nim.nim(66, 56) Error: type mismatch
