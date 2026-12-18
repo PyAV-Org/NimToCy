@@ -4272,6 +4272,9 @@ proc expr(e: var Emitter; n: PNode): string =
     for i in 0 ..< n.len - 1: e.stmt(n[i])
     e.expr(n[^1])
   of nkObjConstr:
+    if n.typ != nil and n.typ.skipTypes(abstractInst).kind == tyRef:
+      e.fail(n, "a class made with its fields named (`" & typeToString(n.typ) &
+        "(f: v)`) is not done yet: make it, then set them")
     let name = e.cType(n.typ, n)
     var fields: seq[string]
     for i in 1 ..< n.len:
