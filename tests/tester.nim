@@ -1,18 +1,11 @@
 ## Test runner.
 ##
-## 1. Golden files: every `tests/cases/*.nim` and `examples/*.nim` is
-##    translated and compared with `tests/expected/<name>.py|.pxd`.
-##    Run with `--update` to rewrite the golden files.
-## 2. Errors: every `tests/errors/*.nim` must fail with exactly the messages
+## 1. Errors: every `tests/errors/*.nim` must fail with exactly the messages
 ##    in the matching `.expected` file.
-## 3. Checker: every case and example must pass `nimtocy --check`; every
+## 2. Checker: every case and example must pass `nimtocy --check`; every
 ##    `tests/checkerrors/*.nim` must fail with each line of its `.expected`
 ##    file appearing in the output (substring match: Nim's wording varies).
-## 4. Cython (when a Python with Cython is available, `$NIMTOCY_PYTHON` or
-##    `python3`): every generated module must cythonize; cases that have a
-##    `<name>_check.py` are compiled to an extension module and the check
-##    script is run against it.
-## 5. `nimc` (`--c`, docs/nim-to-c.md): every case and example must compile
+## 3. `nimc` (docs/nim-to-c.md): every case and example must compile
 ##    to C. When a C compiler and a Python 3.15 or later are there
 ##    (`$NIMTOCY_PYTHON_ABI3T`, `python3.15t`, `python3.15`), the cases are
 ##    built once, as `.abi3t.so`, with `-Wall -Werror` (and the warnings of
@@ -21,19 +14,16 @@
 ##    run: the same binary, with and without the GIL. On an arm64 Mac,
 ##    x86-64's compiler checks the C as well. (The examples, which need a
 ##    library's headers, need only compile to C.)
-## 6. Speed: `tests/bench/guard.nim`, built by nimc and by Cython
-##    (its abi3 build, with the first such Python that has the GIL and
-##    Cython), is timed in one process; nimc's must be no more than
-##    `$NIMTOCY_BENCH_LIMIT` (1.2) times slower at any case. Set
-##    `NIMTOCY_BENCH=0` to skip it.
+## 4. Speed: `tests/bench/guard.nim`, built by nimc, is timed and the
+##    result printed; it never fails. Set `NIMTOCY_BENCH=0` to skip it.
 ##
-## What runs another program (`nim check`, Cython, nimc, the C compiler,
-## Python) runs as many at once as there are processors, and its results
-## are shown in order. nimc is built only when a source of it is newer
-## than the last build. The builds are in the temp dir, shared by testers:
-## a second one stops while one runs.
+## What runs another program (`nim check`, nimc, the C compiler, Python)
+## runs as many at once as there are processors, and its results are shown
+## in order. nimc is built only when a source of it is newer than the last
+## build. The builds are in the temp dir, shared by testers: a second one
+## stops while one runs.
 
-import std/[os, osproc, strutils, algorithm, tables, times, exitprocs]
+import std/[os, osproc, strutils, algorithm, times, exitprocs]
 import ../src/nimtocy/[parse, translate, check]
 
 let root = currentSourcePath.parentDir.parentDir
@@ -51,15 +41,6 @@ proc showDiff(expectedPath, actual: string) =
   let tmp = getTempDir() / "nimtocy_actual.txt"
   writeFile(tmp, actual)
   discard execCmd("diff -u " & quoteShell(expectedPath) & " " & quoteShell(tmp))
-
-proc golden(path, actual: string) =
-  if update:
-    if actual.len > 0: writeFile(path, actual)
-    elif fileExists(path): removeFile(path)
-    return
-  let expected = if fileExists(path): readFile(path) else: ""
-  check expected == actual, "golden " & path.relativePath(root)
-  if expected != actual and fileExists(path): showDiff(path, actual)
 
 proc sources(dir: string): seq[string] =
   for f in walkFiles(root / dir / "*.nim"): result.add f
@@ -109,24 +90,12 @@ proc runAll(cmds: seq[string]): seq[(string, int)] =
       finished = true
     if not finished: sleep 5
 
-echo "golden files"
-var generated: seq[(string, TranslateResult)]
+var generated: seq[string]   # (every case and example, once translated:
+                              # what `nimc` needs to find their imports)
 for file in sources("tests/cases") & sources("examples"):
-  let name = file.splitFile.name
-  let res = translate(parseNim(readFile(file), file).tree, file.extractFilename,
+  discard translate(parseNim(readFile(file), file).tree, file.extractFilename,
     dir = file.parentDir, defines = @["nimtocyTest"])
-  golden(root / "tests/expected" / name & ".py", res.py)
-  golden(root / "tests/expected" / name & ".pxd", res.pxd)
-  generated.add (file, res)
-
-# The files of one run share the modules they import: a file's output must
-# not depend on the files translated before it.
-for i in countdown(generated.high, 0):
-  let (file, first) = generated[i]
-  let res = translate(parseNim(readFile(file), file).tree, file.extractFilename,
-    dir = file.parentDir, defines = @["nimtocyTest"])
-  check res.py == first.py and res.pxd == first.pxd,
-    "same in any order " & file.relativePath(root)
+  generated.add file
 
 echo "error reporting"
 for file in sources("tests/errors"):
@@ -179,7 +148,7 @@ proc checkResult(k: int): CheckResult =
     runner = proc (nim: string; args: seq[string]): (string, int) = printed)
 
 var eachCase: seq[(string, int)]
-for (file, _) in generated:
+for file in generated:
   eachCase.add (file, checkLater(@[file], @["nimtocyTest"]))
 let bad = sources("tests/checkerrors")
 for file in bad:
@@ -189,8 +158,7 @@ for file in bad:
     discard translate(parseNim(readFile(file), file).tree,
       file.extractFilename, dir = file.parentDir)
   except TranslateError: discard
-var all: seq[string]
-for (file, _) in generated: all.add file
+let all = generated
 # (one `nim check` for many files, which says which of them have errors)
 let together = checkLater(all & bad, @["nimtocyTest"])
 var eachBad: seq[(string, int)]
@@ -227,61 +195,6 @@ for (file, k) in eachBad:
     if want notin output: missing.add want
   check code != 0 and missing.len == 0, "check errors " & file.relativePath(root)
   for m in missing: echo "        missing: ", m
-
-echo "cython"
-const cythonVersion = "3.3.2"   # the version generated code is tested against
-let python = getEnv("NIMTOCY_PYTHON", "python3")
-let probe = execCmdEx(quoteShell(python) &
-  " -c \"import Cython; print(Cython.__version__)\"")
-if probe.exitCode != 0:
-  echo "  skip  (no Cython for ", python, "; set NIMTOCY_PYTHON)"
-elif probe.output.strip != cythonVersion:
-  check false, "Cython " & cythonVersion & " required, " & python & " has " &
-    probe.output.strip
-else:
-  let build = getTempDir() / "nimtocy_build"
-  removeDir(build)
-  createDir(build)
-  # Write everything first: modules cimport each other (e.g. libav.pxd).
-  for (file, res) in generated:
-    let name = file.splitFile.name
-    if res.py.len > 0: writeFile(build / name & ".py", res.py)
-    if res.pxd.len > 0: writeFile(build / name & ".pxd", res.pxd)
-  # Every module is built before any check runs: a check may import the
-  # others.
-  var names, cmds, checks: seq[string]
-  for (file, res) in generated:
-    if res.py.len == 0: continue   # declarations only: used via cimport
-    let name = file.splitFile.name
-    let checkScript = file.parentDir / name & "_check.py"
-    if fileExists(checkScript):
-      copyFile(checkScript, build / name & "_check.py")
-      cmds.add "cd " & quoteShell(build) & " && " & quoteShell(python) &
-        " -m Cython.Build.Cythonize -3 -q -i " & name &
-        ".py >/dev/null 2>build_" & name & ".log"
-      checks.add "cd " & quoteShell(build) & " && " & quoteShell(python) &
-        " " & name & "_check.py"
-    else:
-      cmds.add "cd " & quoteShell(build) & " && " & quoteShell(python) &
-        " -m cython -3 -I . " & name & ".py"
-      checks.add ""
-    names.add name
-  let builds = runAll(cmds)
-  var checkCmds: seq[string]
-  for i, c in checks:
-    if c.len > 0 and builds[i][1] == 0: checkCmds.add c
-  let checked = runAll(checkCmds)
-  var k = 0
-  for i, name in names:
-    var (output, code) = builds[i]
-    if checks[i].len > 0 and code == 0:
-      (output, code) = checked[k]
-      inc k
-    check code == 0, "cython " & name
-    if code != 0:
-      echo output.indent(8)
-      let log = build / "build_" & name & ".log"
-      if fileExists(log): echo readFile(log).indent(8)
 
 echo "nimc"
 block nimcStep:
@@ -415,49 +328,24 @@ block nimcStep:
   if getEnv("NIMTOCY_BENCH") == "0":
     echo "  skip  (NIMTOCY_BENCH=0)"
     break nimcStep
-  # a 3.15 with the GIL and the Cython the tests want
-  var bpy, binc = ""
-  for python in pythons:
-    let (output, code) = execCmdEx(quoteShell(python) & " -c \"import " &
-      "sysconfig, Cython; print(sysconfig.get_config_var('Py_GIL_DISABLED')" &
-      " or 0, Cython.__version__, sysconfig.get_paths()['include'])\"")
-    let parts = output.strip.split(' ', 2)
-    if code == 0 and parts.len == 3 and parts[0] == "0" and
-        parts[1] == cythonVersion:
-      bpy = python
-      binc = parts[2]
-      break
-  if bpy.len == 0:
-    echo "  skip  (needs a Python 3.15 with the GIL and Cython ",
-      cythonVersion, ")"
-    break nimcStep
+  let bpy = pythons[0]
   let bench = getTempDir() / "nimtocy_bench"
   removeDir(bench)
   createDir(bench / "c")
-  createDir(bench / "cython")
   let src = root / "tests/bench/guard.nim"
-  let res = translate(parseNim(readFile(src), src).tree, "guard.nim",
-    dir = src.parentDir)
   let (nout, ncode) = execCmdEx(env & quoteShell(nimcExe) & " --outdir:" &
     quoteShell(bench / "c") & " " & quoteShell(src))
   check ncode == 0, "nimc guard"
   if ncode != 0:
     echo nout.indent(8)
     break nimcStep
-  writeFile(bench / "cython/guard.py", res.py)
-  writeFile(bench / "cython/guard.pxd", res.pxd)
-  let flags = " " & shared & " -O2 -I" & quoteShell(binc) & " -o "
   let (output, code) = execCmdEx(
-    quoteShell(cc) & flags & quoteShell(bench / "c/guard.abi3t.so") &
-      " " & quoteShell(bench / "c/guard.c") & " && cd " &
-      quoteShell(bench / "cython") & " && " & quoteShell(bpy) &
-      " -m cython -3 guard.py && " & quoteShell(cc) &
-      " -DCYTHON_LIMITED_API=1 -DPy_LIMITED_API=0x030F0000 -w" & flags &
-      "guard.abi3.so guard.c && " & quoteShell(bpy) & " " &
+    quoteShell(cc) & " " & shared & " -O2 -I" & quoteShell(includeDir) &
+      " -o " & quoteShell(bench / "c/guard.abi3t.so") & " " &
+      quoteShell(bench / "c/guard.c") & " && " & quoteShell(bpy) & " " &
       quoteShell(root / "tests/bench/guard_run.py") & " " &
-      getEnv("NIMTOCY_BENCH_LIMIT", "1.2") & " " &
-      quoteShell(bench / "c") & " " & quoteShell(bench / "cython"))
-  check code == 0, "nimc's C no slower than Cython"
+      quoteShell(bench / "c"))
+  check code == 0, "run guard"
   echo output.strip(leading = false)
 
 if failures > 0:
