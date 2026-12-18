@@ -5395,7 +5395,7 @@ proc leave(e: var Emitter; first: int; n: PNode) =
     of uWith:
       e.fn.errLabel = u.outer
       e.exitNone(u.exit, n)
-    of uCritical: e.ln "PyCriticalSection_End(&" & u.exit & ");"
+    of uCritical: e.ln "__ntc_cs_end(&" & u.exit & ");"
   e.fn.unwind = saved
   e.fn.errLabel = savedLabel
 
@@ -5722,12 +5722,12 @@ proc criticalSection(e: var Emitter; held: PNode; body: seq[PNode]; n: PNode) =
   let k = $e.fn.tmps
   let (errL, endL) = ("__ntc_Lcs" & k, "__ntc_Lcsdone" & k)
   let cs = "__ntc_cs" & k
-  e.fn.decls.add "PyCriticalSection " & cs & ";"
+  e.fn.decls.add "__ntc_cs " & cs & ";"
   let o = e.objVar
   e.push
   e.setObj(o, e.obj(held))
   e.pop
-  e.ln "PyCriticalSection_Begin(&" & cs & ", " & o & ");"
+  e.ln "__ntc_cs_begin(&" & cs & ", " & o & ");"
   let outer = e.fn.errLabel
   e.fn.errLabel = errL
   e.fn.touched.add @[]
@@ -5740,11 +5740,11 @@ proc criticalSection(e: var Emitter; held: PNode; body: seq[PNode]; n: PNode) =
   discard e.fn.unwind.pop()
   let touched = e.fn.touched.pop()
   e.fn.errLabel = outer
-  e.ln "PyCriticalSection_End(&" & cs & "); Py_CLEAR(" & o & ");"
+  e.ln "__ntc_cs_end(&" & cs & "); Py_CLEAR(" & o & ");"
   e.ln "goto " & endL & ";"
   e.ln errL & ":;"
   for t in touched.deduplicate: e.ln "Py_CLEAR(" & t & ");"
-  e.ln "PyCriticalSection_End(&" & cs & "); Py_CLEAR(" & o & "); goto " & outer & ";"
+  e.ln "__ntc_cs_end(&" & cs & "); Py_CLEAR(" & o & "); goto " & outer & ";"
   e.ln endL & ":;"
 
 proc entered(n: PNode): (PNode, PSym) =

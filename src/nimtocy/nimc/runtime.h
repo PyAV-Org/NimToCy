@@ -133,9 +133,19 @@ static inline int PyUnicode_Equal(PyObject *a, PyObject *b) {
    its own, which do the locking. */
 #define Py_BEGIN_CRITICAL_SECTION(op) {
 #define Py_END_CRITICAL_SECTION() }
-typedef struct { char __ntc_unused; } PyCriticalSection;
-static inline void PyCriticalSection_Begin(PyCriticalSection *c, PyObject *o) { (void)c; (void)o; }
-static inline void PyCriticalSection_End(PyCriticalSection *c) { (void)c; }
+#endif
+/* A critical section of nimc's own (`with lock(x)`-like code, which holds
+   it across gotos): CPython's where a build may run free-threaded (abi3t,
+   or the full API of a free-threaded Python); else nothing at all, as the
+   GIL is always held, and with the GIL CPython's struct is incomplete. */
+#if defined(Py_TARGET_ABI3T) || defined(Py_GIL_DISABLED)
+typedef PyCriticalSection __ntc_cs;
+#define __ntc_cs_begin(c, o) PyCriticalSection_Begin(c, o)
+#define __ntc_cs_end(c) PyCriticalSection_End(c)
+#else
+typedef struct { char __ntc_unused; } __ntc_cs;
+#define __ntc_cs_begin(c, o) ((void)(c), (void)(o))
+#define __ntc_cs_end(c) ((void)(c))
 #endif
 #if !__NTC_HAVE_314
 static inline int PyIter_NextItem(PyObject *it, PyObject **out) {

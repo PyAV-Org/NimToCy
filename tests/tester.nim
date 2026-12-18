@@ -21,7 +21,8 @@
 ##    (`$NIMTOCY_PYTHON_312`, `python3.12`; run by it, and by 3.13 and 3.14
 ##    too, `$NIMTOCY_PYTHON_313`/`$NIMTOCY_PYTHON_314`, when the GIL and
 ##    found), and the full API against a free-threaded 3.14's headers
-##    (`$NIMTOCY_PYTHON_314T`, `python3.14t`).
+##    (`$NIMTOCY_PYTHON_314T`, `python3.14t`) and a GIL 3.14's
+##    (`$NIMTOCY_PYTHON_314`, `python3.14`).
 ## 4. Speed: `tests/bench/guard.nim`, built by nimc, is timed and the
 ##    result printed; it never fails. Set `NIMTOCY_BENCH=0` to skip it.
 ##
@@ -395,48 +396,52 @@ block nimcStep:
       if code != 0: echo output.indent(8)
 
   # Target 3: the full API, no limited macro, against free-threaded 3.14
-  # headers (Py_GIL_DISABLED): a 3.14t build, run by 3.14t itself.
-  block target314t:
-    var py314t, inc314t = ""
-    for candidate in [getEnv("NIMTOCY_PYTHON_314T"), "python3.14t"]:
+  # headers (Py_GIL_DISABLED): a 3.14t build, run by 3.14t itself; and the
+  # same against a GIL 3.14's, as a PyPy or a build without the limited API
+  # makes it.
+  for (label, envVar, exe, ft) in [("3.14t", "NIMTOCY_PYTHON_314T", "python3.14t", true),
+                                   ("3.14", "NIMTOCY_PYTHON_314", "python3.14", false)]:
+    var py, incDir = ""
+    for candidate in [getEnv(envVar), exe]:
       if candidate.len == 0: continue
       let (output, code) = execCmdEx(quoteShell(candidate) &
         " -c \"import sys, sysconfig; print(int(sys.version_info >= (3, 14) " &
-        "and bool(sysconfig.get_config_var('Py_GIL_DISABLED'))), " &
+        "and bool(sysconfig.get_config_var('Py_GIL_DISABLED')) == " &
+        (if ft: "True" else: "False") & "), " &
         "sysconfig.get_paths()['include'])\"")
       let parts = output.strip.split(' ', 1)
       if code != 0 or parts.len != 2 or parts[0] != "1": continue
-      py314t = candidate
-      inc314t = parts[1]
+      py = candidate
+      incDir = parts[1]
       break
-    if py314t.len == 0:
-      echo "  skip  (target 3: needs a free-threaded 3.14; set NIMTOCY_PYTHON_314T)"
-      break target314t
-    let dir314t = nbuild / "out314t"
-    createDir(dir314t)
-    var ccCmds314t: seq[string]
+    if py.len == 0:
+      echo "  skip  (full API: needs a " & label & "; set " & envVar & ")"
+      continue
+    let dir = nbuild / ("outfull" & label)
+    createDir(dir)
+    var ccCmds: seq[string]
     for name in built:
-      ccCmds314t.add quoteShell(cc) & " " & shared &
+      ccCmds.add quoteShell(cc) & " " & shared &
         " -O1 -Wall -Wsign-compare -Wunreachable-code -Werror -Wno-unused -I" &
-        quoteShell(inc314t) & " -o " & quoteShell(dir314t / name & ".so") & " " &
+        quoteShell(incDir) & " -o " & quoteShell(dir / name & ".so") & " " &
         quoteShell(nbuild / "out" / name & ".c")
-    let ccRuns314t = runAll(ccCmds314t)
-    var built314t: seq[string]
+    let ccRuns = runAll(ccCmds)
+    var builtFull: seq[string]
     for i, name in built:
-      let (cout, ccode) = ccRuns314t[i]
-      check ccode == 0, "cc(3.14t) " & name
-      if ccode == 0: built314t.add name
+      let (cout, ccode) = ccRuns[i]
+      check ccode == 0, "cc(" & label & ") " & name
+      if ccode == 0: builtFull.add name
       else: echo cout.indent(8)
-    var runCmds314t: seq[string]
-    for name in built314t:
+    var runCmds: seq[string]
+    for name in builtFull:
       let checkScript = root / "tests/cases" / name & "_check.py"
       let cmd =
-        if fileExists(checkScript): quoteShell(py314t) & " " & quoteShell(checkScript)
-        else: quoteShell(py314t) & " -c \"import " & name & "\""
-      runCmds314t.add "cd " & quoteShell(dir314t) &
+        if fileExists(checkScript): quoteShell(py) & " " & quoteShell(checkScript)
+        else: quoteShell(py) & " -c \"import " & name & "\""
+      runCmds.add "cd " & quoteShell(dir) &
         " && PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 " & cmd
-    for i, (output, code) in runAll(runCmds314t):
-      check code == 0, py314t.extractFilename & " " & built314t[i]
+    for i, (output, code) in runAll(runCmds):
+      check code == 0, py.extractFilename & " (full API) " & builtFull[i]
       if code != 0: echo output.indent(8)
 
   echo "speed"
