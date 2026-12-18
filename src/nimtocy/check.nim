@@ -226,6 +226,9 @@ type
     lines*: Table[string, seq[(string, int)]]
       ## for each file Nim read (by its absolute path), the file and line
       ## each of its lines is from
+    texts*: Table[string, string]
+      ## each checked file's text (by its absolute path), as the check read
+      ## it: what a later reader takes, of a file that may change meanwhile
 
 proc mirrored*(root, file: string): string =
   ## Where the checker's copy of `file` (an absolute path) is, below `root`.
@@ -2481,7 +2484,8 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
                  imports: Imports = initTable[string, seq[(int, string)]](),
                  runner: CheckRunner = nil;
                  topLevelProcs = false; runName = "";
-                 keep = false): CheckResult =
+                 keep = false;
+                 texts = initTable[string, string]()): CheckResult =
   ## Runs one `nim check` over `files`. `modules` are the other `.nim` files
   ## they import, directly or not: the checker reads a copy of each file, in
   ## which `import py/...` is rewritten (see `rewritePyImports`), and an
@@ -2499,6 +2503,9 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
   ## one for the process), which `keep` leaves: a runner may then hand the
   ## command to be run later, and a second call, of the same tree, read what
   ## it printed (the tester runs many at once so).
+  ##
+  ## `texts` has the text of files already read (by absolute path), which
+  ## the check takes as it is.
   ##
   ## With `topLevelProcs`, each top-level statement other than a declaration
   ## is a proc's body (`topLevelProc`), so that Nim's check keeps it typed,
@@ -2522,7 +2529,9 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
     stamp.add "\n" & $info.size & " " & $info.lastWriteTime.toUnix
   except OSError: discard
   for i, f in all:
-    sources.add rewritePyImports(readFile(f))[0]
+    let text = if f in texts: texts[f] else: readFile(f)
+    result.texts[f] = text
+    sources.add rewritePyImports(text)[0]
     stamp.add "\n" & (if i < inputs.len: "check " else: "module ") & f &
       "\n" & $sources[^1].len & "\n" & sources[^1]
   let passed = support / ("passed-" & toHex(cast[uint64](hash(stamp))) & "-" &

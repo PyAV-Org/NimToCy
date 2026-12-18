@@ -276,6 +276,7 @@ proc decl(e: var Emitter; t: PType; name: string; n: PNode = nil): string
 proc pushedHeader(e: var Emitter; s: PSym): string =
   ## The header of a `{.push header: "h", importc.}` that `s` is declared
   ## in, or "": Nim's `push` marks procs, not types, but a type there is C's.
+  ## (A file the check did not read, as the check read it: one of Nim's.)
   var path = toFullPath(e.conf, s.info.fileIndex)
   var line = s.info.line.int
   if path in e.lines and line in 1 .. e.lines[path].len:
@@ -7181,17 +7182,19 @@ proc prepare*(run: Run; conf: ConfigRef; module: PSym; symbols: seq[PSym];
               modName, ownFile: string;
               lines: Table[string, seq[(string, int)]];
               source: PNode;
-              sources: Table[string, seq[string]]): Emitter =
+              sources: Table[string, seq[string]];
+              texts: Table[string, string]): Emitter =
   ## What nimc learns of a module (of the source file `ownFile`, whose
   ## top-level symbols are `symbols`) before any of the run's is written:
   ## its classes, and its procs' calls, of which `settle` then finds those
   ## that may raise. `lines` maps the lines of the checker's copies to the
-  ## source's.
+  ## source's; `texts` are the source files, as the check read them.
   result = Emitter(run: run, conf: conf, module: module, modName: modName,
     ownFile: absolutePath(ownFile), file: ownFile.extractFilename,
     lines: lines, sources: sources, symbols: symbols,
     foreign: newTable[int, ClassInfo]())
   template e: untyped = result
+  for path, text in texts: e.sourceLines[path] = text.splitLines
   let stray = topLevel(conf, source)
   if stray != nil:
     e.fail(stray, "a statement in a top-level `when` is not done yet")

@@ -5,7 +5,7 @@
 import std/[os, parseopt, strutils, tables]
 import compiler/[ast, commands, condsyms, idents, lineinfos,
   modulegraphs, options, pathutils, pipelines, cmdlinehelper, syntaxes,
-  msgs]
+  msgs, parser]
 import ../check
 
 type
@@ -94,8 +94,8 @@ proc symbols*(typed: Typed; m: PSym): seq[PSym] =
   ## Every symbol the module declares at its top level.
   orderedInterface(typed.graph, m, hidden = true)
 
-proc parsed*(typed: Typed; file: string): PNode =
-  ## The source file, as Nim parses it: its top-level statements, which a
+proc parsed*(typed: Typed; file, text: string): PNode =
+  ## The source file, of `text` as the check read it (the file may have
+  ## changed since), as Nim parses it: its top-level statements, which a
   ## check does not keep typed.
-  let idx = fileInfoIdx(typed.conf, AbsoluteFile(file.absolutePath))
-  parseFile(idx, typed.graph.cache, typed.conf)
+  parseString(text, typed.graph.cache, typed.conf, file.absolutePath)

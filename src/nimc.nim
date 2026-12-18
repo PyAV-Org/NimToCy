@@ -58,9 +58,13 @@ proc main() =
   var broken = false
   var said: HashSet[string]   # (a module's errors, with each that imports it)
   staticEcho = false   # (the checker runs a `static:` block, and shows it)
+  # (each file read once: the check, and what nimc reads of it later, take
+  # this text, if the file changes meanwhile)
+  var texts: Table[string, string]
   for f in given:
     try:
-      discard translate(parseNim(readFile(f), f).tree, extractFilename(f),
+      texts[absolutePath(f)] = readFile(f)
+      discard translate(parseNim(texts[absolutePath(f)], f).tree, extractFilename(f),
         parentDir(absolutePath(f)), paths.mapIt(absolutePath(it)), defines)
     except TranslateError as e:
       for line in e.msg.splitLines:
@@ -81,7 +85,7 @@ proc main() =
   try:
     res = checkFiles(checked, importedModules().filterIt(it notin checked),
       paths, defines, imports = moduleImports(), runner = typed.runner,
-      topLevelProcs = true)
+      topLevelProcs = true, texts = texts)
   except OSError, IOError:
     quit "nimc: " & getCurrentExceptionMsg()
   except NimSyntaxError:
@@ -140,8 +144,8 @@ proc main() =
             show(s.ast[bodyPos], 0)
     try:
       emitters.add (f, prepare(run, typed.conf, m, syms,
-        run.modules[absolutePath(f)], f, res.lines, typed.parsed(f),
-        typed.sources))
+        run.modules[absolutePath(f)], f, res.lines,
+        typed.parsed(f, res.texts[absolutePath(f)]), typed.sources, res.texts))
     except NimcError as e:
       # (each file's error: one run reports those of all of them)
       stderr.writeLine e.msg
