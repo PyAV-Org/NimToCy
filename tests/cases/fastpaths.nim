@@ -364,3 +364,8 @@ proc slices(a: PyObject): PyList {.def.} =
 proc intsIn(x: PyObject): bool {.def.} = x in {1, 2, 300}
 proc intsNotIn(x: PyObject): bool {.def.} = x notin {1, -4}
 proc cIntsIn(x: int): bool {.def.} = x in {1, 2} and (x + 1) notin {3, 9}
+
+# A str's method of what a str's method gives (`s.strip().lower()`): the
+# str's own, as of a `str`
+proc normalized(p: PyStr): PyObject {.def.} = p.strip().lower().removesuffix("le")
+proc fields(p: PyStr): PyObject {.def.} = p.strip().split(",")

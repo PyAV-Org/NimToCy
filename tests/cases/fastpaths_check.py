@@ -361,4 +361,5 @@ assert all(a is b for a, b in zip(s1, s2))
 assert m.intsIn(300) and m.intsIn(1.0) and m.intsIn(True) and not m.intsIn("1")
 assert not m.intsNotIn(-4) and m.intsNotIn(4)
 assert m.cIntsIn(1) and not m.cIntsIn(2) and not m.cIntsIn(5)
+assert m.normalized("  GRAY16LE ") == "gray16" and m.fields(" a,b ") == ["a", "b"]
 print("fastpaths ok")

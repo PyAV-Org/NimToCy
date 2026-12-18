@@ -2537,6 +2537,28 @@ proc callMethod(e: var Emitter; n: PNode): string =
   if r.len > 0: return r
   e.dynCall("", o, name, args, n)
 
+const strToStr = ["capitalize", "casefold", "center", "expandtabs", "format",
+  "format_map", "join", "ljust", "lower", "lstrip", "removeprefix",
+  "removesuffix", "replace", "rjust", "rstrip", "strip", "swapcase", "title",
+  "translate", "upper", "zfill"]
+  ## the methods of a str that give a str (of a `str`, not of a subclass)
+
+proc madeStr(recv: PNode): bool =
+  ## Whether `recv` is what a str's method gives that gives a str, of a
+  ## `str` or of one such (`s.strip().lower()`): a str, where it is of a
+  ## `str` and not of a subclass's own method.
+  var r = recv
+  while true:
+    if r.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv, nkHiddenCallConv} and
+        r.len == 2: r = r[1]
+    elif r.kind == nkStmtListExpr and r.len > 0 and
+        r.sons[0 ..< ^1].allIt(it.kind == nkEmpty): r = r[^1]
+    else: break
+  r.kind in nkCallKinds and r.len >= 3 and r[0].kind == nkSym and
+    r[0].sym.name.s == "pyCallMethod" and r[2].kind in {nkStrLit .. nkTripleStrLit} and
+    attrName(r[2].strVal) in strToStr and
+    (builtinOf(r[1].typ) == "str" or madeStr(r[1]))
+
 proc builtinMethod(e: var Emitter; recv: PNode; o, name: string; items: seq[PNode];
                    args: seq[DynArg]; n: PNode): string =
   ## `o.name(args)` of a str, list, dict, set, bytes or tuple: C's of those
@@ -2548,7 +2570,12 @@ proc builtinMethod(e: var Emitter; recv: PNode; o, name: string; items: seq[PNod
     return "Py_None"
   let known = e.knownMethod(recv, o, name, items, args, n)
   if known.len > 0: return known
-  let bt = builtinOf(recv.typ)
+  var bt = builtinOf(recv.typ)
+  if bt.len == 0 and madeStr(recv):
+    # (what `s.strip()` gives: a str, whose own method is called where it
+    # is one, as the type's below checks; not C's of `knownMethod`, which
+    # takes it to be one)
+    bt = "str"
   var positional = true
   for a in args:
     if a.kind != 'p': positional = false

@@ -693,3 +693,11 @@ def intsNotIn(x: object) -> c_bool:
 
 def cIntsIn(x: cython.Py_ssize_t) -> c_bool:
     return x in {1, 2} and x + 1 not in {3, 9}
+
+
+def normalized(p: str):
+    return p.strip().lower().removesuffix("le")
+
+
+def fields(p: str):
+    return p.strip().split(",")
