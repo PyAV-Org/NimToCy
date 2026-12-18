@@ -349,7 +349,16 @@ hand.
 missing), and PyAV's own tests pass on targets 2 and 3 too, with no
 failures (675 passed, 25 skipped on target 2; 664 passed, 36 skipped on
 target 3, the extra skips there only Pillow missing from that scratch
-venv) against abi3t's own 673 passed, 27 skipped.
+venv) against abi3t's own 673 passed, 27 skipped. Target 2's build also
+passes PyAV's tests run by a plain-GIL 3.14 (657 passed, 43 skipped).
+
+Windows (`build.ps1`) builds and runs the same cases for all three
+targets too, with NuGet's `pythonarm64` 3.12/3.13/3.14 and
+`pythonarm64-freethreaded` 3.14, matching the Mac's pass/fail counts.
+Target 3 there needs `/DPy_GIL_DISABLED=1` on the command line: unlike
+Unix's, the prebuilt Windows `pyconfig.h` only autolinks the `t`-suffixed
+import library when the macro is defined by the build itself, not from
+the headers alone.
 
 ## Stage 0 findings
 
