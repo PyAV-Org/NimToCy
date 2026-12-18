@@ -354,3 +354,5 @@ proc slices(a: PyObject): PyList {.def.} =
   result.add a[1..<3]
   result.add a[^2..^1]
   result.add a[1..2]
+  result.add a[^3..<(^1)]
+  result.add a[1..<(^1)]

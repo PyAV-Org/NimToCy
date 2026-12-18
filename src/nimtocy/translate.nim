@@ -3715,11 +3715,16 @@ proc sliceCode(t: var Translator; n: PNode; size = ""): string =
   ## `size`: the length of a C array, which Cython does not count from the
   ## end of.
   var op = identText(n[0])
+  proc bare(n: PNode): PNode =
+    # (`(^1)`, as `a ..< (^1)` needs it: `^1`)
+    result = n
+    while result.kind == nkPar and result.len == 1: result = result[0]
+  let loNode = bare(n[1])
   let lo =
-    if n[1].kind == nkPrefix and identText(n[1][0]) == "^":
-      t.fromEndCode(n[1][1], size)
+    if loNode.kind == nkPrefix and identText(loNode[0]) == "^":
+      t.fromEndCode(loNode[1], size)
     else: t.ex(n[1])
-  var hiNode = n[2]
+  var hiNode = bare(n[2])
   var fromEnd = hiNode.kind == nkPrefix and identText(hiNode[0]) == "^"
   if fromEnd:
     hiNode = hiNode[1]

@@ -355,7 +355,7 @@ class Keys:
         return k
 k1, k2 = m.wholeAnd(Keys(), 2), m.wholeAnd(Keys(), 3)
 assert k1 == (slice(None, None), 2) and k2[1] == 3 and k1[0] is k2[0]
-assert m.slices([0, 1, 2, 3, 4]) == [[0, 1, 2, 3, 4], [1, 2], [3, 4], [1, 2]]
+assert m.slices([0, 1, 2, 3, 4]) == [[0, 1, 2, 3, 4], [1, 2], [3, 4], [1, 2], [2, 3], [1, 2, 3]]
 s1, s2 = m.slices(Keys()), m.slices(Keys())
 assert all(a is b for a, b in zip(s1, s2))
 print("fastpaths ok")
