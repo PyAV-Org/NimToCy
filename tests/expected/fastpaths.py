@@ -630,3 +630,50 @@ def rgbLike(f: object) -> c_bool:
 
 def notRgb(f: object) -> c_bool:
     return f not in {"rgb24", "bgr24"}
+
+
+@cython.cclass
+class Shelf:
+    def get(self, key: object):
+        return _Shelf_get(self, key)
+
+
+@cython.cfunc
+def _Shelf_get(self: Shelf, key: object) -> object:
+    return "shelf"
+
+
+@cython.cclass
+class Drawer:
+    def get(self, key: object, default: object = None):
+        return _Drawer_get(self, key, default)
+
+
+@cython.cfunc
+def _Drawer_get(self: Drawer, key: object, default: object = None) -> object:
+    return "drawer"
+
+
+sizes = {"a": (1, 2, "x")}
+
+
+def sizeOf(k: object):
+    n, w, name = sizes.get(k, (None, None, None))
+    return (n, w, name)
+
+
+def noneTuple(k: object):
+    return sizes.get(k, (None, None, None))
+
+
+def wholeAnd(a: object, i: cython.Py_ssize_t):
+    return a[:, i]
+
+
+def slices(a: object):
+    result: list = list()
+    result.append(a[:])
+    result.append(a[1:3])
+    result.append(a[-2:])
+    result.append(a[1:3])
+    return result

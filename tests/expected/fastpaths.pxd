@@ -40,8 +40,16 @@ cdef enum:
 cdef class ListBox:
     cdef list items
 
+cdef class Shelf:
+    pass
+
+cdef class Drawer:
+    pass
+
 cdef Py_ssize_t _Pt_sum(Pt self)
 cdef Py_ssize_t _Pt3_zOf(Pt3 self)
 cdef Py_ssize_t _Bare_nOf(Bare self)
 cdef Py_ssize_t _Sized_nk(Sized self)
 cdef Py_ssize_t _Sized2_mOf(Sized2 self)
+cdef object _Shelf_get(Shelf self, object key)
+cdef object _Drawer_get(Drawer self, object key, object default=*)

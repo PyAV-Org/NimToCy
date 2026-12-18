@@ -630,8 +630,8 @@ proc konst(e: var Emitter; kind: char; s: string): string =
     $s.len & "},"
 
 proc constTuple(e: var Emitter; n: PNode): string =
-  ## `("a", 1)`, of literals: a tuple made once, as the module starts (and
-  ## as Cython makes one); else "".
+  ## `("a", 1)`, of literals (`nil` an object's None): a tuple made once,
+  ## as the module starts (and as Cython makes one); else "".
   var n = n
   while n.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and n.len == 2: n = n[1]
   if n.kind notin {nkTupleConstr, nkPar} or n.len == 0: return ""
@@ -654,6 +654,12 @@ proc constTuple(e: var Emitter; n: PNode): string =
       let inner = e.constTuple(it)
       if inner.len == 0: return ""
       items.add inner
+    of nkNilLit:
+      # (`nil` of an object: None, which `__ntc_start` reads first)
+      if it0.typ == nil or not (isPy(it0.typ) or it0.kind == nkExprColonExpr and
+          isPy(it0[1].typ)):
+        return ""
+      items.add "__ntc_none"
     else: return ""
   let key = 'T' & items.join(",")
   if key in e.consts: return e.consts[key]
@@ -2288,6 +2294,9 @@ type DynArg = object
   name: string    ## a keyword's
   value: string   ## the object
 
+proc builtinMethod(e: var Emitter; recv: PNode; o, name: string; items: seq[PNode];
+                   args: seq[DynArg]; n: PNode): string
+
 proc dynArgs(e: var Emitter; n: PNode): seq[DynArg] =
   ## The arguments a dynamic call passes (each a `pyArg`, `pyKwArg`,
   ## `pyStarArg` or `pyStarKwArg`), as objects.
@@ -2523,13 +2532,22 @@ proc callMethod(e: var Emitter; n: PNode): string =
   let o = e.obj(n[1])
   let name = attrName(n[2].strVal)
   let args = e.dynArgs(n[3])
-  if name == "append" and builtinOf(n[1].typ) == "list" and args.len == 1 and
+  let r = e.builtinMethod(n[1], o, name, bracketItems(n[3]), args, n)
+  if r.len > 0: return r
+  e.dynCall("", o, name, args, n)
+
+proc builtinMethod(e: var Emitter; recv: PNode; o, name: string; items: seq[PNode];
+                   args: seq[DynArg]; n: PNode): string =
+  ## `o.name(args)` of a str, list, dict, set, bytes or tuple: C's of those
+  ## C does in one call, or its type's own method, as Cython calls it; ""
+  ## for any other object.
+  if name == "append" and builtinOf(recv.typ) == "list" and args.len == 1 and
       args[0].kind == 'p':
     e.chk("PyList_Append(" & o & ", " & args[0].value & ") < 0", n)
     return "Py_None"
-  let known = e.knownMethod(n[1], o, name, bracketItems(n[3]), args, n)
+  let known = e.knownMethod(recv, o, name, items, args, n)
   if known.len > 0: return known
-  let bt = builtinOf(n[1].typ)
+  let bt = builtinOf(recv.typ)
   var positional = true
   for a in args:
     if a.kind != 'p': positional = false
@@ -2560,7 +2578,7 @@ proc callMethod(e: var Emitter; n: PNode): string =
     dec e.fn.ind
     e.ln "}"
     return r
-  e.dynCall("", o, name, args, n)
+  ""
 
 proc literal(e: var Emitter; n: PNode): string =
   ## `pyLit(PyList(), [items])`: a list, set or dict of its items (a dict's
@@ -2759,7 +2777,35 @@ proc indexKey(e: var Emitter; n: PNode): string =
         (hiNode.len == 2 or hiNode[2].kind in {nkIntLit .. nkInt64Lit} and hiNode[2].intVal == 1):
       incl = false
       hiNode = hiNode[1]
+    proc constBound(e: var Emitter; b: PNode; hi: bool): string =
+      # (a literal's: a constant, or "")
+      var b = b
+      var sign = 1
+      if isBackwards(b):
+        b = backwardsOf(b)
+        sign = -1
+        if hi and incl and b.kind in {nkIntLit .. nkInt64Lit} and b.intVal == 1:
+          return "__ntc_none"
+      while b.kind in {nkHiddenStdConv, nkHiddenSubConv} and b.len == 2: b = b[1]
+      if b.kind notin {nkIntLit .. nkInt64Lit} or b.typ == nil or isPy(b.typ) or
+          b.typ.skipTypes(abstractRange).kind notin {tyInt .. tyInt64}:
+        return ""
+      if not hi and sign == 1 and b.intVal == 0:
+        return "__ntc_none"   # (`0..`: from the start, as the translator's `[:`)
+      e.konst('i', $(sign * b.intVal + (if hi and incl: 1 else: 0)))
+    let (clo, chi) = (e.constBound(n[1], false), e.constBound(hiNode, true))
+    if clo.len > 0 and chi.len > 0:
+      # (`0..^1` and the like: a slice made once, as the module starts, as
+      # Cython makes one)
+      let key = "L" & clo & "," & chi
+      if key notin e.consts:
+        e.consts[key] = "__ntc_k" & $e.consts.len
+        e.constDefs.add "{&" & e.consts[key] & ", 'L', (const char *)(PyObject **[]){&" &
+          clo & ", &" & chi & "}, 2},"
+      return e.consts[key]
     proc bound(e: var Emitter; b: PNode; hi: bool): string =
+      let c = e.constBound(b, hi)
+      if c.len > 0: return c
       if isBackwards(b):
         let k = backwardsOf(b)
         if hi and incl and k.kind in {nkIntLit .. nkInt64Lit} and k.intVal == 1:
@@ -4007,7 +4053,17 @@ proc expr(e: var Emitter; n: PNode): string =
         # (`x.f`, of no parentheses: Python's attribute)
         return e.objTmp("PyObject_GetAttr(" & e.obj(n[1]) & ", " &
           e.konst('n', attrName(s.name.s)) & ")", n)
-      return e.dynCall("", e.obj(n[1]), attrName(s.name.s), args, n)
+      var recv = n[1]   # (through the shared proc's `PyObject` parameter)
+      while recv.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv, nkHiddenCallConv} and
+          recv.len == 2 and isPy(recv[1].typ):
+        recv = recv[1]
+      let o = e.obj(n[1])
+      if builtinOf(recv.typ).len > 0:
+        # (of a dict, str, ...: its own, as `callMethod` has it)
+        let r = e.builtinMethod(recv, o, attrName(s.name.s),
+          (if n.len > 2: bracketItems(n[2]) else: @[]), args, n)
+        if r.len > 0: return r
+      return e.dynCall("", o, attrName(s.name.s), args, n)
     if s.kind == skConverter:
       if n.len != 2: e.fail(n, "a converter of " & $(n.len - 1) & " arguments")
       return e.convert(n[1], n.typ, n)

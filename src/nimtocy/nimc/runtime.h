@@ -2578,6 +2578,11 @@ static int __ntc_make_consts(__ntc_const *c) {
           if (PyTuple_SetItem(o, i, Py_NewRef(*xs[i])) < 0) Py_CLEAR(o);
         break;
       }
+      case 'L': {   /* (nimc's: a slice of the two constants made before it) */
+        PyObject **const *xs = (PyObject **const *)(const void *)c->s;
+        o = PySlice_New(*xs[0], *xs[1], NULL);
+        break;
+      }
       case 'F': {   /* (nimc's: a frozenset of the constants made before it,
                        for `x in {"a", "b"}`, as Cython has one) */
         PyObject **const *xs = (PyObject **const *)(const void *)c->s;

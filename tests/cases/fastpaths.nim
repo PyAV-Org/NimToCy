@@ -333,3 +333,24 @@ proc sortedItems(o: PyObject): PyList {.def.} = sorted(o)
 # `x in {"a", "b"}` of literals: a frozenset made once, not a set each time
 proc rgbLike(f: PyObject): bool {.def.} = f in {"rgb24", "bgr24"}
 proc notRgb(f: PyObject): bool {.def.} = f notin {"rgb24", "bgr24"}
+
+# `d.get(k, default)` of a dict where classes have a `get` too: the dict's,
+# and a default tuple of literals made once
+type Shelf* = ref object of RootObj
+proc get(self: Shelf, key: PyObject): PyObject {.def.} = "shelf"
+type Drawer* = ref object of RootObj
+proc get(self: Drawer, key: PyObject, default: PyObject = nil): PyObject {.def.} = "drawer"
+let sizes = {"a": (1, 2, "x")}
+proc sizeOf(k: PyObject): PyObject {.def.} =
+  let (n, w, name) = sizes.get(k, (nil, nil, nil))
+  (n, w, name)
+proc noneTuple(k: PyObject): PyObject {.def.} = sizes.get(k, (nil, nil, nil))
+
+# A slice of literals, `a[0..^1]`: made once
+proc wholeAnd(a: PyObject, i: int): PyObject {.def.} = a[0..^1, i]
+proc slices(a: PyObject): PyList {.def.} =
+  result = PyList()
+  result.add a[0..^1]
+  result.add a[1..<3]
+  result.add a[^2..^1]
+  result.add a[1..2]
