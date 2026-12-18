@@ -95,7 +95,7 @@ proc main() =
   # Each file's Python module: its name in its package (the folders of
   # `__init__` files above it).
   let run = Run()
-  # (Cython's directives, as nimtocy's `--c` takes them, that change C)
+  # (Cython's directives, as nimtocy takes them, that change C)
   for d in directives:
     let parts = d.split('=', 1)
     if parts.len != 2: quit "nimc: --directive takes NAME=VALUE, not: " & d
