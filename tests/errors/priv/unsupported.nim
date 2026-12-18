@@ -1,6 +1,7 @@
-## A module the translator cannot translate: what imports it fails too.
+## A module with a mistake that Nim's check finds: what imports it fails
+## too.
 
 type Box*[T] = object
   item: T
 
-proc made*(): cint = 1
+proc made*(): cint = missing

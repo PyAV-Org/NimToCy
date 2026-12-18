@@ -1,1 +1,2 @@
-tests/errors/priv/unsupported.nim(3, 14) Error: generic types are unsupported
+priv/unsupported.nim(7, 22) Error: undeclared identifier: 'missing'
+priv/unsupported.nim(7, 22) Error: expression 'missing' has no type (or is ambiguous)
