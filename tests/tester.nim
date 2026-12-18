@@ -13,14 +13,21 @@
 ##    `<name>_check.py` are compiled to an extension module and the check
 ##    script is run against it.
 ## 5. `nimc` (`--c`, docs/nim-to-c.md): every case and example must compile
-##    to C. When a C compiler and a Python 3.15 or later are there
+##    to C, once, for the free-threaded stable ABI (abi3t: 3.15 and later).
+##    When a C compiler and a Python 3.15 or later are there
 ##    (`$NIMTOCY_PYTHON_ABI3T`, `python3.15t`, `python3.15`), the cases are
-##    built once, as `.abi3t.so`, with `-Wall -Werror` (and the warnings of
+##    built as `.abi3t.so`, with `-Wall -Werror` (and the warnings of
 ##    unreachable code and of a sign compare), and with each such
 ##    Python every one is imported and the `<name>_check.py` scripts are
 ##    run: the same binary, with and without the GIL. On an arm64 Mac,
 ##    x86-64's compiler checks the C as well. (The examples, which need a
-##    library's headers, need only compile to C.)
+##    library's headers, need only compile to C.) The same C is then built
+##    again for two more targets, each skipped (with its own Python
+##    missing): `-DPy_LIMITED_API=0x030C0000` against a 3.12's headers
+##    (`$NIMTOCY_PYTHON_312`, `python3.12`; run by it, and by 3.13 and 3.14
+##    too, `$NIMTOCY_PYTHON_313`/`$NIMTOCY_PYTHON_314`, when the GIL and
+##    found), and the full API against a free-threaded 3.14's headers
+##    (`$NIMTOCY_PYTHON_314T`, `python3.14t`).
 ## 6. Speed: `tests/bench/guard.nim`, built by nimc and by Cython
 ##    (its abi3 build, with the first such Python that has the GIL and
 ##    Cython), is timed in one process; nimc's must be no more than
@@ -410,6 +417,113 @@ block nimcStep:
   for i, (output, code) in runAll(runCmds):
     check code == 0, runs[i][0].extractFilename & " " & runs[i][1]
     if code != 0: echo output.indent(8)
+
+  # Target 2: -DPy_LIMITED_API=0x030C0000 against 3.12 headers, run by
+  # 3.12 itself and (if there, the GIL) by 3.13 and 3.14 too.
+  block target312:
+    var py312, inc312 = ""
+    for candidate in [getEnv("NIMTOCY_PYTHON_312"), "python3.12"]:
+      if candidate.len == 0: continue
+      let (output, code) = execCmdEx(quoteShell(candidate) &
+        " -c \"import sys, sysconfig; print(int(sys.version_info >= (3, 12) " &
+        "and not sysconfig.get_config_var('Py_GIL_DISABLED')), " &
+        "sysconfig.get_paths()['include'])\"")
+      let parts = output.strip.split(' ', 1)
+      if code != 0 or parts.len != 2 or parts[0] != "1": continue
+      py312 = candidate
+      inc312 = parts[1]
+      break
+    if py312.len == 0:
+      echo "  skip  (target 2: needs a 3.12 Python; set NIMTOCY_PYTHON_312)"
+      break target312
+    var pythons312 = @[py312]
+    var seen312 = @[findExe(py312).expandFilename]
+    for candidate in [getEnv("NIMTOCY_PYTHON_313"), "python3.13",
+                      getEnv("NIMTOCY_PYTHON_314"), "python3.14"]:
+      if candidate.len == 0: continue
+      let found = findExe(candidate)
+      let resolved = if found.len > 0: found.expandFilename else: ""
+      if resolved.len == 0 or resolved in seen312: continue
+      seen312.add resolved
+      let (output, code) = execCmdEx(quoteShell(candidate) &
+        " -c \"import sys, sysconfig; print(int(sys.version_info >= (3, 12) " &
+        "and not sysconfig.get_config_var('Py_GIL_DISABLED')))\"")
+      if code == 0 and output.strip == "1": pythons312.add candidate
+    let dir312 = nbuild / "out312"
+    createDir(dir312)
+    var ccCmds312: seq[string]
+    for name in built:
+      ccCmds312.add quoteShell(cc) & " " & shared &
+        " -O1 -Wall -Wsign-compare -Wunreachable-code -Werror -Wno-unused " &
+        "-DPy_LIMITED_API=0x030C0000 -I" & quoteShell(inc312) & " -o " &
+        quoteShell(dir312 / name & ".so") & " " &
+        quoteShell(nbuild / "out" / name & ".c")
+    let ccRuns312 = runAll(ccCmds312)
+    var built312: seq[string]
+    for i, name in built:
+      let (cout, ccode) = ccRuns312[i]
+      check ccode == 0, "cc(3.12) " & name
+      if ccode == 0: built312.add name
+      else: echo cout.indent(8)
+    var runs312: seq[(string, string)]
+    var runCmds312: seq[string]
+    for python in pythons312:
+      for name in built312:
+        let checkScript = root / "tests/cases" / name & "_check.py"
+        let cmd =
+          if fileExists(checkScript): quoteShell(python) & " " & quoteShell(checkScript)
+          else: quoteShell(python) & " -c \"import " & name & "\""
+        runs312.add (python, name)
+        runCmds312.add "cd " & quoteShell(dir312) &
+          " && PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 " & cmd
+    for i, (output, code) in runAll(runCmds312):
+      check code == 0, runs312[i][0].extractFilename & " " & runs312[i][1]
+      if code != 0: echo output.indent(8)
+
+  # Target 3: the full API, no limited macro, against free-threaded 3.14
+  # headers (Py_GIL_DISABLED): a 3.14t build, run by 3.14t itself.
+  block target314t:
+    var py314t, inc314t = ""
+    for candidate in [getEnv("NIMTOCY_PYTHON_314T"), "python3.14t"]:
+      if candidate.len == 0: continue
+      let (output, code) = execCmdEx(quoteShell(candidate) &
+        " -c \"import sys, sysconfig; print(int(sys.version_info >= (3, 14) " &
+        "and bool(sysconfig.get_config_var('Py_GIL_DISABLED'))), " &
+        "sysconfig.get_paths()['include'])\"")
+      let parts = output.strip.split(' ', 1)
+      if code != 0 or parts.len != 2 or parts[0] != "1": continue
+      py314t = candidate
+      inc314t = parts[1]
+      break
+    if py314t.len == 0:
+      echo "  skip  (target 3: needs a free-threaded 3.14; set NIMTOCY_PYTHON_314T)"
+      break target314t
+    let dir314t = nbuild / "out314t"
+    createDir(dir314t)
+    var ccCmds314t: seq[string]
+    for name in built:
+      ccCmds314t.add quoteShell(cc) & " " & shared &
+        " -O1 -Wall -Wsign-compare -Wunreachable-code -Werror -Wno-unused -I" &
+        quoteShell(inc314t) & " -o " & quoteShell(dir314t / name & ".so") & " " &
+        quoteShell(nbuild / "out" / name & ".c")
+    let ccRuns314t = runAll(ccCmds314t)
+    var built314t: seq[string]
+    for i, name in built:
+      let (cout, ccode) = ccRuns314t[i]
+      check ccode == 0, "cc(3.14t) " & name
+      if ccode == 0: built314t.add name
+      else: echo cout.indent(8)
+    var runCmds314t: seq[string]
+    for name in built314t:
+      let checkScript = root / "tests/cases" / name & "_check.py"
+      let cmd =
+        if fileExists(checkScript): quoteShell(py314t) & " " & quoteShell(checkScript)
+        else: quoteShell(py314t) & " -c \"import " & name & "\""
+      runCmds314t.add "cd " & quoteShell(dir314t) &
+        " && PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 " & cmd
+    for i, (output, code) in runAll(runCmds314t):
+      check code == 0, py314t.extractFilename & " " & built314t[i]
+      if code != 0: echo output.indent(8)
 
   echo "speed"
   if getEnv("NIMTOCY_BENCH") == "0":
