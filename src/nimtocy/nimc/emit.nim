@@ -183,6 +183,7 @@ type
     lines: Table[string, seq[(string, int)]]
       ## where each line of a file Nim read is from (see `checkFiles`)
     sources: Table[string, seq[string]]   ## the text of those files
+    ruleErrors: seq[(string, int, int, string)]   ## see rules.nim
     fn: Fn
 
 proc srcLine(e: Emitter; info: TLineInfo): int =
@@ -211,8 +212,8 @@ proc fail(e: Emitter; n: PNode; msg: string) {.noreturn.} =
     where = toFileLineCol(e.conf, n.info) & " "
     if path in e.lines and line in 1 .. e.lines[path].len:
       let (f, l) = e.lines[path][line - 1]
-      where = f & "(" & $l & ") "
-  raise newException(NimcError, where & "nimc: " & msg)
+      where = f & "(" & $l & ", " & $(n.info.col.int + 1) & ") "
+  raise newException(NimcError, where & "Error: nimc: " & msg)
 
 proc cstr(s: string): string =
   result = "\""
@@ -7610,3 +7611,5 @@ proc finish*(e: var Emitter): string =
       o[at] = "  if (__ntc_import_types(" & t & ", " & $kept.len & ") < 0) return -1;"
   o = o[0 ..< initAt] & tables & o[initAt .. ^1]
   o.join("\n").replace("Py_NewRef(Py_None)", "Py_None") & "\n"
+
+include rules

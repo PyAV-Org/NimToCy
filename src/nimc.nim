@@ -11,7 +11,7 @@
 ## compiler's semantic pass is linked in).
 
 import std/[os, parseopt, strutils, sequtils, algorithm, tables, sets]
-import nimtocy/[check, parse, translate]
+import nimtocy/[check, parse, imports]
 import compiler/[ast, renderer]
 import nimtocy/nimc/[front, emit]
 
@@ -52,26 +52,17 @@ proc main() =
     for rel in found.sorted:
       given.add f / rel
       place[f / rel] = top / parentDir(rel)
-  # The translator finds what the files import, and which import each other
-  # (an import cycle is checked as one module), as nimtocy's check does.
-  # (Every file's errors are told, then nothing is written.)
+  # What the files import, and which import each other (an import cycle
+  # is checked as one module). (Every file is read, and its syntax errors
+  # told, before any check.)
   var broken = false
-  var said: HashSet[string]   # (a module's errors, with each that imports it)
-  staticEcho = false   # (the checker runs a `static:` block, and shows it)
   # (each file read once: the check, and what nimc reads of it later, take
   # this text, if the file changes meanwhile)
   var texts: Table[string, string]
   for f in given:
     try:
       texts[absolutePath(f)] = readFile(f)
-      discard translate(parseNim(texts[absolutePath(f)], f).tree, extractFilename(f),
-        parentDir(absolutePath(f)), paths.mapIt(absolutePath(it)), defines)
-    except TranslateError as e:
-      for line in e.msg.splitLines:
-        let line = if line.startsWith(extractFilename(f) & "("):
-            f & line[extractFilename(f).len .. ^1] else: line
-        if not said.containsOrIncl(line): stderr.writeLine line
-      broken = true
+      scanImports(f, paths, defines, texts[absolutePath(f)])
     except NimSyntaxError:
       broken = true   # (the compiler has said where)
     except IOError as e:
@@ -158,6 +149,13 @@ proc main() =
       failed = true
   findMethods(run)
   settle(run)
+  # (NimToCy's rules beyond Nim's: every module's errors, then nothing is
+  # written)
+  for (f, e) in emitters.mitems:
+    for msg in checkRules(e):
+      stderr.writeLine msg
+      failed = true
+  if failed: quit 1
   for (f, e) in emitters.mitems:
     let dir = outdir / place.getOrDefault(f)
     createDir(dir)

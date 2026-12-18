@@ -1,12 +1,12 @@
 ## Test runner.
 ##
-## 1. Errors: every `tests/errors/*.nim` must fail with exactly the messages
-##    in the matching `.expected` file. Run with `--update` to rewrite them.
-## 2. Checker: every case and example must pass `nimtocy --check`; every
+## 1. Checker: every case and example must pass `nimtocy --check`; every
 ##    `tests/checkerrors/*.nim` must fail with each line of its `.expected`
 ##    file appearing in the output (substring match: Nim's wording varies).
 ##    `--update` rewrites these `.expected` files too.
-## 3. `nimc` (docs/nim-to-c.md): every case and example must compile
+## 2. `nimc` (docs/nim-to-c.md): every `tests/errors/*.nim` must fail with
+##    exactly the messages in the matching `.expected` file (`--update`
+##    rewrites them), and every case and example must compile
 ##    to C, once, for the free-threaded stable ABI (abi3t: 3.15 and later).
 ##    When a C compiler and a Python 3.15 or later are there
 ##    (`$NIMTOCY_PYTHON_ABI3T`, `python3.15t`, `python3.15`), the cases are
@@ -23,7 +23,7 @@
 ##    found), and the full API against a free-threaded 3.14's headers
 ##    (`$NIMTOCY_PYTHON_314T`, `python3.14t`) and a GIL 3.14's
 ##    (`$NIMTOCY_PYTHON_314`, `python3.14`).
-## 4. Speed: `tests/bench/guard.nim`, built by nimc, is timed and the
+## 3. Speed: `tests/bench/guard.nim`, built by nimc, is timed and the
 ##    result printed; it never fails. Set `NIMTOCY_BENCH=0` to skip it.
 ##
 ## What runs another program (`nim check`, nimc, the C compiler, Python)
@@ -33,7 +33,7 @@
 ## stops while one runs.
 
 import std/[os, osproc, strutils, algorithm, times, exitprocs]
-import ../src/nimtocy/[parse, translate, check]
+import ../src/nimtocy/[parse, imports, check]
 
 let root = currentSourcePath.parentDir.parentDir
 let update = "--update" in commandLineParams()
@@ -99,27 +99,11 @@ proc runAll(cmds: seq[string]): seq[(string, int)] =
       finished = true
     if not finished: sleep 5
 
-var generated: seq[string]   # (every case and example, once translated:
-                              # what `nimc` needs to find their imports)
+var generated: seq[string]   # (every case and example, with what each
+                              # imports found: see imports.nim)
 for file in sources("tests/cases") & sources("examples"):
-  discard translate(parseNim(readFile(file), file).tree, file.extractFilename,
-    dir = file.parentDir, defines = @["nimtocyTest"])
+  scanImports(file, @[], @["nimtocyTest"])
   generated.add file
-
-echo "error reporting"
-for file in sources("tests/errors"):
-  var msg = ""
-  try:
-    discard translate(parseNim(readFile(file), file).tree, file.extractFilename,
-      dir = file.parentDir)
-  except TranslateError as e:
-    msg = e.msg.replace(root & "/", "") & "\n"   # (an import's path)
-  let expectedPath = file.changeFileExt("expected")
-  if update:
-    writeFile(expectedPath, msg)
-    continue
-  check msg == readFile(expectedPath), "errors " & file.relativePath(root)
-  if msg != readFile(expectedPath): showDiff(expectedPath, msg)
 
 echo "nim checker"
 let examples = root / "examples"
@@ -161,12 +145,9 @@ for file in generated:
   eachCase.add (file, checkLater(@[file], @["nimtocyTest"]))
 let bad = sources("tests/checkerrors")
 for file in bad:
-  # (for the translator to see what they import; their mistakes are the
-  # checker's to find)
-  try:
-    discard translate(parseNim(readFile(file), file).tree,
-      file.extractFilename, dir = file.parentDir)
-  except TranslateError: discard
+  # (what they import; their mistakes are the checker's to find)
+  try: scanImports(file, @[], @[])
+  except NimSyntaxError: discard
 let all = generated
 # (one `nim check` for many files, which says which of them have errors)
 let together = checkLater(all & bad, @["nimtocyTest"])
@@ -264,6 +245,30 @@ block nimcStep:
     let (xout, xcode) = nimcRuns[i]
     check xcode == 0, "nimc " & ex
     if xcode != 0: echo xout.indent(8)
+  # NimToCy's errors: each of `tests/errors` must fail with exactly the
+  # messages of its `.expected` file (the checker's, then nimc's rules').
+  block errorsStep:
+    let errs = sources("tests/errors")
+    var errCmds: seq[string]
+    for file in errs:
+      errCmds.add "cd " & quoteShell(file.parentDir) & " && " & env &
+        quoteShell(nimcExe) & " --outdir:" & quoteShell(nbuild / "errors") &
+        " " & quoteShell(file.extractFilename) & " 2>&1"
+    for i, (output, code) in runAll(errCmds):
+      let file = errs[i]
+      # (the errors alone, of paths below the file's directory, without
+      # Nim's notes: where a template was instantiated, the candidates)
+      var msg = ""
+      for line in output.splitLines:
+        if " Error: " in line:
+          msg.add line.replace(file.parentDir & "/", "").replace(root & "/", "") & "\n"
+      let expectedPath = file.changeFileExt("expected")
+      if update:
+        writeFile(expectedPath, msg)
+        continue
+      check code != 0 and msg == readFile(expectedPath),
+        "errors " & file.relativePath(root)
+      if msg != readFile(expectedPath): showDiff(expectedPath, msg)
   var cases: seq[string]   # (those whose C nimc wrote)
   for i, group in groups:
     let (gout, gcode) = nimcRuns[exampleNames.len + i]

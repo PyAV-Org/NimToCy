@@ -1,7 +1,7 @@
 ## NimToCy command line: translate Nim source files to C.
 
 import std/[os, osproc, parseopt, strutils, sequtils, algorithm, sets]
-import nimtocy/[parse, translate, check]
+import nimtocy/[parse, imports, check]
 
 const usage = """
 nimtocy - translate Nim into C for Python's free-threaded stable ABI
@@ -104,37 +104,21 @@ proc main(): int =
     stderr.write usage
     return 2
 
-  # Every file is tried: one run reports the errors of all of them.
+  # Every file is read: one run reports the errors of all of them.
   var status = 0
   type Done = tuple
     file, sub: string
-    res: TranslateResult
     ok: bool
   var done: seq[Done]
-  var said: HashSet[string]   # (a module's errors, with each that imports it)
   var unread: HashSet[string]   # (not parsed: not for `nim check` either)
-  var given: seq[(string, string)]   # (a run's file's path, as given)
-  for (file, sub) in inputs(files):
-    given.add (absolutePath(file) & "(", file & "(")
   for (file, sub) in inputs(files):
     if not fileExists(file):
       stderr.writeLine "nimtocy: no such file: " & file
       status = 1
       continue
-    staticEcho = checking == ckOff
-    var d: Done = (file, sub, TranslateResult(), true)
+    var d: Done = (file, sub, true)
     try:
-      d.res = translate(parseNim(readFile(file), file).tree,
-        extractFilename(file), parentDir(absolutePath(file)),
-        paths.mapIt(absolutePath(it)), defines)
-    except TranslateError as e:
-      d.ok = false
-      if checking != ckOnly:
-        for line in e.msg.splitLines:
-          let line = (if line.startsWith(extractFilename(file) & "("):
-            file & line[extractFilename(file).len .. ^1] else: line).multiReplace(given)
-          if not said.containsOrIncl(line): stderr.writeLine line
-        status = 1
+      scanImports(file, paths, defines)
     except NimSyntaxError:
       d.ok = false   # (the compiler has said where)
       unread.incl absolutePath(file)
@@ -147,8 +131,8 @@ proc main(): int =
     done.add d
 
   if checking != ckOff and done.len > 0:
-    # One `nim check` for the whole run. The translator has found the
-    # modules that the files import.
+    # One `nim check` for the whole run, with the modules that the files
+    # import.
     # (A file that another one `include`s is checked as part of that one.)
     let checked = done.mapIt(absolutePath(it.file)).filterIt(
       it notin includedModules() and it notin unread)
@@ -172,10 +156,9 @@ proc main(): int =
       if absolutePath(d.file) in res.failed: d.ok = false
   if checking == ckOnly: return status
 
-  if done.anyIt(it.ok and it.res.py.len > 0):
+  if done.anyIt(it.ok):
     # nimc, beside nimtocy (or on PATH), compiles the run's files to C, all
-    # in one run: their modules call each other's procs. Each module's C
-    # goes beside its .py.
+    # in one run: their modules call each other's procs.
     var nimc = getAppDir() / "nimc" & ExeExt
     if not fileExists(nimc): nimc = findExe("nimc")
     if nimc.len == 0:
@@ -193,16 +176,14 @@ proc main(): int =
     p.close()
     if code != 0: status = 1
     else:
-      for (file, sub, res, ok) in done:
-        if not ok or res.py.len == 0: continue
+      for (file, sub, ok) in done:
+        if not ok: continue
         let (dir, name, _) = splitFile(file)
         let dest = if outdir.len > 0: outdir / sub else: dir
         let c = tmp / sub / name & ".c"
         if dest.len > 0: createDir(dest)
+        # (a module of declarations alone, of C's, has none)
         if fileExists(c): update(dest / name & ".c", readFile(c))
-        else:
-          stderr.writeLine "nimtocy: nimc wrote no C for " & file
-          status = 1
     removeDir(tmp)
   status
 
