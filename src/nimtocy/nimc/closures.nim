@@ -89,10 +89,11 @@ proc envStart(e: var Emitter; s: PSym) =
   if s.id notin e.envVars: return
   let st = e.envStruct(s)
   var L = @[st & " {"]
-  var objs: seq[string]
+  var objs, seqs: seq[string]
   for v in e.envVars[s.id]:
     L.add "  " & e.decl(v.typ, e.envField[v.id], v.ast) & ";"
     if isPy(v.typ): objs.add e.envField[v.id]
+    elif isCSeq(v.typ): seqs.add e.envField[v.id]   # (its own, freed with it)
   if L.len == 1: L.add "  char __ntc_empty;"
   L.add "};"
   let stem = st[7 .. ^1]
@@ -101,6 +102,7 @@ proc envStart(e: var Emitter; s: PSym) =
   L.add "  return 0;\n}"
   L.add "static void __ntc_cl_" & stem & "(void *d) {"
   for o in objs: L.add "  Py_CLEAR(((" & st & " *)d)->" & o & ");"
+  for q in seqs: L.add "  __ntc_seq_free(&((" & st & " *)d)->" & q & ");"
   L.add "}"
   e.typeDefs.add L.join("\n")
   e.fn.decls.add "PyObject *__ntc_env = NULL;"
@@ -110,7 +112,12 @@ proc envStart(e: var Emitter; s: PSym) =
   for v in e.envVars[s.id]:
     if v.kind == skParam:
       let f = e.envField[v.id]
-      e.ln f & " = " & (if isPy(v.typ): "Py_XNewRef(__ntc_p_" & f & ")" else: "__ntc_p_" & f) & ";"
+      if isCSeq(v.typ):
+        # (a copy of the caller's)
+        e.chk("__ntc_seq_assign(&" & f & ", __ntc_p_" & f & ", " & e.itemSize(v.typ, s.ast) &
+          ") < 0", s.ast)
+      else:
+        e.ln f & " = " & (if isPy(v.typ): "Py_XNewRef(__ntc_p_" & f & ")" else: "__ntc_p_" & f) & ";"
 
 proc envDefines(e: var Emitter; s: PSym; undo: bool): string =
   ## The `#define`s that make a shared variable's name its env's field (or

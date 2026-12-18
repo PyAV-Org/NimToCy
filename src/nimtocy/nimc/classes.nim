@@ -1056,6 +1056,8 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
     L.add "    PyErr_SetRaisedException(exc); }"
   for f in c.fields:
     if f.holds: L.add "  Py_CLEAR(" & p & "->" & fieldName(f) & ");"
+    elif isCSeq(f.typ): L.add "  __ntc_seq_free(&" & p & "->" & fieldName(f) & ");"
+      # (a string's or a seq's: the object's own)
   if c.base == nil:
     L.add "  { PyTypeObject *tp = Py_TYPE(o);"
     for collected in [true, false]:
@@ -1101,9 +1103,15 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
         L.add "  __NTC_SET(" & src & ", Py_NewRef(v));"
       else:
         L.add "  if (!v) { PyErr_SetString(PyExc_TypeError, \"cannot delete attribute\"); return -1; }"
-        L.add "  { " & e.decl(f.typ, "x", f.ast) & ";"
-        L.add "    " & e.unbox(f.typ, "v", "x", "return -1", f.ast)
-        L.add "    " & src & " = x; }"
+        if isCSeq(f.typ):
+          # (a value of its own, what it held freed)
+          L.add "  { __ntc_seq x = {0};"
+          L.add "    " & e.unbox(f.typ, "v", "x", "return -1", f.ast)
+          L.add "    __ntc_seq_move(&" & src & ", &x); }"
+        else:
+          L.add "  { " & e.decl(f.typ, "x", f.ast) & ";"
+          L.add "    " & e.unbox(f.typ, "v", "x", "return -1", f.ast)
+          L.add "    " & src & " = x; }"
       L.add "  return 0;"
       L.add "}"
     gdefs.add "  {" & cstr(f.name.s) & ", __ntc_fg_" & m & "_" & fname & ", " &
@@ -1272,9 +1280,11 @@ proc autoInit(e: var Emitter; c: PyClassInfo): string =
           cstr(f.name.s) & ") < 0) goto err;"
       L.add "  if (PyObject_SetAttr(a[0], " & k & ", " & o & ") < 0) goto err;"
     else:
-      L.add "  { " & e.decl(f.typ, "x", f.ast) & "; PyObject *v;"
+      L.add "  { " & e.decl(f.typ, "x", f.ast) & (if isCSeq(f.typ): " = {0}" else: "") &
+        "; PyObject *v;"
       L.add "    " & e.unbox(f.typ, o, "x", "goto err", f.ast)
       L.add "    v = " & e.box(f.typ, "x", f.ast) & ";"
+      if isCSeq(f.typ): L.add "    __ntc_seq_free(&x);"
       L.add "    if (!v || PyObject_SetAttr(a[0], " & k & ", v) < 0) { Py_XDECREF(v); goto err; }"
       L.add "    Py_DECREF(v); }"
   L.add "  Py_RETURN_NONE;"

@@ -708,6 +708,9 @@ proc contains*[S: PyStrItself](s: S; c: char): bool = discard
 proc contains*[S: PyStrItself](s, sub: S): bool = discard
 proc contains*[S: PyStrItself](s: S; sub: string): bool = discard
 proc `$`*[S: PyStrItself](s: S): string {.magic: "StrToStr".}
+proc contains*(s: string; c: char): bool = discard
+  ## `c in s` of a Nim string: of its bytes, as Nim's (not Python's `in`
+  ## of its str, which a converter would make of it)
 iterator items*[S: PyStrItself](s: S): char = discard
 iterator pairs*[S: PyStrItself](s: S): (int, char) = discard
 converter strToChars*(x: PyStr): ptr cchar = discard

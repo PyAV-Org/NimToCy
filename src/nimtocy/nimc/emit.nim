@@ -106,6 +106,7 @@ type
     ## What the modules of one run know of each other.
     cStringUtf8*: bool
       ## `c_string_encoding=utf8`, Cython's directive: a str is a `char *`
+    pyStrType*: PType   ## cytypes' `PyStr`: see `exprRaw`
     modules*: Table[string, string]
       ## each file's (by its absolute path) Python module: `av.codec.codec`
     fallible: HashSet[int]          ## the procs that may raise, of them all
@@ -137,6 +138,7 @@ type
     defs: seq[string]               ## what puts each def proc in the module
     consts: OrderedTable[string, string]   ## a constant's C variable, by
                                            ## its kind and text
+    strLits: Table[string, string]  ## a Nim string literal's C, by its text
     constDefs: seq[string]
     procNames: Table[int, string]   ## a proc's C name, by symbol id
     typeNames: Table[int, string]   ## a struct's C name, by type id
@@ -365,10 +367,16 @@ proc isPy(t: PType): bool
 proc fromSystem(s: PSym): bool
 proc isByteArray(t: PType): bool
 proc byteArrayOf(n: PNode): PNode
+proc isNStr(t: PType): bool
+proc itemDecl(e: var Emitter; t: PType; name: string; n: PNode): string =
+  ## A tuple's or an object's item: a Nim string in one is Python's str of
+  ## it, an object (see `isPyItem`).
+  if isNStr(t): "PyObject *" & name else: e.decl(t, name, n)
+
 proc tupleName(e: var Emitter; t: PType; n: PNode): string =
   ## The C struct of a tuple type: one for each list of item types.
   var items: seq[string]
-  for it in t.kids: items.add e.decl(it, "", n).strip
+  for it in t.kids: items.add e.itemDecl(it, "", n).strip
   let key = items.join(", ")
   if key in e.tupleNames: return e.tupleNames[key]
   result = "__ntc_tuple" & $e.tupleNames.len & "_" & mangle(e.modName)
@@ -377,7 +385,7 @@ proc tupleName(e: var Emitter; t: PType; n: PNode): string =
   for i in 0 ..< t.kidsLen:
     if t[i].skipTypes({tyGenericInst, tyAlias}).kind == tySequence and not isPy(t[i]):
       e.fail(n, "a seq in a tuple is not done yet")
-    fields.add "  " & e.decl(t[i], "f" & $i, n) & ";"
+    fields.add "  " & e.itemDecl(t[i], "f" & $i, n) & ";"
   e.typeDefs.add "typedef struct " & result & " {\n" & fields.join("\n") &
     "\n} " & result & ";"
 
@@ -410,7 +418,7 @@ proc structName(e: var Emitter; t: PType; n: PNode): string =
     if f.sym.typ.skipTypes({tyGenericInst, tyAlias}).kind == tySequence and
         not isPy(f.sym.typ):
       e.fail(n, "a seq in an object is not done yet")
-    fields.add "  " & e.decl(f.sym.typ, fieldName(f.sym), n) & ";"
+    fields.add "  " & e.itemDecl(f.sym.typ, fieldName(f.sym), n) & ";"
   if fields.len == 0: fields.add "  char __ntc_empty;"
   e.typeDefs.add "struct " & name & " {\n" & fields.join("\n") & "\n};"
   name
@@ -421,6 +429,7 @@ proc isPyClassOf(t: PType): bool =
   s != nil and s.kind == tyGenericInst and s.genericHead.sym != nil and
     s.genericHead.sym.name.s == "PyClassOf"
 
+proc isPyItem(t: PType): bool
 proc isPy(t: PType): bool =
   ## A Python object's type: a `str`, a `PyObject` or a class (or a class
   ## as a value); or the `varargs[PyObject]` of a `def` proc, Python's
@@ -428,10 +437,22 @@ proc isPy(t: PType): bool =
   if t == nil: return false
   if isPyClassOf(t): return true
   let s = t.skipTypes({tyGenericInst, tyAlias, tySink, tyVar, tyLent, tyOwned})
-  if s.kind in {tyVarargs, tySequence, tyOpenArray}: return isPy(s.elementType)
+  if s.kind in {tyVarargs, tySequence, tyOpenArray}: return isPyItem(s.elementType)
     # (`*args`, and a slice of it: Python's tuple)
   # (a Nim closure is an object of the runtime's: see closures.nim)
-  s.kind in {tyString, tyRef, tyNil} or s.kind == tyProc and s.callConv == ccClosure
+  s.kind in {tyRef, tyNil} or s.kind == tyProc and s.callConv == ccClosure
+
+proc isNStr(t: PType): bool =
+  ## Nim's `string`: a `__ntc_seq` of its UTF-8 bytes (see runtime.h), a
+  ## value, as a seq of C values is. (Python's `str` is `PyStr`.)
+  t != nil and t.skipTypes({tyGenericInst, tyAlias, tySink, tyVar, tyLent, tyOwned,
+    tyDistinct}).kind == tyString
+
+proc isPyItem(t: PType): bool =
+  ## Whether a container or a tuple holds an item of `t` as an object: one
+  ## of Python's, and a Nim string too, Python's str of it (a `seq[string]`
+  ## is a list of strs; its items convert as they are read and stored).
+  isPy(t) or isNStr(t)
 
 
 proc isOutVar(t: PType): bool =
@@ -448,7 +469,7 @@ proc pyItems(t: PType; at = ""): seq[string] =
   let tt = t.skipTypes(abstractRange + {tyGenericInst, tyAlias})
   if tt.kind != tyTuple: return
   for i in 0 ..< tt.kidsLen:
-    if isPy(tt[i]): result.add at & ".f" & $i
+    if isPyItem(tt[i]): result.add at & ".f" & $i
     else: result.add pyItems(tt[i], at & ".f" & $i)
 
 proc isCSeq(t: PType): bool =
@@ -456,7 +477,12 @@ proc isCSeq(t: PType): bool =
   if t == nil or isPy(t): return false
   let s = t.skipTypes({tyGenericInst, tyAlias, tySink, tyVar, tyLent, tyDistinct})
   # (not `@[]`'s, of no items yet, which cy.nim makes a list)
-  s.kind == tySequence and s.elementType.kind != tyEmpty
+  s.kind == tyString or s.kind == tySequence and s.elementType.kind != tyEmpty
+
+proc isLentSeq(t: PType): bool =
+  ## A `lent` seq or string: Nim's view of one, a `__ntc_seq` that borrows
+  ## its items (a proc's result that is a parameter's, or a field's).
+  t != nil and t.kind == tyLent and isCSeq(t)
 
 proc seqItem(t: PType): PType =
   t.skipTypes({tyGenericInst, tyAlias, tySink, tyVar, tyLent, tyDistinct}).elementType
@@ -492,7 +518,6 @@ proc builtinOf(t: PType): string =
   ## The builtin type a Python object of `t` is (as Cython checks it: "" for
   ## any object).
   let s = t.skipTypes({tyGenericInst, tyAlias, tySink, tyVar, tyLent})
-  if s.kind == tyString: return "str"
   if s.kind == tyVarargs: return "tuple"
   var name = typeToString(t.skipTypes({tyVar, tyLent, tySink}))
   name = name.split('[')[0]
@@ -502,6 +527,10 @@ proc builtinOf(t: PType): string =
     result = "str"   # (`PyStr` by another name, as the checker gives a branch's type)
 
 proc typeObj(b: string): string = "(PyObject *)&" & builtinTypes[b]
+
+proc strAsPy(t: PType): string =
+  ## The builtin that an object of `t` is, a Nim string's its str's.
+  if isNStr(t): "str" else: builtinOf(t)
 
 const pyExceptions = ["BaseException", "Exception", "ArithmeticError",
   "AssertionError", "AttributeError", "BufferError", "EOFError",
@@ -545,6 +574,7 @@ proc cType(e: var Emitter; t: PType; n: PNode = nil): string =
     else: e.cType(t.skipModifier, n)
   of tyAlias, tySink, tyDistinct, tyTypeDesc: e.cType(t.skipModifier, n)
   of tyPtr, tyVar, tyLent:
+    if t.kind == tyLent and isCSeq(t): return "__ntc_seq"   # (see `isLentSeq`)
     let item = t.elementType
     if item.skipTypes({tyGenericInst, tyAlias}).kind == tyUncheckedArray:
       e.cType(item.skipTypes({tyGenericInst, tyAlias}).elementType, n) & " *"
@@ -577,7 +607,7 @@ proc cType(e: var Emitter; t: PType; n: PNode = nil): string =
     (if signed: "int" else: "uint") & $(size * 8) & "_t"
   of tyObject: e.structName(t, n)
   of tyTuple: e.tupleName(t, n)
-  of tySequence: "__ntc_seq"   # (of C values: see runtime.h)
+  of tySequence, tyString: "__ntc_seq"   # (of C values: see runtime.h)
   of tyProc:
     if t.callConv == ccClosure: return "PyObject *"
     # (a C function's pointer: a typedef of its signature, made once)
@@ -952,7 +982,13 @@ proc capture(e: var Emitter; body: proc (e: var Emitter): string):
   e.fn.lines = saved
 
 proc expr(e: var Emitter; n: PNode): string
+proc exprRaw(e: var Emitter; n: PNode): string
 proc stmt(e: var Emitter; n: PNode)
+proc seqVar(e: var Emitter): string
+proc itemSize(e: var Emitter; t: PType; n: PNode): string
+proc strLit(e: var Emitter; text: string): string
+proc strOf(e: var Emitter; o: string; n: PNode): string
+proc objMade(e: Emitter; n: PNode): bool
 proc varArg(n: PNode; i: int): PNode
 proc stored(e: var Emitter; value: PNode; dest: PType): string
 proc assignInto(e: var Emitter; dst: string; t: PType; src: PNode)
@@ -1235,11 +1271,14 @@ proc obj(e: var Emitter; n: PNode): string =
       return
   while true:
     if n.kind in {nkHiddenStdConv, nkHiddenSubConv, nkHiddenCallConv, nkConv} and
-        n.len == 2 and isPy(n[1].typ):
+        n.len == 2 and isPyItem(n[1].typ):
+      n = n[1]   # (and a Nim string's, which is its str here)
+    elif n.kind in nkCallKinds and n.len == 2 and n[0].kind == nkSym and
+        n[0].sym.kind == skConverter and isPyItem(n[1].typ):
       n = n[1]
     elif n.kind in nkCallKinds and n.len == 2 and n[0].kind == nkSym and
-        n[0].sym.kind == skConverter and isPy(n[1].typ):
-      n = n[1]
+        n[0].sym.magic == mStrToStr:
+      n = n[1]   # (`$s` of a string, or of a str: itself)
     else: break
   var lit = n
   while true:
@@ -1251,6 +1290,11 @@ proc obj(e: var Emitter; n: PNode): string =
           if lit[i].kind notin {nkEmpty, nkCommentStmt}: empty = false); empty)):
       lit = lit[^1]   # (a value with nothing before it)
     else: break
+  if lit.kind in {nkStrLit .. nkTripleStrLit} and isNStr(lit.typ):
+    return e.konst('s', lit.strVal)   # (a Nim string literal: its str, made once)
+  if lit.kind == nkSym and lit.sym.kind == skConst and isNStr(lit.typ) and
+      lit.sym.astdef != nil and lit.sym.astdef.kind in {nkStrLit .. nkTripleStrLit}:
+    return e.konst('s', lit.sym.astdef.strVal)
   if lit.kind in {nkIntLit .. nkInt64Lit} and not isPy(n.typ):
     return e.konst('i', $lit.intVal)   # (made once, as the module starts)
   if lit.kind in {nkFloatLit, nkFloat64Lit} and not isPy(n.typ) and lit.typ != nil and
@@ -1272,6 +1316,14 @@ proc obj(e: var Emitter; n: PNode): string =
       (block: (var only = true; (for i in 0 ..< ife.len - 1:
         if ife[i].kind notin {nkEmpty, nkCommentStmt, nkTypeSection}: only = false); only)):
     ife = ife[^1]
+  if ife.kind in {nkIfExpr, nkIfStmt, nkCaseStmt} and isNStr(ife.typ):
+    # (a Nim string that statements make, wanted as an object: each
+    # branch's str, a literal's made once)
+    let t = e.objVar
+    e.branches(ife, proc (e: var Emitter; b: PNode) =
+      if b.typ.isVoid or b.kind in {nkReturnStmt, nkRaiseStmt}: e.stmt(b)
+      else: e.setObj(t, e.obj(b)))
+    return t
   if ife.kind == nkIfExpr and not isPy(ife.typ) and nilBranch(ife):
     let lit = ife
     # (`if c: nil else: n`, which Nim types as `n`'s, with `nil` converted:
@@ -1297,6 +1349,8 @@ proc obj(e: var Emitter; n: PNode): string =
   if lit.kind in nkCallKinds and lit.len == 3 and
       lit[0].kind == nkSym and lit[0].sym.name.s in ["..", "..<"]:
     return e.indexKey(lit)   # (a key: Python's slice, or `-k`)
+  if isNStr(n.typ) and e.objMade(n):
+    return e.exprRaw(n)   # (Python's str already)
   let c = e.expr(n)
   if isPy(n.typ) or n.typ == nil: c
   elif n.typ.skipTypes({tyGenericInst, tyAlias}).kind == tyCstring or
@@ -1310,7 +1364,7 @@ proc obj(e: var Emitter; n: PNode): string =
 proc unboxed(e: var Emitter; t: PType; o: string; n: PNode): string =
   ## The object `o` as a C value of `t`, converted as Cython converts it.
   ## (A tuple's objects are `o`'s items, lent by it.)
-  result = e.cVar(e.cType(t, n))
+  result = if isCSeq(t): e.seqVar else: e.cVar(e.cType(t, n))
   e.ln e.unbox(t, o, result, e.failGoto(n), n)
 
 proc castTo(e: var Emitter; t: PType; c: string; n: PNode): string =
@@ -1466,6 +1520,7 @@ proc isAsciiCase(s: PSym): bool =
 # time: then, as a value made here, it is moved.
 
 proc lastRead(e: Emitter; n: PNode; s: PSym): bool
+
 proc seqVar(e: var Emitter): string =
   ## A seq of the function, for a value an expression makes: freed as it
   ## ends (or taken over by what stores it).
@@ -1476,7 +1531,7 @@ proc seqVar(e: var Emitter): string =
   e.fn.seqTmps.incl result
 
 proc itemSize(e: var Emitter; t: PType; n: PNode): string =
-  "sizeof(" & e.cType(seqItem(t), n) & ")"
+  if isNStr(t): "1" else: "sizeof(" & e.cType(seqItem(t), n) & ")"
 
 proc seqArg(n: PNode): PNode =
   ## The seq that `n`, an argument, passes, without Nim's conversions to an
@@ -1614,6 +1669,78 @@ proc seqIndex(e: var Emitter; s: string; key: PNode): string =
   if isBackwards(key): "(" & s & ".len - (Py_ssize_t)(" & e.expr(backwardsOf(key)) & "))"
   else: "(Py_ssize_t)(" & e.expr(key) & ")"
 
+# Nim's string is a seq of its UTF-8 bytes (`char`s), with a NUL after the
+# last (see runtime.h): what a seq has, it has. Python's str of it, and it
+# of a str, are of UTF-8 and "surrogateescape", both ways (`box`, `unbox`).
+
+proc strLit(e: var Emitter; text: string): string =
+  ## A Nim string literal: a seq of the module's, which no one owns (one
+  ## that a variable holds is a copy, as of any value it does not own).
+  if text.len == 0: return "((__ntc_seq){0, NULL})"
+  if text in e.strLits: return e.strLits[text]
+  let name = "__ntc_s" & $(e.strLits.len + 1)
+  e.globals.add "__NTC_STRLIT(" & name & ", " & $text.len & ", " & cstr(text) & ");"
+  result = "__NTC_LIT(" & name & ", " & $text.len & ")"
+  e.strLits[text] = result
+
+proc strOf(e: var Emitter; o: string; n: PNode): string =
+  ## A Nim string of the str `o`: its UTF-8 (a TypeError of another object).
+  result = e.seqVar
+  e.chk("__ntc_nstr_unbox(" & o & ", &" & result & ") < 0", n)
+
+proc fromLibrary(e: Emitter; s: PSym): bool =
+  ## Whether `s` is of Nim's library, which `callProc` gives what Python has.
+  var m = s.owner
+  while m != nil and m.kind != skModule: m = m.owner
+  let home = e.homeFile(s)
+  sfImportc notin s.flags and m != nil and home != e.ownFile and
+    home notin e.run.modules and stubOf(home).len == 0
+
+proc objMade(e: Emitter; n: PNode): bool =
+  ## Whether `n`, a Nim string, is made as Python's str, an object: by
+  ## cy.nim's procs and Nim's library that it gives Python (`$x` of an
+  ## object, `repr`), and in a tuple, a Nim object or a Python container,
+  ## which holds it as one (see `isPyItem`).
+  case n.kind
+  of nkCallKinds:
+    if n[0].kind != nkSym: return false
+    let s = n[0].sym
+    case s.magic
+    of mEnumToStr: return true
+    of mCharToStr: return e.ucs4(n[1])   # (a str's character, a code point)
+    of mConStrStr:
+      # (`o & "x"` of a Python object, which Nim converts: Python's `+`, as
+      # the translator writes it)
+      for i in 1 ..< n.len:
+        var a = n[i]
+        while a.kind in {nkHiddenStdConv, nkHiddenSubConv} and a.len == 2: a = a[1]
+        if a.kind in {nkHiddenCallConv} + nkCallKinds and a.len == 2 and
+            a[0].kind == nkSym and a[0].sym.kind == skConverter and isPy(a[1].typ):
+          return true
+      return false
+    of mNone: discard
+    else: return false
+    if s.kind == skConverter: return false
+    if fromCy(s): return true
+    if s.name.s in ["toUpperAscii", "toLowerAscii"] and n.len == 2 and e.fromLibrary(s):
+      return isPy(unwrapArg(n[1]).typ)   # (of a str: Python's, see `callProc`)
+    return s.name.s in ["$", "repr"] and e.fromLibrary(s) and
+      not (n.len == 2 and n[1].typ != nil and
+           n[1].typ.skipTypes(abstractVarRange + {tyGenericInst, tyAlias}).kind in
+             {tyInt .. tyInt64, tyUInt .. tyUInt64, tyChar, tyBool, tyString, tyCstring})
+  of nkBracketExpr:
+    let a = n[0].typ.skipTypes(abstractVar + {tyGenericInst, tyAlias})
+    return a.kind == tyTuple or isPy(n[0].typ)
+  of nkDotExpr:
+    if n[1].kind != nkSym or n[1].sym.kind != skField: return false
+    if e.fieldClass(n[0].typ, n[1].sym) != nil: return false
+    let a = n[0].typ.skipTypes(abstractVar + {tyGenericInst, tyAlias, tyPtr, tyRef})
+    return a.kind in {tyTuple, tyObject}
+  of nkHiddenDeref, nkDerefExpr:
+    return n[0].typ != nil and n[0].typ.skipTypes({tyGenericInst, tyAlias}).kind in
+      {tyVar, tyLent, tyPtr} and e.objMade(n[0])
+  else: return false
+
 proc seqCall(e: var Emitter; n: PNode; s: PSym): (bool, string) =
   ## A call of system's procs of seqs of C values (`newSeq[int](n)`, `==`,
   ## `$`, `contains`, `pop`, `s[^1]`, a slice).
@@ -1644,6 +1771,9 @@ proc seqCall(e: var Emitter; n: PNode; s: PSym): (bool, string) =
       return (true, e.objTmp("__ntc_seqstr_" & e.seqHelpers(first.typ, n) & "(" &
         e.seqLv(n[1]) & ")", n))
   of "contains":
+    if onSeq and n.len == 3 and isNStr(first.typ) and isNStr(n[2].typ):
+      # (strutils' of a substring)
+      return (true, "(__ntc_nstr_find(" & e.seqLv(n[1]) & ", " & e.expr(n[2]) & ", 0) >= 0)")
     if onSeq and n.len == 3:
       let st = first.typ
       return (true, "__ntc_seqhas_" & e.seqHelpers(st, n) & "(" & e.seqLv(n[1]) & ", " &
@@ -1690,6 +1820,122 @@ proc seqCall(e: var Emitter; n: PNode; s: PSym): (bool, string) =
   else: discard
   (false, "")
 
+proc strMagic(e: var Emitter; n: PNode; m: TMagic): tuple[done: bool, code: string] =
+  ## Nim's magics of its strings, C's (a str's, of cy.nim's, are Python's).
+  proc lv(e: var Emitter; x: PNode): string =
+    var x = x
+    while x.kind in {nkHiddenAddr, nkAddr} and x.len == 1: x = x[0]
+    e.seqLv(x)
+  proc isChar(x: PNode): bool =
+    x.typ != nil and x.typ.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind == tyChar
+  proc charOf(e: var Emitter; x: PNode): string =
+    let c = e.cVar("char")
+    e.ln c & " = " & e.expr(x) & ";"
+    c
+  result.done = true
+  if m in {mSetLengthStr, mAppendStrCh, mAppendStrStr} and isNStr(n[1].typ):
+    var dst = n[1]
+    while dst.kind in {nkHiddenAddr, nkAddr} and dst.len == 1: dst = dst[0]
+    if e.objMade(dst):
+      # (of a string a tuple or an object holds, Python's str of it: changed
+      # in a copy, which it then holds)
+      let tmp = e.expr(dst)
+      case m
+      of mSetLengthStr:
+        e.chk("__ntc_seq_setlen(&" & tmp & ", " & e.expr(n[2]) & ", 1) < 0", n)
+      of mAppendStrCh:
+        e.chk("__ntc_nstr_addc(&" & tmp & ", " & e.expr(n[2]) & ") < 0", n)
+      else:
+        let src = e.expr(n[2])
+        e.chk("__ntc_nstr_adds(&" & tmp & ", __NTC_CSTR(" & src & "), " & src & ".len) < 0", n)
+      e.setObj(e.exprRaw(dst), e.objTmp("__ntc_nstr_box(" & tmp & ")", n))
+      return (true, "")
+  case m
+  of mLengthStr:
+    if isNStr(n[1].typ): return (true, "(" & e.lv(n[1]) & ".len)")
+  of mSetLengthStr:
+    if isNStr(n[1].typ):
+      e.chk("__ntc_seq_setlen(&" & e.lv(n[1]) & ", " & e.expr(n[2]) & ", 1) < 0", n)
+      return (true, "")
+  of mNewString:
+    if isNStr(n.typ):
+      let r = e.seqVar
+      e.chk("__ntc_seq_new(&" & r & ", " & e.expr(n[1]) & ", 1) < 0", n)
+      return (true, r)
+  of mNewStringOfCap:
+    if isNStr(n.typ):
+      let r = e.seqVar
+      e.chk("__ntc_seq_setlen(&" & r & ", 0, 1) < 0", n)
+      e.chk("__ntc_seq_reserve(&" & r & ", " & e.expr(n[1]) & ", 1) < 0", n)
+      return (true, r)
+  of mAppendStrCh:
+    if isNStr(n[1].typ):
+      let dst = e.lv(n[1])
+      if e.ucs4(n[2]):
+        # (a str's character, a code point: its UTF-8)
+        e.chk("__ntc_nstr_addcp(&" & dst & ", " & e.expr(n[2]) & ") < 0", n)
+      else: e.chk("__ntc_nstr_addc(&" & dst & ", " & e.expr(n[2]) & ") < 0", n)
+      return (true, "")
+  of mAppendStrStr:
+    if isNStr(n[1].typ):
+      let dst = e.lv(n[1])
+      let src = e.expr(n[2])
+      e.chk("__ntc_nstr_adds(&" & dst & ", __NTC_CSTR(" & src & "), " & src & ".len) < 0", n)
+      return (true, "")
+  of mConStrStr:
+    if isNStr(n.typ) and not e.objMade(n):
+      # (`a & b & c`: the bytes of each, in a string of their length)
+      var parts: seq[(bool, string)]
+      for i in 1 ..< n.len:
+        if isChar(n[i]):
+          parts.add (true, e.charOf(n[i]))
+        else:
+          var c = e.expr(n[i])
+          if not c.allCharsInSet(IdentChars + {'.', '>', '-'}):
+            let t = e.cVar("__ntc_seq")
+            e.ln t & " = " & c & ";"
+            c = t
+          parts.add (false, c)
+      var total: seq[string]
+      for (ch, c) in parts: total.add(if ch: "1" else: c & ".len")
+      let r = e.seqVar
+      e.ln r & ".len = 0;"   # (of a loop's last turn, emptied)
+      e.chk("__ntc_seq_reserve(&" & r & ", " & total.join(" + ") & ", 1) < 0", n)
+      for (ch, c) in parts:
+        if ch: e.ln "__ntc_nstr_addc(&" & r & ", " & c & ");"
+        else: e.ln "__ntc_nstr_adds(&" & r & ", __NTC_CSTR(" & c & "), " & c & ".len);"
+      return (true, r)
+  of mEqStr, mLeStr, mLtStr:
+    if isNStr(n[1].typ) and isNStr(n[2].typ):
+      var marks = @[e.fn.lines.len]
+      var codes = @[e.expr(n[1])]
+      marks.add e.fn.lines.len
+      codes.add e.expr(n[2])
+      e.ordered([n[1], n[2]], codes, marks)
+      if m == mEqStr: return (true, "__ntc_nstr_eq(" & codes[0] & ", " & codes[1] & ")")
+      return (true, "(__ntc_nstr_cmp(" & codes[0] & ", " & codes[1] &
+        (if m == mLeStr: ") <= 0)" else: ") < 0)"))
+  of mStrToStr:
+    if isNStr(n.typ) and isPy(n[1].typ):
+      return (true, e.strOf(e.obj(n[1]), n))   # (`$s` of a str: its UTF-8)
+  of mCharToStr:
+    if isNStr(n.typ) and not e.ucs4(n[1]):
+      let r = e.seqVar
+      e.ln r & ".len = 0;"
+      e.chk("__ntc_nstr_addc(&" & r & ", " & e.expr(n[1]) & ") < 0", n)
+      return (true, r)
+  of mBoolToStr:
+    if isNStr(n.typ):
+      return (true, "(" & e.expr(n[1]) & " ? " & e.strLit("true") & " : " &
+        e.strLit("false") & ")")
+  of mCStrToStr:
+    if isNStr(n.typ):
+      let r = e.seqVar
+      e.chk("__ntc_nstr_of(&" & r & ", (const char *)" & e.expr(n[1]) & ", -1) < 0", n)
+      return (true, r)
+  else: discard
+  result.done = false
+
 proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
   template arg(i: int): string = e.expr(n[i])
   proc bin(e: var Emitter; op: string): string =
@@ -1724,6 +1970,9 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
         ", " & (if b != nil: e.obj(b) else: e.obj(n[2])) & ", " & op & ");"
       e.chk(r & " < 0", n)
       return r
+  block:
+    let r = e.strMagic(n, m)
+    if r.done: return r.code
   if n.len > 1 and (constItems(seqArg(n[1])) == nil or m == mArrToSeq) and
       (isCSeq(seqArg(n[1]).typ) or isCSeq(n.typ)):
     # (of a seq of C values: see `seqVar`)
@@ -2220,7 +2469,7 @@ proc capiCall(e: var Emitter; n: PNode; s: PSym; pattern: string): string =
     while d.kind in {nkHiddenSubConv, nkHiddenStdConv, nkConv, nkHiddenCallConv} and
         d.len == 2: d = d[1]   # (and cy.nim's `toPy` of a `str`)
     let lit = e.constSet(d)
-    case builtinOf(d.typ)
+    case strAsPy(d.typ)
     of "dict": pattern = "PyDict_Contains(#1, #2)"
     of "set", "frozenset":
       pattern = if lit.len > 0: "PySet_Contains(" & lit & ", #2)"
@@ -2273,7 +2522,7 @@ proc capiCall(e: var Emitter; n: PNode; s: PSym; pattern: string): string =
       inc i
   let ret = s.typ.returnType
   if noRaise(s): return code
-  if isPy(ret):
+  if isPy(ret) or isNStr(ret):   # (a Nim string's: its str, see `objMade`)
     if pragmaArg(s, "capiBorrowed") != nil: e.objTmp("Py_XNewRef(" & code & ")", n)
     else: e.objTmp(code, n)
   elif ret.isVoid:
@@ -2476,11 +2725,11 @@ proc knownMethod(e: var Emitter; recv: PNode; o, name: string; items: seq[PNode]
   for it in items:
     let c = unwrapArg(it)
     nodes.add(if cyName(c) == "pyArg": unwrapArg(c[1]) else: c)
-  proc isStr(i: int): bool = builtinOf(nodes[i].typ) == "str"
+  proc isStr(i: int): bool = strAsPy(nodes[i].typ) == "str"
   proc lit(i: int): string =
     (if nodes[i].kind in {nkStrLit .. nkTripleStrLit}: "1" else: "0")
   let nm = e.konst('n', name)
-  case builtinOf(recv.typ)
+  case strAsPy(recv.typ)
   of "str":
     case name
     of "startswith", "endswith":
@@ -2579,7 +2828,7 @@ proc madeStr(recv: PNode): bool =
   r.kind in nkCallKinds and r.len >= 3 and r[0].kind == nkSym and
     r[0].sym.name.s == "pyCallMethod" and r[2].kind in {nkStrLit .. nkTripleStrLit} and
     attrName(r[2].strVal) in strToStr and
-    (builtinOf(r[1].typ) == "str" or madeStr(r[1]))
+    (strAsPy(r[1].typ) == "str" or madeStr(r[1]))
 
 proc builtinMethod(e: var Emitter; recv: PNode; o, name: string; items: seq[PNode];
                    args: seq[DynArg]; n: PNode): string =
@@ -2592,7 +2841,7 @@ proc builtinMethod(e: var Emitter; recv: PNode; o, name: string; items: seq[PNod
     return "Py_None"
   let known = e.knownMethod(recv, o, name, items, args, n)
   if known.len > 0: return known
-  var bt = builtinOf(recv.typ)
+  var bt = strAsPy(recv.typ)
   if bt.len == 0 and madeStr(recv):
     # (what `s.strip()` gives: a str, whose own method is called where it
     # is one, as the type's below checks; not C's of `knownMethod`, which
@@ -2959,6 +3208,9 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     of "contains":
       if n.len == 3: return e.capiCall(n, s, "__ntc_str_contains(#1, #2)")
     else: discard
+  if s.name.s == "contains" and n.len == 3 and isNStr(n[1].typ):
+    # (`c in s` of a Nim string: of its bytes)
+    return "__ntc_nstr_hasc(" & e.expr(n[1]) & ", " & e.expr(n[2]) & ")"
   if s.name.s == "add" and n.len == 3 and builtinOf(n[1].typ) == "list":
     # (Nim's `add` takes its item over: a list, a copy, where Nim's is)
     let item = if isPy(n[2].typ): e.stored(n[2], nil) else: e.obj(n[2])
@@ -3588,6 +3840,13 @@ proc convert(e: var Emitter; src: PNode; to: PType; n: PNode): string =
     let b = if toKind in {tyInt .. tyUInt64, tyFloat .. tyFloat128}: e.bytesAt(src) else: ""
     if b.len > 0: e.castTo(to, b, n)   # (`int(b[i])`: the byte, C's)
     else: e.unboxed(to, e.expr(src), n)
+  elif isNStr(src.typ):
+    # (cy.nim's of a Nim string: `if s:`, whether it has a byte; `char *`,
+    # its bytes, NUL after them)
+    let c = e.expr(src)
+    if to.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind == tyBool:
+      "(" & c & ".len != 0)"
+    else: e.castTo(to, "__NTC_CSTR(" & c & ")", n)
   else: e.castTo(to, e.expr(src), n)
 
 
@@ -3725,6 +3984,15 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
     block:
       let (done, code) = e.seqCall(n, s)
       if done: return code
+    if s.name.s == "$" and n.len == 2 and isNStr(n.typ) and not e.objMade(n):
+      # (of an integer: its digits, as Nim writes them)
+      let t = n[1].typ.skipTypes(abstractVarRange + {tyGenericInst, tyAlias})
+      let r = e.seqVar
+      if t.kind in {tyUInt .. tyUInt64}:
+        e.chk("__ntc_nstr_ull(&" & r & ", (unsigned long long)(" & e.expr(n[1]) & ")) < 0", n)
+      else:
+        e.chk("__ntc_nstr_ll(&" & r & ", (long long)(" & e.expr(n[1]) & ")) < 0", n)
+      return r
     if s.name.s == "$" and n.len == 2:
       return e.objTmp("PyObject_Str(" & e.obj(n[1]) & ")", n)
     if s.name.s == "failedAssertImpl" and n.len == 2:
@@ -3799,6 +4067,11 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
         (if s.name.s == "min": "Py_LT" else: "Py_GT") & ");"
       e.chk(r & " < 0", n)
       return e.objTmp("Py_NewRef(" & r & " ? " & b & " : " & a & ")", n)
+    if s.name.s == "cmp" and n.len == 3 and isNStr(n[1].typ) and isNStr(n[2].typ):
+      return "__ntc_nstr_cmp(" & e.expr(n[1]) & ", " & e.expr(n[2]) & ")"   # (by bytes)
+    if s.name.s == "contains" and n.len == 3 and isNStr(n[1].typ) and isNStr(n[2].typ):
+      # (strutils' of a substring)
+      return "(__ntc_nstr_find(" & e.expr(n[1]) & ", " & e.expr(n[2]) & ", 0) >= 0)"
     if s.name.s == "cmp" and n.len == 3:
       # (Nim's: 0 where `a == b`, else -1 where `a < b`, else 1; of objects,
       # Python's operators)
@@ -3834,9 +4107,19 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
       # bytes: of a str, a new one, or itself of none to change; of a
       # character, C's)
       let upper = if s.name.s == "toUpperAscii": "1" else: "0"
-      if isPy(n.typ):
+      if isNStr(n.typ) and not e.objMade(n):
+        let r = e.seqVar
+        e.chk("__ntc_nstr_ascii(&" & r & ", " & e.expr(n[1]) & ", " & upper & ") < 0", n)
+        return r
+      if isPyItem(n.typ):
         return e.objTmp("__ntc_str_ascii_case(" & e.obj(n[1]) & ", " & upper & ")", n)
       return "__ntc_char_ascii_case(" & e.expr(n[1]) & ", " & upper & ")"
+    var onStr = false
+    for i in 1 ..< n.len:
+      if isNStr(n[i].typ): onStr = true
+    if onStr and m.name.s == "strutils":
+      e.fail(n, "strutils' `" & s.name.s & "` of a Nim string is not done yet: " &
+        "call Python's of its str, `PyStr(s)." & s.name.s & "(...)`")
     e.fail(n, "Nim's `" & s.name.s & "` (of " & m.name.s & ") has no C yet")
   var args = e.callArgs(n)
   if s.id in e.nestedOf:
@@ -3848,6 +4131,13 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
 
 proc resultOf(e: var Emitter; call: string; s: PSym; n: PNode): string =
   ## The value of `call`, a call of `s`, which says by it whether it raised.
+  if isLentSeq(s.typ.returnType):
+    # (a view of the caller's: its items borrowed)
+    if s.id notin e.fallible: return call
+    let r = e.cVar("__ntc_seq")
+    e.ln r & " = " & call & ";"
+    e.chk("PyErr_Occurred()", n)
+    return r
   if isCSeq(s.typ.returnType):
     # (a seq it makes: the function's, to free, or for an assignment to take)
     let r = e.seqVar
@@ -3979,7 +4269,7 @@ proc onlyCNumber(body: PNode; s: PSym): bool =
   walk(body, nil, nil)
   ok
 
-proc expr(e: var Emitter; n: PNode): string =
+proc exprRaw(e: var Emitter; n: PNode): string =
   if e.fn.held.len > 0 and cast[pointer](n) in e.fn.held:
     return e.fn.held[cast[pointer](n)]
   block:
@@ -4105,6 +4395,7 @@ proc expr(e: var Emitter; n: PNode): string =
     else: $f
   of nkStrLit .. nkTripleStrLit:
     if isPy(n.typ): e.konst('s', n.strVal)   # (a `str`, made as the module starts)
+    elif isNStr(n.typ): e.strLit(n.strVal)
     else: cstr(n.strVal)
   of nkNilLit: (if isPy(n.typ): "Py_None" else: "NULL")
   of nkCallKinds:
@@ -4113,7 +4404,16 @@ proc expr(e: var Emitter; n: PNode): string =
       return e.closureCall(n)
     let s = n[0].sym
     if s.magic != mNone: return e.magicCall(n, s.magic)
-    if fromCy(s) and s.kind != skConverter: return e.cyCall(n, s)
+    if fromCy(s) and s.kind != skConverter:
+      if isNStr(n.typ) and n.typ.kind != tyVar and e.run.pyStrType != nil:
+        # (cy.nim's of a Nim string, which it gives as Python's str: as
+        # though of a `PyStr`; see `objMade`)
+        let t = n.typ
+        n.typ = e.run.pyStrType
+        try: result = e.cyCall(n, s)
+        finally: n.typ = t
+        return
+      return e.cyCall(n, s)
     if s.id in e.twinOf:
       # (a generator's maker, where no loop calls it: its object)
       return e.objTmp(e.procName(e.twinOf[s.id]) & "(" & e.callArgs(n) & ")", n)
@@ -4211,6 +4511,8 @@ proc expr(e: var Emitter; n: PNode): string =
       return e.expr(src)
     if src.kind in {nkStrLit .. nkTripleStrLit} and to.kind == tyCstring:
       return cstr(src.strVal)   # (a literal, C's own)
+    if isNStr(src.typ) and to.kind == tyCstring:
+      return "__NTC_CSTR(" & e.expr(src) & ")"   # (its bytes, NUL after them)
     if n.kind == nkCast and typeToString(src.typ.skipTypes({tyAlias, tyVar})) == "PyFloat" and
         to.kind in {tyInt .. tyInt64, tyUInt .. tyUInt64}:
       # (`cast[int64](x * n)` of a float: C's, which truncates, as the
@@ -4238,11 +4540,15 @@ proc expr(e: var Emitter; n: PNode): string =
   of nkHiddenAddr, nkAddr:
     # (an object's `lent` or `var` is the object: a `PyObject *`)
     # (Nim's, for a `lent` result, though it types it a `ptr`)
+    if isNStr(n[0].typ) and e.objMade(n[0]) and n.typ != nil and n.typ.kind in {tyVar, tyPtr}:
+      e.fail(n, "a string that a tuple or an object holds, passed to a `var` " &
+        "parameter or taken by its address, is not done yet: use a variable")
     if n.kind == nkHiddenAddr and isPy(n[0].typ): e.expr(n[0])
     else: "(&" & e.expr(n[0]) & ")"
   of nkHiddenDeref, nkDerefExpr:
     # (an object's `lent` or `var` is the object: a `PyObject *`)
     if n.kind == nkHiddenDeref and isPy(n.typ) and isPy(n[0].typ): e.expr(n[0])
+    elif isLentSeq(n[0].typ): e.expr(n[0])   # (a view: the seq itself)
     elif n.typ != nil and n.typ.skipTypes(abstractVar + {tyGenericInst, tyAlias}).kind ==
         tyUncheckedArray:
       e.expr(n[0])   # (`p[]` of a `ptr UncheckedArray[T]`, C's `T *`: the pointer)
@@ -4251,14 +4557,14 @@ proc expr(e: var Emitter; n: PNode): string =
     var items: seq[string]
     for it in n:
       let v = if it.kind == nkExprColonExpr: it[1] else: it
-      let c = if isPy(v.typ): e.stored(v, nil) else: e.expr(v)
+      let c = if isPy(v.typ): e.stored(v, nil) elif isNStr(v.typ): e.obj(v) else: e.expr(v)
       # (lent: a variable that holds the tuple takes references of its own;
       # a seq read into it is copied, as Nim's is)
       items.add c
     "((" & e.cType(n.typ, n) & "){" & items.join(", ") & "})"
   of nkBracket:
     let a = n.typ.skipTypes({tyGenericInst, tyAlias})
-    if a.elementType.kind == tyEmpty or isPy(a.elementType):
+    if a.elementType.kind == tyEmpty or isPyItem(a.elementType):
       # (a `def` proc's `*args`: Python's tuple of them)
       var vals: seq[string]
       for it in n: vals.add e.obj(it)
@@ -4343,11 +4649,22 @@ proc expr(e: var Emitter; n: PNode): string =
       let t = e.objVar
       e.assignInto(t, n.typ, n)
       return t
+    if isCSeq(n.typ):
+      let t = e.seqVar   # (the function's, freed as it ends)
+      e.assignInto(t, n.typ, n)
+      return t
     let t = e.tmp
     e.ln e.hoist(e.decl(n.typ, t, n), "")
     e.assignInto(t, n.typ, n)
     t
   else: e.fail(n, "no C yet for " & $n.kind)
+
+proc expr(e: var Emitter; n: PNode): string =
+  ## The C of `n`; of a Nim string, a `__ntc_seq`, converted where what
+  ## makes it is Python's (see `objMade`).
+  if isNStr(n.typ) and n.typ.kind != tyVar and e.objMade(n):
+    return e.strOf(e.exprRaw(n), n)
+  e.exprRaw(n)
 
 # ---------------------------------------------------------------------------
 # statements
@@ -4475,7 +4792,7 @@ proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
     e.pop
     for i in 0 ..< k:
       let f = name & ".f" & $i
-      if isPy(t[i]): e.ln "__NTC_SET(" & f & ", " & u & "[" & $i & "]);"
+      if isPyItem(t[i]): e.ln "__NTC_SET(" & f & ", " & u & "[" & $i & "]);"
       else:
         # (a C item: converted, its object given back)
         e.ln "{ int __r = 0; " & e.unboxTuple(t[i], u & "[" & $i & "]", f, "__r = -1", n) &
@@ -4497,9 +4814,8 @@ proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
     # (declared first, as the function's objects are, and freed as it ends;
     # its result is returned)
     # (a generator's: its frame's, freed with it)
-    if s.id in e.envField:
-      e.fail(n, "a seq that a closure shares is not done yet")
-    if name notin e.fn.seqDecl:
+    if s.id in e.envField: discard   # (its env's, which frees it)
+    elif name notin e.fn.seqDecl:
       e.fn.seqDecl.incl name
       e.fn.decls.add "__ntc_seq " & name & " = {0};"
       if e.fn.resultSym == nil or s.id != e.fn.resultSym.id: e.fn.seqVars.add name
@@ -4789,6 +5105,11 @@ proc assignValue(e: var Emitter; dst: string; t: PType; src: PNode) =
     e.stmt(src)   # (a branch that leaves, or is no value)
   elif t.skipTypes({tyGenericInst, tyAlias, tySink}).kind == tyArray:
     e.ln "memcpy(" & dst & ", " & e.expr(src) & ", sizeof(" & dst & "));"
+  elif isLentSeq(t):
+    # (a view: the seq, its items borrowed)
+    var v = src
+    while v.kind in {nkHiddenAddr, nkAddr} and v.len == 1: v = v[0]
+    e.ln dst & " = " & e.seqLv(v) & ";"
   elif isCSeq(t):
     e.seqAssign(dst, t, src)
   elif pyItems(t).len > 0:
@@ -4832,6 +5153,18 @@ proc assign(e: var Emitter; dst, src: PNode) =
   if dst.kind == nkSym and e.isCursor(dst.sym):
     e.cursorInto(e.localName(dst.sym), dst.typ, src)
     return
+  if isNStr(dst.typ) and dst.kind != nkSym and e.objMade(dst):
+    # (a Nim string in a tuple or an object: Python's str of it)
+    e.setObj(e.exprRaw(dst), e.obj(src))
+    return
+  if dst.kind == nkBracketExpr and isNStr(dst[0].typ) and e.objMade(dst[0]):
+    # (`t[0][i] = c` of a string a tuple holds: in a copy, which it then
+    # holds)
+    let tmp = e.expr(dst[0])
+    let v = e.expr(src)
+    e.ln e.seqAt(tmp, "(Py_ssize_t)(" & e.expr(dst[1]) & ")", dst[0].typ, dst) & " = " & v & ";"
+    e.setObj(e.exprRaw(dst[0]), e.objTmp("__ntc_nstr_box(" & tmp & ")", dst))
+    return
   e.assignInto((if dst.kind == nkSym and dst.sym.id in e.fn.deleted: e.localName(dst.sym)
                 else: e.expr(dst)), dst.typ, src)
   if dst.kind == nkSym and dst.sym.id in e.pyGlobals:
@@ -4852,7 +5185,10 @@ proc caseCond(e: var Emitter; sel: string; b: PNode): string =
   var conds: seq[string]
   for i in 0 ..< b.len - 1:
     let v = b[i]
-    if v.kind == nkRange:
+    if isNStr(v.typ) and v.kind in {nkStrLit .. nkTripleStrLit}:
+      # (a Nim string's: its bytes)
+      conds.add "__ntc_nstr_eqc(" & sel & ", " & cstr(v.strVal) & ", " & $v.strVal.len & ")"
+    elif v.kind == nkRange:
       conds.add "(" & sel & " >= " & e.expr(v[0]) & " && " & sel & " <= " &
         e.expr(v[1]) & ")"
     else: conds.add sel & " == " & e.expr(v)
@@ -4915,6 +5251,21 @@ proc ownedLocal(e: var Emitter; s: PSym): string =
   if result notin e.fn.objVars:
     e.fn.decls.add "PyObject *" & result & " = NULL;"
     e.fn.objVars.add result
+
+proc loopLocal(e: var Emitter; v: PSym; n: PNode): string =
+  ## A loop's variable of a C value, declared where it is: what an item
+  ## converts into. (A Nim string's is the function's, freed as it ends,
+  ## and Nim's `lent` of one too: see `isLentSeq`.)
+  let name = e.localName(v)
+  if not isCSeq(v.typ):
+    e.ln e.hoist(e.decl(v.typ, name, n), "")
+    return name
+  if v.typ.kind == tyVar: e.fail(n, "a `var` string of a Python container's is not done yet")
+  if name notin e.fn.seqDecl:
+    e.fn.seqDecl.incl name
+    e.fn.decls.add "__ntc_seq " & name & " = {0};"
+    e.fn.seqVars.add name
+  name
 
 proc pyLoop(e: var Emitter; src: PNode; vars: seq[PSym]; body, n: PNode; srcC = "";
             counter: PSym = nil; dictWalk = "") =
@@ -4998,9 +5349,7 @@ proc pyLoop(e: var Emitter; src: PNode; vars: seq[PSym]; body, n: PNode; srcC = 
       e.ln "__NTC_SET(" & h & ", " & boxer & "(" & arr & "[" & at & "]));"
       e.chk("!" & h, n)
       if isPy(v.typ): e.checked(h, v.typ, n)
-      else:
-        e.ln e.hoist(e.decl(v.typ, e.localName(v), n), "")
-        e.ln e.unbox(v.typ, h, e.localName(v), e.failGoto(n), n)
+      else: e.ln e.unbox(v.typ, h, e.loopLocal(v, n), e.failGoto(n), n)
       dec e.fn.ind
       e.body(body)
       e.ln "}"
@@ -5082,9 +5431,7 @@ proc pyLoop(e: var Emitter; src: PNode; vars: seq[PSym]; body, n: PNode; srcC = 
     e.ln "}"
   for i, v in vars:
     if isPy(v.typ): e.checked(holders[i], v.typ, n)
-    else:
-      e.ln e.hoist(e.decl(v.typ, e.localName(v), n), "")
-      e.ln e.unbox(v.typ, holders[i], e.localName(v), e.failGoto(n), n)
+    else: e.ln e.unbox(v.typ, holders[i], e.loopLocal(v, n), e.failGoto(n), n)
   if counter != nil:
     # (the count, then the next: a `continue` counts too)
     if isPy(counter.typ):
@@ -5123,8 +5470,7 @@ proc assignPattern(e: var Emitter; o: string; pats: seq[PNode]; n: PNode) =
       e.ln "{ int __r = 0; " & e.unboxTuple(v.typ, o, e.localName(v), "__r = -1", n) &
         " Py_DECREF(" & o & "); if (__r < 0) " & e.failGoto(n) & " }"
     else:
-      e.ln e.hoist(e.decl(v.typ, e.localName(v), n), "")
-      e.ln "{ int __r = 0; " & e.unbox(v.typ, o, e.localName(v), "__r = -1", n) &
+      e.ln "{ int __r = 0; " & e.unbox(v.typ, o, e.loopLocal(v, n), "__r = -1", n) &
         " Py_DECREF(" & o & "); if (__r < 0) " & e.failGoto(n) & " }"
     return
   inc e.fn.tmps
@@ -5167,12 +5513,18 @@ proc seqLoop(e: var Emitter; src: PNode; iv, xv: PSym; body, n: PNode) =
     e.fail(n, "`mitems` and `mpairs` of a seq are not done yet")
   let st = seqArg(src).typ
   let ct = e.cType(seqItem(st), n)
-  let (p, k, len) = (e.tmp, e.tmp, e.tmp)
+  # (the function's, which a generator's frame keeps between its yields)
+  let (p, k, len) = (e.cVar("__ntc_seq *"), e.cVar("Py_ssize_t"), e.cVar("Py_ssize_t"))
   e.ln "{"
   inc e.fn.ind
-  e.ln "__ntc_seq *" & p & " = &" & e.seqLv(src) & ";"
-  e.ln "Py_ssize_t " & len & " = " & p & "->len;"
-  e.ln "for (Py_ssize_t " & k & " = 0; " & k & " < " & len & "; " & k & "++) {"
+  var sv = e.seqLv(src)
+  if sv.startsWith("__NTC_LIT(") or sv.startsWith("(("):
+    let held = e.cVar("__ntc_seq")   # (a literal's: no variable's)
+    e.ln held & " = " & sv & ";"
+    sv = held
+  e.ln p & " = &" & sv & ";"
+  e.ln len & " = " & p & "->len;"
+  e.ln "for (" & k & " = 0; " & k & " < " & len & "; " & k & "++) {"
   inc e.fn.ind
   let c = e.cVar("Py_ssize_t")
   e.ln c & " = __ntc_ix(" & k & ", " & p & "->len);"
@@ -6733,7 +7085,7 @@ proc emitProc(e: var Emitter; s: PSym) =
       case e.fn.ret.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind
       of tyInt .. tyUInt64, tyChar, tyEnum:
         errValue = r & " = " & e.castTo(e.fn.ret, "-1", s.ast) & ";"
-      of tySequence:
+      of tySequence, tyString:
         if isCSeq(e.fn.ret): errValue = "__ntc_seq_free(&" & r & ");"
       else: discard   # (the caller asks Python whether it raised)
     e.epilogue(fallible, pyMethodName(s), errValue,
@@ -6773,6 +7125,12 @@ proc emitGenerator(e: var Emitter; s: PSym; qual: string; pyclass = false;
       e.fn.decls.add "PyObject *" & v & ";"
       e.fn.objVars.add v
       takes.add "  __ntc_F->" & v & " = Py_XNewRef(" & a & ");"
+    elif isCSeq(p.typ) and p.typ.kind != tyVar:
+      # (a seq's, a string's: a copy of the caller's, the frame's own)
+      e.fn.decls.add "__ntc_seq " & v & ";"
+      e.fn.seqVars.add v
+      takes.add "  if (__ntc_seq_assign(&__ntc_F->" & v & ", " & a & ", " &
+        e.itemSize(p.typ, t.n[i]) & ") < 0) { PyMem_Free(__ntc_F); return NULL; }"
     else:
       e.fn.decls.add e.decl(p.typ, v, t.n[i]).strip & ";"
       takes.add(if p.typ.skipTypes(abstractInst).kind == tyArray:
@@ -6864,7 +7222,7 @@ proc tupleHelpers(e: var Emitter; t: PType; n: PNode): string =
   if k == 0: b.add "  (void)v; (void)it;"
   for i in 0 ..< k:
     # (an object item: the tuple's own reference, None if unset)
-    let item = if isPy(tt[i]): "Py_NewRef(v.f" & $i & " ? v.f" & $i & " : __ntc_none)"
+    let item = if isPyItem(tt[i]): "Py_NewRef(v.f" & $i & " ? v.f" & $i & " : __ntc_none)"
                else: e.box(tt[i], "v.f" & $i, n)
     b.add "  if (!(it[" & $i & "] = " & item & ")) goto done;"
   b.add "  r = PyTuple_Pack(" & $k & (if k > 0: ", " else: "") &
@@ -6875,7 +7233,7 @@ proc tupleHelpers(e: var Emitter; t: PType; n: PNode): string =
   var u = @["static int __ntc_unbox_" & result & "(PyObject *o, " & result & " *out) {",
     "  if (__ntc_ctuple_check(o, " & $k & ") < 0) return -1;"]
   for i in 0 ..< k:
-    if isPy(tt[i]):
+    if isPyItem(tt[i]):
       u.add "  out->f" & $i & " = PyTuple_GetItem(o, " & $i & ");   /* (lent by o) */"
     else:
       u.add "  " & e.unbox(tt[i], "PyTuple_GetItem(o, " & $i & ")", "out->f" & $i,
@@ -6927,6 +7285,8 @@ proc box(e: var Emitter; t: PType; c: string; n: PNode): string =
   of kOther:
     if t.skipTypes({tyGenericInst, tyAlias}).kind == tyTypeDesc:
       return "Py_NewRef(" & e.classObj(t, n) & ")"   # (a class, as a value)
+    if isNStr(t):
+      return "__ntc_nstr_box(" & c & ")"   # (Python's str of its UTF-8)
     if isCSeq(t):
       # (a seq of C values: a list of its items, as the translator's)
       return "__ntc_seqbox_" & e.seqHelpers(t, n) & "(" & c & ")"
@@ -6997,6 +7357,9 @@ proc unbox(e: var Emitter; t: PType; o, dst, fail: string; n: PNode): string =
     "if (__ntc_unbox_" & e.tupleHelpers(t, n) & "(" & o & ", &" & dst &
       ") < 0) " & fail & ";"
   of kOther:
+    if isNStr(t):
+      # (of a str only: its UTF-8, a TypeError of another object)
+      return "if (__ntc_nstr_unbox(" & o & ", &" & dst & ") < 0) " & fail & ";"
     if isCSeq(t):
       # (of any iterable: a seq of its items, each converted)
       return "if (__ntc_sequnbox_" & e.seqHelpers(t, n) & "(" & o & ", &" & dst &
@@ -7132,6 +7495,22 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
               e.unbox(p.typ, tup, v, "{ goto __ntc_Lerr; }", t.n[i]) & " }"
             conv.add "  " & c
             continue
+      var str = p.ast   # (a Nim string, given as a str: Python's str of it)
+      while str.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv, nkHiddenCallConv} and
+          str.len == 2: str = str[1]
+      if d.len == 0 and isPy(p.typ) and isNStr(str.typ):
+        let saved = e.fn
+        let before = e.fn.decls.len
+        let sv = e.expr(str)
+        if e.fn.decls.len != before:
+          e.fail(p.ast, "a default value of a `def` proc's that needs a temporary is not done yet")
+        e.fn = saved
+        let dv = "__ntc_d" & $i
+        L.add "  PyObject *" & dv & " = NULL;"
+        seqFrees.add "  Py_XDECREF(" & dv & ");"
+        conv.add "  if (" & o & ") { " & c & " } else { " & dv & " = __ntc_nstr_box(" & sv &
+          "); if (!" & dv & ") goto __ntc_Lerr; " & v & " = " & dv & "; }"
+        continue
       if d.len == 0:
         let saved = e.fn
         let before = e.fn.decls.len
@@ -7139,7 +7518,11 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
         if e.fn.decls.len != before:
           e.fail(p.ast, "a default value of a `def` proc's that needs a temporary is not done yet")
         e.fn = saved
-      c = "if (" & o & ") { " & c & " } else " & v & " = " & d & ";"
+      if isCSeq(p.typ):
+        # (a copy of it, which the call owns)
+        c = "if (" & o & ") { " & c & " } else if (__ntc_seq_assign(&" & v & ", " & d & ", " &
+          e.itemSize(p.typ, t.n[i]) & ") < 0) goto __ntc_Lerr;"
+      else: c = "if (" & o & ") { " & c & " } else " & v & " = " & d & ";"
     conv.add "  " & c
   let n = names.len
   let ret = t.returnType
@@ -7234,7 +7617,8 @@ proc emitGlobal(e: var Emitter; s: PSym) =
     e.addHeader(s)   # (C's: its header declares it)
     return
   let name = e.globalName(s)
-  if isCSeq(s.typ): e.fail(s.ast, "a module's seq is not done yet")
+  if isCSeq(s.typ) and not isNStr(s.typ): e.fail(s.ast, "a module's seq is not done yet")
+    # (a string's is the module's as long as it is loaded)
   e.globals.add "static " & e.decl(s.typ, name, s.ast) & ";"
   if sfExported in s.flags:
     # (its address, for the run's other modules)

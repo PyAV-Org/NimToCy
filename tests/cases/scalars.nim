@@ -115,8 +115,8 @@ proc mathed*(x: float; y: float32): (float, float, float32, float, float32) {.de
 # int); with places, of `x * 10^p`, which makes 2.675 2.68
 proc rounded*(x: float): (float, float) {.def.} = (round(x), round(x, 2))
 
-# a `char` from `chr`, an int to Python, 0 .. 255 as Nim's; joined to a
-# str, a character
+# a `char` from `chr`, an int to Python, 0 .. 255 as Nim's; in a string,
+# a byte (to Python, a str of its UTF-8, a byte past it "surrogateescape"'s)
 proc chars*(n: int; c: char): (char, bool, string) {.def.} =
   var s = $chr(n) & c
   s.add chr(n + 1)
