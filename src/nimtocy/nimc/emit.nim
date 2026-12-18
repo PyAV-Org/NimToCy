@@ -1339,9 +1339,10 @@ proc importedModule(e: var Emitter; name: string): string
 
 proc noRaise(s: PSym): bool
 proc autoTest(e: var Emitter; name, doc: string; s: PSym) =
-  ## Cython's `__test__` entry for the docstring `doc` of `name` (a
-  ## function, `C.method` or `C.prop.__get__`), if it has an example: what
-  ## doctest finds of a module whose functions it cannot read.
+  ## The module's `__test__` entry for the docstring `doc` of `name`
+  ## (`C.prop.__get__`), if it has an example: doctest finds a function's
+  ## and a method's itself, but not a property's of an extension type (a
+  ## getset descriptor, not a `property`), which only this gives it.
   if ">>>" notin doc: return
   e.autoTests.add "if (PyDict_SetItem(t, " &
     e.konst('s', name & " (line " & $e.srcLine(s.info) & ")") & ", " & e.konst('s', doc) &
@@ -7165,9 +7166,6 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
   body.add "}"
   e.bodies.add body.join("\n")
   if not register: return
-  let testKey = (if stat != nil: stat.name & "." elif cls != nil: cls.name & "." else: "") &
-    pyMethodName(s)
-  e.autoTest(testKey, e.docOf(s), s)
   if stat != nil:
     if not classMethod: stat.statics.add pyMethodName(s)
     stat.mdefs.add "  {" & cstr(pyMethodName(s)) & ", (PyCFunction)(void (*)(void))" & w &

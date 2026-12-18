@@ -88,9 +88,9 @@ import doctest
 _names = sorted(t.name.split(".", 1)[1] for t in doctest.DocTestFinder().find(idioms) if t.examples)
 assert "Tag.named" in _names and "doubled" in _names, _names
 assert any(k.startswith("Tag.shout.__get__ (line ") for k in idioms.__test__), list(idioms.__test__)
-assert any(k.startswith("doubled (line ") for k in idioms.__test__), list(idioms.__test__)
+assert not any(k.startswith("doubled (line ") for k in idioms.__test__), list(idioms.__test__)
 _res = doctest.testmod(idioms, extraglobs={"Tag": idioms.Tag})
-assert _res.failed == 0 and _res.attempted == 5, _res
+assert _res.failed == 0 and _res.attempted == 3, _res
 assert idioms.tagNames(["a", "b"]) == "ab" and idioms.noTags() == ()
 assert idioms.sameWidth(64, 64) and not idioms.sameWidth(64, 32) and not idioms.sameWidth(1, True + 1)
 assert idioms.isFalse(False) and not idioms.isFalse(0) and not idioms.isFalse(None)

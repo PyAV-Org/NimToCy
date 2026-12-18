@@ -296,8 +296,9 @@ Stage 0 lists them and picks one for each.
    Nim's overloads resolve a form unlike the translator, nimc follows
    the translator: a comparison or index through cy.nim's converters is
    Python's, a store through a `char *` is C's, and `builtins.x` finds
-   the proc's own import of `x` first. Each module has Cython's
-   `__test__` (its `autotestdict`), so doctest finds the same examples.
+   the proc's own import of `x` first. Each module has a
+   `__test__` of its properties' examples, which doctest can't find
+   itself (a function's it does, so those aren't in it twice).
    `PyTupleOf[C]` is now a type of its own, so a loop over one has `C`s.
 6. **Switch.** PyAV's 3.15 abi3t wheel uses `nimc`. The current C backend
    (`--c`) is retired once `nimc` covers what it does. Done: nimc compiles
