@@ -59,6 +59,9 @@ else:
 m.keeperCycle()
 gc.collect()
 assert m.drainedCount() == 2
+m.kidKeeperCycle()
+gc.collect()
+assert m.drainedCount() == 5
 
 b = m.Bytes4(10)
 with memoryview(b) as mv:

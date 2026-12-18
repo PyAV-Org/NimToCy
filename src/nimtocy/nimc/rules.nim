@@ -24,6 +24,8 @@ proc report(e: var Emitter; n: PNode; msg: string) =
     col = n.info.col.int + 1
     file = path
     if path in e.lines and line in 1 .. e.lines[path].len:
+      if path in e.shifts and line <= e.shifts[path].len:
+        col = max(col - e.shifts[path][line - 1], 1)
       (file, line) = e.lines[path][line - 1]
   e.ruleErrors.add (absolutePath(file), line, col, msg)
 

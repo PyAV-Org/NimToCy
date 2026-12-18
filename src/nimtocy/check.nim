@@ -226,6 +226,9 @@ type
     lines*: Table[string, seq[(string, int)]]
       ## for each file Nim read (by its absolute path), the file and line
       ## each of its lines is from
+    shifts*: Table[string, seq[int]]
+      ## and the columns that the checker's edits added before each line's
+      ## text (as `lines`)
     texts*: Table[string, string]
       ## each checked file's text (by its absolute path), as the check read
       ## it: what a later reader takes, of a file that may change meanwhile
@@ -2708,9 +2711,14 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
   result.code = code
   for copy, where in origins:
     var m: seq[(string, int)]
-    for o in where: m.add (o.file, o.line)
+    var shifts: seq[int]
+    for o in where:
+      m.add (o.file, o.line)
+      shifts.add o.shift
     result.lines[copy] = m
     result.lines[expandFilename(copy)] = m
+    result.shifts[copy] = shifts
+    result.shifts[expandFilename(copy)] = shifts
   for f in all:
     if f in failed: result.failed.add f
   if code != 0 and result.failed.len == 0:

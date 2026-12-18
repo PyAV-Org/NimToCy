@@ -83,6 +83,17 @@ proc keeperCycle*() {.def.} =
   k.loop = PyList()
   k.loop.add k
 
+type KidKeeper* = ref object of Keeper
+  ## (not {.noGcClear.} itself: the GC clears `extra`, and so breaks the
+  ## cycle, but leaves `items`, its base's)
+  extra: PyList
+
+proc kidKeeperCycle*() {.def.} =
+  var k = KidKeeper()
+  k.items = (1, 2, 3)
+  k.extra = PyList()
+  k.extra.add k
+
 proc drainedCount*(): int {.def.} = drained
 
 type Py_buffer {.importc, header: "Python.h".} = object

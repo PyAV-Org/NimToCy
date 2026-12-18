@@ -1021,18 +1021,22 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
     if f.holds: L.add "  Py_VISIT(" & p & "->" & fieldName(f) & ");"
   L.add "  return 0;"
   L.add "}"
+  # (`{.noGcClear.}`: the collector leaves the fields, for `=destroy`, its
+  # own and its bases' alike: a clear that does nothing, which a subclass's
+  # calls, and which keeps a base's from being inherited)
   L.add "static int __ntc_clear_" & m & "(PyObject *o) {"
-  L.add pdecl
-  for f in c.fields:
-    if f.holds:
-      L.add "  __NTC_SET(" & p & "->" & fieldName(f) & ", Py_NewRef(Py_None));"
-  if c.base != nil: L.add "  __ntc_clear_" & c.base.mang & "(o);"
+  if not c.noGcClear:
+    L.add pdecl
+    for f in c.fields:
+      if f.holds:
+        L.add "  __NTC_SET(" & p & "->" & fieldName(f) & ", Py_NewRef(Py_None));"
+    if c.base != nil: L.add "  __ntc_clear_" & c.base.mang & "(o);"
+  else: L.add "  (void)o;"
   L.add "  return 0;"
   L.add "}"
   if gc:
     slots.add "{Py_tp_traverse, __ntc_trav_" & m & "}"
-    # (`{.noGcClear.}`: the collector leaves the fields, for `=destroy`)
-    if not c.noGcClear: slots.add "{Py_tp_clear, __ntc_clear_" & m & "}"
+    slots.add "{Py_tp_clear, __ntc_clear_" & m & "}"
   # tp_dealloc: `=destroy` (`__dealloc__`), with the object alive and any
   # error set kept
   L.add "static void __ntc_dealloc_" & m & "(PyObject *o) {"
