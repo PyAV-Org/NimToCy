@@ -403,6 +403,7 @@ The module behaves as the one Cython builds from the translator's output: the sa
 - `--directive:c_string_type=str --directive:c_string_encoding=utf8` are Cython's directives of those names: a `char *` becomes a `str`, and a `str` a `char *`.
 - As Cython does, each module has a `__test__` of the docstrings with examples, so doctest finds the examples of a class's properties.
 - Tracebacks cite the `.nim` file, by proc and line.
+- Modules linked into one binary (a bundle) share one copy of the runtime's cold helpers: with GCC or Clang, outside Windows, they are weak hidden symbols. A module linked alone keeps all of them, unless LTO drops what it doesn't use; `-DNIMTOCY_STATIC_RUNTIME` makes them static again.
 
 What differs from a module that Cython compiled:
 

@@ -14,13 +14,25 @@
 #include <math.h>
 #include <limits.h>
 
+/* What every module of a run has alike, its cold helpers and the values
+   that are the same for all of Python: one copy, the linker's, when the
+   modules are linked together (as in a bundle). (Static under MSVC, or
+   with NIMTOCY_STATIC_RUNTIME, where one module alone keeps only what it
+   uses without LTO.) */
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(_WIN32) && \
+    !defined(NIMTOCY_STATIC_RUNTIME)
+#define __NTC_SHARED __attribute__((weak, visibility("hidden")))
+#else
+#define __NTC_SHARED static
+#endif
+
 /* None, True, False and NotImplemented are a call each under abi3t
    (Py_GetConstantBorrowed): they are read once, when the module is made,
    and are the same objects for as long as Python runs. */
-static PyObject *__ntc_none, *__ntc_true, *__ntc_false, *__ntc_notimpl;
+__NTC_SHARED PyObject *__ntc_none, *__ntc_true, *__ntc_false, *__ntc_notimpl;
 /* Whether this Python is free-threaded, as `sys.abiflags` says ("t"),
    where a dict's lock is needed. (Without the flags: taken to be.) */
-static int __ntc_ft = 1;
+__NTC_SHARED int __ntc_ft = 1;
 #undef Py_None
 #define Py_None __ntc_none
 #undef Py_True
@@ -72,13 +84,16 @@ static __inline int __ntc_popcount(unsigned long long x) {
 
 static PyObject *__ntc_m;          /* the module */
 static PyObject *__ntc_d;          /* its dict */
-static PyObject *__ntc_builtins;   /* the builtins module */
-static PyObject *__ntc_empty_tuple;
+__NTC_SHARED PyObject *__ntc_builtins;   /* the builtins module */
+__NTC_SHARED PyObject *__ntc_empty_tuple;
 static PyObject *__ntc_modname;    /* its __name__ */
 static const char *__ntc_filename; /* the .py the line numbers are of */
 static PyObject *__ntc_tb_cache;   /* line -> code object */
 static PyObject *__ntc_tb_getframe, *__ntc_s_getframe, *__ntc_s_name;   /* (for the entries) */
-static PyObject *__ntc_MethodType;
+__NTC_SHARED PyObject *__ntc_MethodType;
+/* Where the data of a closure, function or generator starts in it: the
+   same for each, as they derive from `object` alone. */
+__NTC_SHARED Py_ssize_t __ntc_obj_off;
 static PyObject *__ntc_FuncType;   /* functions that bind as methods */
 static PyObject *__ntc_GenType;
 static PyObject *__ntc_BoxType;
@@ -361,8 +376,8 @@ static PyObject *__ntc_global(PyObject *name) {
 
 /* `(a, b) = o` (nimc's): o's n items, as a tuple, or NULL when it has
    more or fewer */
-static int __ntc_unpack(PyObject *seq, Py_ssize_t n, PyObject **out);
-static PyObject *__ntc_unpack_tuple(PyObject *o, Py_ssize_t n) {
+__NTC_SHARED int __ntc_unpack(PyObject *seq, Py_ssize_t n, PyObject **out);
+__NTC_SHARED PyObject *__ntc_unpack_tuple(PyObject *o, Py_ssize_t n) {
   PyObject *items[16], *r;
   Py_ssize_t i;
   if (n > 16) { PyErr_SetString(PyExc_SystemError, "too many targets"); return NULL; }
@@ -420,7 +435,7 @@ static inline PyObject *__ntc_builtin_at(PyObject **found, PyObject *name) {
 
 /* `import name` in a function, as it runs: the module of sys.modules, as
    Cython takes it, else imported */
-static PyObject *__ntc_import_mod(PyObject *name) {
+__NTC_SHARED PyObject *__ntc_import_mod(PyObject *name) {
   PyObject *m = PyImport_GetModule(name);
   if (m || PyErr_Occurred()) return m;
   return PyImport_Import(name);
@@ -468,14 +483,14 @@ done:
   Py_XDECREF(frame);
 }
 
-static void __ntc_unraisable(const char *func) {
+__NTC_SHARED void __ntc_unraisable(const char *func) {
   PyObject *name = PyUnicode_FromString(func);
   PyErr_WriteUnraisable(name);
   Py_XDECREF(name);
 }
 
 /* `raise exc from cause`; cause NULL without `from` */
-static void __ntc_raise(PyObject *exc, PyObject *cause) {
+__NTC_SHARED void __ntc_raise(PyObject *exc, PyObject *cause) {
   PyObject *inst = NULL;
   if (PyType_Check(exc) && PyType_IsSubtype((PyTypeObject *)exc, (PyTypeObject *)PyExc_BaseException)) {
     inst = PyObject_CallNoArgs(exc);
@@ -511,7 +526,7 @@ static void __ntc_raise(PyObject *exc, PyObject *cause) {
 }
 
 /* a bare `raise` */
-static void __ntc_reraise(void) {
+__NTC_SHARED void __ntc_reraise(void) {
   PyObject *exc = PyErr_GetHandledException();
   if (!exc || exc == Py_None) {
     Py_XDECREF(exc);
@@ -521,7 +536,7 @@ static void __ntc_reraise(void) {
   PyErr_SetRaisedException(exc);
 }
 
-static int __ntc_typetest(PyObject *o, PyObject *tp) {
+__NTC_SHARED int __ntc_typetest(PyObject *o, PyObject *tp) {
   if (o == Py_None || PyObject_TypeCheck(o, (PyTypeObject *)tp)) return 0;
   PyErr_Format(PyExc_TypeError, "Cannot convert %T to %N", o, tp);
   return -1;
@@ -535,7 +550,7 @@ static PyObject *__ntc_nones(Py_ssize_t k) {
   return l;
 }
 
-static int __ntc_exacttest(PyObject *o, PyObject *tp) {
+__NTC_SHARED int __ntc_exacttest(PyObject *o, PyObject *tp) {
   if (o == Py_None || Py_IS_TYPE(o, (PyTypeObject *)tp)) return 0;
   /* (a subclass is taken too: Python's code may hand one over) */
   if (PyObject_TypeCheck(o, (PyTypeObject *)tp)) return 0;
@@ -545,7 +560,7 @@ static int __ntc_exacttest(PyObject *o, PyObject *tp) {
 
 /* an argument's check, as Cython's: a builtin's exact (a subclass of
    list, say, is refused), a class's any subclass too */
-static int __ntc_argtest(PyObject *o, PyObject *tp, int exact, int none_ok, const char *name) {
+__NTC_SHARED int __ntc_argtest(PyObject *o, PyObject *tp, int exact, int none_ok, const char *name) {
   if (o == Py_None) {
     if (none_ok) return 0;
     PyErr_Format(PyExc_TypeError, "Argument '%s' must not be None", name);
@@ -602,7 +617,7 @@ static PyObject *__ntc_list(PyObject *const *items, Py_ssize_t n) {
 /* What a call gave, for a Python function declared with these parameters:
    `names` has every parameter that a keyword may name, after the `nposonly`
    that none may; `required` says, by '1', which have no default. */
-static int __ntc_parse(const char *fname, PyObject *const *args, Py_ssize_t nargs,
+__NTC_SHARED int __ntc_parse(const char *fname, PyObject *const *args, Py_ssize_t nargs,
     PyObject *kwnames, PyObject **const *names, int nposonly, int npos, int nkwonly,
     const char *required, PyObject **out, PyObject **varargs, PyObject **kwargs) {
   Py_ssize_t i, nkw = kwnames ? PyTuple_Size(kwnames) : 0;
@@ -695,7 +710,7 @@ done:
 /* t(*args, **kw) of a vectorcall's arguments, by `type`'s own call (its
    tp_new, then its tp_init), for a subclass of a class whose vectorcall
    makes only the class itself */
-static PyObject *__ntc_type_vcall(PyObject *t, PyObject *const *args, size_t nargsf, PyObject *kwnames) {
+__NTC_SHARED PyObject *__ntc_type_vcall(PyObject *t, PyObject *const *args, size_t nargsf, PyObject *kwnames) {
   Py_ssize_t n = PyVectorcall_NARGS(nargsf), nk = kwnames ? PyTuple_Size(kwnames) : 0, i;
   PyObject *a = PyTuple_New(n), *k = NULL, *r = NULL;
   if (!a) return NULL;
@@ -714,7 +729,7 @@ done:
 }
 
 /* f(*args, **kwargs): args any iterable, kwargs a mapping or NULL */
-static PyObject *__ntc_call_star(PyObject *f, PyObject *args, PyObject *kwargs) {
+__NTC_SHARED PyObject *__ntc_call_star(PyObject *f, PyObject *args, PyObject *kwargs) {
   PyObject *t = PySequence_Tuple(args), *r;
   if (!t) return NULL;
   r = PyObject_Call(f, t, kwargs);
@@ -755,7 +770,7 @@ static PyObject *__ntc_enum_str(long long k, PyObject *const *names, long long n
    AttributeError's, as Python's, not another error's) */
 /* os.fsencode(x), as Python's: its path (os.fspath's), a str's encoded as
    the file system's names are */
-static PyObject *__ntc_fsencode(PyObject *x) {
+__NTC_SHARED PyObject *__ntc_fsencode(PyObject *x) {
   PyObject *p = PyOS_FSPath(x), *r;
   if (!p || !PyUnicode_Check(p)) return p;
   r = PyUnicode_EncodeFSDefault(p);
@@ -772,7 +787,7 @@ static PyObject *__ntc_bytearray_n(Py_ssize_t n) {
   return r;
 }
 
-static PyObject *__ntc_getattr3(PyObject *o, PyObject *name, PyObject *d) {
+__NTC_SHARED PyObject *__ntc_getattr3(PyObject *o, PyObject *name, PyObject *d) {
   PyObject *r;
   int found = PyObject_GetOptionalAttr(o, name, &r);
   if (found < 0) return NULL;
@@ -891,7 +906,7 @@ static PyObject *__ntc_slice(PyObject *o, PyObject *lo, PyObject *hi, PyObject *
   return r;
 }
 
-static int __ntc_unpack(PyObject *seq, Py_ssize_t n, PyObject **out) {
+__NTC_SHARED int __ntc_unpack(PyObject *seq, Py_ssize_t n, PyObject **out) {
   Py_ssize_t i = 0;
   PyObject *it, *item;
   int r;
@@ -1127,7 +1142,7 @@ static PyObject *__ntc_str_of_ll(long long v) {
   return PyUnicode_DecodeASCII(p, buf + sizeof buf - p, NULL);
 }
 
-static PyObject *__ntc_format(PyObject *v, int conv, PyObject *spec) {
+__NTC_SHARED PyObject *__ntc_format(PyObject *v, int conv, PyObject *spec) {
   PyObject *c, *r;
   switch (conv) {
     case 'r': c = PyObject_Repr(v); break;
@@ -1474,7 +1489,7 @@ static PyObject *__ntc_import_as(PyObject *name, int level) {
   return cur;
 }
 
-static PyObject *__ntc_import_from(PyObject *module, PyObject *name) {
+__NTC_SHARED PyObject *__ntc_import_from(PyObject *module, PyObject *name) {
   PyObject *v, *modname, *full, *mods;
   if (PyObject_GetOptionalAttr(module, name, &v) != 0) return v;
   /* a submodule that is being imported */
@@ -1542,7 +1557,7 @@ static int __ntc_str_add(PyObject **s, PyObject **parts, PyObject *x) {
 
 /* Where a class's own fields start in an instance: after its base's, at
    the strictest alignment (as PyObject_GetTypeData places them). */
-static Py_ssize_t __ntc_data_offset(PyObject *type) {
+__NTC_SHARED Py_ssize_t __ntc_data_offset(PyObject *type) {
   PyObject *base = PyObject_GetAttrString(type, "__base__"), *bs;
   /* (CPython's alignment, from pyconfig.h: MSVC's C has no max_align_t) */
 #ifdef ALIGNOF_MAX_ALIGN_T
@@ -1575,13 +1590,13 @@ static int __ntc_export(const __ntc_xport *x, Py_ssize_t n) {
 }
 
 /* A module's name, for an error's message. */
-static const char *__ntc_nameof(PyObject *module) {
+__NTC_SHARED const char *__ntc_nameof(PyObject *module) {
   const char *n = PyModule_GetName(module);
   if (!n) { PyErr_Clear(); n = "?"; }
   return n;
 }
 
-static void *__ntc_import_c(PyObject *module, const char *name, const char *sig) {
+__NTC_SHARED void *__ntc_import_c(PyObject *module, const char *name, const char *sig) {
   PyObject *capi = PyObject_GetAttrString(module, "__ntc_capi__");
   const __ntc_xport *x;
   Py_ssize_t lo = 0, hi;
@@ -1614,7 +1629,7 @@ missing:
 typedef struct { size_t size; void *vtable; } __ntc_typeinfo;
 
 /* A class of another module, whose own data must be `size` bytes. */
-static PyObject *__ntc_import_type(PyObject *module, const char *name, size_t size,
+__NTC_SHARED PyObject *__ntc_import_type(PyObject *module, const char *name, size_t size,
                                    Py_ssize_t *offset, void **vtable) {
   PyObject *t = PyObject_GetAttrString(module, name);
   char key[256];
@@ -1683,7 +1698,7 @@ static PyObject *__ntc_exit_none(PyObject *exit) {
   PyObject *a[3] = {Py_None, Py_None, Py_None};
   return PyObject_Vectorcall(exit, a, 3, NULL);
 }
-static PyObject *__ntc_exit_exc(PyObject *exit, PyObject *exc) {
+__NTC_SHARED PyObject *__ntc_exit_exc(PyObject *exit, PyObject *exc) {
   PyObject *a[3], *r;
   a[0] = (PyObject *)Py_TYPE(exc);
   a[1] = exc;
@@ -1944,19 +1959,19 @@ typedef struct {
   void (*clear)(void *);     /* drops what the data refers to */
 } __ntc_box;
 
-#define __NTC_BOX(o) ((__ntc_box *)PyObject_GetTypeData((o), (PyTypeObject *)__ntc_BoxType))
+#define __NTC_BOX(o) ((__ntc_box *)((char *)(o) + __ntc_obj_off))
 
-static int __ntc_box_traverse(PyObject *o, visitproc visit, void *arg) {
+__NTC_SHARED int __ntc_box_traverse(PyObject *o, visitproc visit, void *arg) {
   __ntc_box *b = __NTC_BOX(o);
   Py_VISIT(Py_TYPE(o));
   return b->data && b->traverse ? b->traverse(b->data, visit, arg) : 0;
 }
-static int __ntc_box_clear(PyObject *o) {
+__NTC_SHARED int __ntc_box_clear(PyObject *o) {
   __ntc_box *b = __NTC_BOX(o);
   if (b->data && b->clear) b->clear(b->data);
   return 0;
 }
-static void __ntc_box_dealloc(PyObject *o) {
+__NTC_SHARED void __ntc_box_dealloc(PyObject *o) {
   PyTypeObject *tp = Py_TYPE(o);
   __ntc_box *b = __NTC_BOX(o);
   PyObject_GC_UnTrack(o);
@@ -2145,25 +2160,25 @@ typedef struct {
   PyObject *name, *qualname, *doc, *module, *dict, *closure, *weakrefs;
 } __ntc_func;
 
-#define __NTC_FUNC(o) ((__ntc_func *)PyObject_GetTypeData((o), (PyTypeObject *)__ntc_FuncType))
+#define __NTC_FUNC(o) ((__ntc_func *)((char *)(o) + __ntc_obj_off))
 
-static PyObject *__ntc_func_vc(PyObject *f, PyObject *const *args, size_t nargsf, PyObject *kwnames) {
+__NTC_SHARED PyObject *__ntc_func_vc(PyObject *f, PyObject *const *args, size_t nargsf, PyObject *kwnames) {
   return __NTC_FUNC(f)->fn(f, args, PyVectorcall_NARGS(nargsf), kwnames);
 }
-static int __ntc_func_traverse(PyObject *o, visitproc visit, void *arg) {
+__NTC_SHARED int __ntc_func_traverse(PyObject *o, visitproc visit, void *arg) {
   __ntc_func *f = __NTC_FUNC(o);
   Py_VISIT(Py_TYPE(o));
   Py_VISIT(f->name); Py_VISIT(f->qualname); Py_VISIT(f->doc); Py_VISIT(f->module);
   Py_VISIT(f->dict); Py_VISIT(f->closure);
   return 0;
 }
-static int __ntc_func_clear(PyObject *o) {
+__NTC_SHARED int __ntc_func_clear(PyObject *o) {
   __ntc_func *f = __NTC_FUNC(o);
   Py_CLEAR(f->name); Py_CLEAR(f->qualname); Py_CLEAR(f->doc); Py_CLEAR(f->module);
   Py_CLEAR(f->dict); Py_CLEAR(f->closure);
   return 0;
 }
-static void __ntc_func_dealloc(PyObject *o) {
+__NTC_SHARED void __ntc_func_dealloc(PyObject *o) {
   PyTypeObject *tp = Py_TYPE(o);
   PyObject_GC_UnTrack(o);
   if (__NTC_FUNC(o)->weakrefs) PyObject_ClearWeakRefs(o);
@@ -2171,11 +2186,11 @@ static void __ntc_func_dealloc(PyObject *o) {
   ((freefunc)PyType_GetSlot(tp, Py_tp_free))(o);
   Py_DECREF(tp);
 }
-static PyObject *__ntc_func_get(PyObject *f, PyObject *obj, PyObject *type) {
+__NTC_SHARED PyObject *__ntc_func_get(PyObject *f, PyObject *obj, PyObject *type) {
   if (!obj || obj == Py_None) return Py_NewRef(f);
   return PyObject_CallFunctionObjArgs(__ntc_MethodType, f, obj, NULL);
 }
-static PyObject *__ntc_func_repr(PyObject *o) {
+__NTC_SHARED PyObject *__ntc_func_repr(PyObject *o) {
   return PyUnicode_FromFormat("<function %U at %p>", __NTC_FUNC(o)->qualname, (void *)o);
 }
 static PyMemberDef __ntc_func_members[] = {
@@ -2266,9 +2281,9 @@ typedef struct {
   char running, started, finished;
 } __ntc_gen;
 
-#define __NTC_GEN(o) ((__ntc_gen *)PyObject_GetTypeData((o), (PyTypeObject *)__ntc_GenType))
+#define __NTC_GEN(o) ((__ntc_gen *)((char *)(o) + __ntc_obj_off))
 
-static void __ntc_gen_finish(__ntc_gen *g) {
+__NTC_SHARED void __ntc_gen_finish(__ntc_gen *g) {
   g->finished = 1;
   if (g->frame) {
     void *f = g->frame;
@@ -2277,7 +2292,7 @@ static void __ntc_gen_finish(__ntc_gen *g) {
     PyMem_Free(f);
   }
 }
-static PyObject *__ntc_gen_step(PyObject *o, PyObject *sent) {
+__NTC_SHARED PyObject *__ntc_gen_step(PyObject *o, PyObject *sent) {
   __ntc_gen *g = __NTC_GEN(o);
   PyObject *r;
   if (g->running) {
@@ -2301,19 +2316,19 @@ static PyObject *__ntc_gen_step(PyObject *o, PyObject *sent) {
   }
   return r;
 }
-static PyObject *__ntc_gen_next(PyObject *o) {
+__NTC_SHARED PyObject *__ntc_gen_next(PyObject *o) {
   PyObject *r = __ntc_gen_step(o, Py_None);
   if (!r && PyErr_ExceptionMatches(PyExc_StopIteration)) {
     /* tp_iternext may end without it, but its value must not be lost */
   }
   return r;
 }
-static PyObject *__ntc_gen_send(PyObject *o, PyObject *v) {
+__NTC_SHARED PyObject *__ntc_gen_send(PyObject *o, PyObject *v) {
   PyObject *r = __ntc_gen_step(o, v);
   if (!r && !PyErr_Occurred()) PyErr_SetNone(PyExc_StopIteration);
   return r;
 }
-static PyObject *__ntc_gen_throw(PyObject *o, PyObject *const *args, Py_ssize_t nargs) {
+__NTC_SHARED PyObject *__ntc_gen_throw(PyObject *o, PyObject *const *args, Py_ssize_t nargs) {
   __ntc_gen *g = __NTC_GEN(o);
   PyObject *r;
   if (nargs < 1 || nargs > 3) {
@@ -2344,7 +2359,7 @@ static PyObject *__ntc_gen_throw(PyObject *o, PyObject *const *args, Py_ssize_t 
   }
   return r;
 }
-static PyObject *__ntc_gen_close(PyObject *o, PyObject *unused) {
+__NTC_SHARED PyObject *__ntc_gen_close(PyObject *o, PyObject *unused) {
   __ntc_gen *g = __NTC_GEN(o);
   PyObject *r;
   if (g->running) {
@@ -2372,7 +2387,7 @@ static PyObject *__ntc_gen_close(PyObject *o, PyObject *unused) {
   }
   Py_RETURN_NONE;
 }
-static void __ntc_gen_finalize(PyObject *o) {
+__NTC_SHARED void __ntc_gen_finalize(PyObject *o) {
   __ntc_gen *g = __NTC_GEN(o);
   PyObject *exc, *r;
   if (g->finished || !g->started || g->running) return;
@@ -2382,18 +2397,18 @@ static void __ntc_gen_finalize(PyObject *o) {
   Py_XDECREF(r);
   PyErr_SetRaisedException(exc);
 }
-static int __ntc_gen_traverse(PyObject *o, visitproc visit, void *arg) {
+__NTC_SHARED int __ntc_gen_traverse(PyObject *o, visitproc visit, void *arg) {
   __ntc_gen *g = __NTC_GEN(o);
   Py_VISIT(Py_TYPE(o));
   Py_VISIT(g->name); Py_VISIT(g->qualname);
   return g->frame && g->traverse && !g->running ? g->traverse(g->frame, visit, arg) : 0;
 }
-static int __ntc_gen_clear(PyObject *o) {
+__NTC_SHARED int __ntc_gen_clear(PyObject *o) {
   __ntc_gen *g = __NTC_GEN(o);
   if (!g->running) __ntc_gen_finish(g);
   return 0;
 }
-static void __ntc_gen_dealloc(PyObject *o) {
+__NTC_SHARED void __ntc_gen_dealloc(PyObject *o) {
   PyTypeObject *tp = Py_TYPE(o);
   __ntc_gen *g = __NTC_GEN(o);
   if (PyObject_CallFinalizerFromDealloc(o) < 0) return;
@@ -2404,7 +2419,7 @@ static void __ntc_gen_dealloc(PyObject *o) {
   ((freefunc)PyType_GetSlot(tp, Py_tp_free))(o);
   Py_DECREF(tp);
 }
-static PyObject *__ntc_gen_repr(PyObject *o) {
+__NTC_SHARED PyObject *__ntc_gen_repr(PyObject *o) {
   return PyUnicode_FromFormat("<generator object %U at %p>", __NTC_GEN(o)->qualname, (void *)o);
 }
 static PyMethodDef __ntc_gen_methods[] = {
@@ -2446,7 +2461,7 @@ static void __ntc_stop(PyObject *value) {
   if (e) { PyErr_SetObject(PyExc_StopIteration, e); Py_DECREF(e); }
 }
 /* PEP 479: a StopIteration that escapes a generator's code is an error. */
-static void __ntc_gen_error(void) {
+__NTC_SHARED void __ntc_gen_error(void) {
   if (PyErr_ExceptionMatches(PyExc_StopIteration)) {
     PyObject *cause = PyErr_GetRaisedException(), *e;
     PyErr_SetString(PyExc_RuntimeError, "generator raised StopIteration");
@@ -2503,7 +2518,7 @@ fail:
   return -1;
 }
 
-static PyObject *__ntc_class_finish(PyObject *name, PyObject *meta, PyObject *ns,
+__NTC_SHARED PyObject *__ntc_class_finish(PyObject *name, PyObject *meta, PyObject *ns,
                                     PyObject *resolved, PyObject *kwds) {
   PyObject *args = PyTuple_Pack(3, name, resolved, ns), *cls;
   if (!args) return NULL;
@@ -2529,12 +2544,12 @@ static PyObject *__ntc_super(PyObject *cls, PyObject *self) {
 /* ---- extension types ------------------------------------------------- */
 
 /* tp_new of a class whose base is not one of ours: the base's own */
-static PyObject *__ntc_base_new(PyTypeObject *base, PyTypeObject *t, PyObject *args, PyObject *kwds) {
+__NTC_SHARED PyObject *__ntc_base_new(PyTypeObject *base, PyTypeObject *t, PyObject *args, PyObject *kwds) {
   if (base == &PyBaseObject_Type) return ((allocfunc)PyType_GetSlot(t, Py_tp_alloc))(t, 0);
   return ((newfunc)PyType_GetSlot(base, Py_tp_new))(t, args, kwds);
 }
 
-static void __ntc_base_dealloc(PyTypeObject *base, PyObject *o) {
+__NTC_SHARED void __ntc_base_dealloc(PyTypeObject *base, PyObject *o) {
   PyTypeObject *tp = Py_TYPE(o);
   if (base == &PyBaseObject_Type) {
     ((freefunc)PyType_GetSlot(tp, Py_tp_free))(o);
@@ -2544,7 +2559,7 @@ static void __ntc_base_dealloc(PyTypeObject *base, PyObject *o) {
 
 /* Is `name` of `self` another function than `own`: has a Python subclass
    overridden the cpdef method? Gives its bound method then. */
-static PyObject *__ntc_override(PyObject *self, PyObject *type, PyObject *name, PyCFunction own) {
+__NTC_SHARED PyObject *__ntc_override(PyObject *self, PyObject *type, PyObject *name, PyCFunction own) {
   PyObject *m;
   (void)type;   /* (self is of a subclass: its caller looked) */
   m = PyObject_GetAttr(self, name);
@@ -2623,7 +2638,7 @@ static int __ntc_make_consts(__ntc_const *c) {
 #ifdef NIMTOCY_WITHOUT_ASSERTIONS
 #define __ntc_assertions_on() 0
 #else
-static int __ntc_assertions = 1;
+__NTC_SHARED int __ntc_assertions = 1;
 #define __ntc_assertions_on() __ntc_assertions
 #endif
 static int __ntc_start(PyObject *m, const char *filename) {
@@ -2684,5 +2699,6 @@ static int __ntc_start(PyObject *m, const char *filename) {
   __ntc_FuncType = PyType_FromSpec(&__ntc_func_spec);
   __ntc_GenType = PyType_FromSpec(&__ntc_gen_spec);
   if (!__ntc_BoxType || !__ntc_FuncType || !__ntc_GenType) return -1;
-  return 0;
+  __ntc_obj_off = __ntc_data_offset(__ntc_BoxType);
+  return __ntc_obj_off < 0 ? -1 : 0;
 }
