@@ -3998,8 +3998,8 @@ proc expr(e: var Emitter; n: PNode): string =
         if fromCy(s):
           # (one of cy.nim's names for Python's own values)
           case s.name.s
-          of "NotImplemented": return "Py_GetConstantBorrowed(Py_CONSTANT_NOT_IMPLEMENTED)"
-          of "Ellipsis": return "Py_GetConstantBorrowed(Py_CONSTANT_ELLIPSIS)"
+          of "NotImplemented": return "Py_NotImplemented"
+          of "Ellipsis": return "Py_Ellipsis"
           of "inf": return "INFINITY"
           of "nan": return "NAN"
           of "=name": return e.objTmp("__ntc_global(" & e.konst('n', "__name__") & ")", n)
@@ -7537,6 +7537,7 @@ proc finish*(e: var Emitter): string =
   o.add "  if (__ntc_f_" & mangle(modName) & "___init() < 0) return -1;"
   o.add "  return 0;\n}"
   let short = modName.split('.')[^1]
+  o.add "#ifdef Py_TARGET_ABI3T"
   o.add "PyABIInfo_VAR(__ntc_abi);"
   o.add "static PySlot __ntc_module_slots[] = {"
   o.add "  PySlot_STATIC_DATA(Py_mod_name, " & cstr(modName) & "),"
@@ -7546,6 +7547,31 @@ proc finish*(e: var Emitter): string =
   o.add "  PySlot_DATA(Py_mod_gil, Py_MOD_GIL_NOT_USED),"
   o.add "  PySlot_END\n};"
   o.add "PyMODEXPORT_FUNC PyModExport_" & short & "(void) { return __ntc_module_slots; }"
+  o.add "#else"
+  # Below 3.15 (PySlot/PyModExport are 3.15's, PEP 793): a classic multi-
+  # phase module, as Cython's own are, so a bundle that links many modules
+  # into one binary finds this one by PyInit_<short>, renamed per module
+  # (NIMTOCY_NO_PYINIT_EXPORT keeps the rest unexported, as Cython's
+  # CYTHON_NO_PYINIT_EXPORT does), the same way it finds Cython's.
+  o.add "static PyModuleDef_Slot __ntc_module_slots[] = {"
+  o.add "#ifdef Py_mod_multiple_interpreters"
+  o.add "  {Py_mod_multiple_interpreters, Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED},"
+  o.add "#endif"
+  o.add "#ifdef Py_mod_gil"
+  o.add "  {Py_mod_gil, Py_MOD_GIL_NOT_USED},"
+  o.add "#endif"
+  o.add "  {Py_mod_exec, __ntc_exec},"
+  o.add "  {0, NULL}\n};"
+  o.add "static struct PyModuleDef __ntc_module_def = {"
+  o.add "  PyModuleDef_HEAD_INIT, " & cstr(modName) & ", NULL, 0, NULL, __ntc_module_slots};"
+  o.add "#ifdef NIMTOCY_NO_PYINIT_EXPORT"
+  o.add "#define __NTC_PYINIT PyObject *"
+  o.add "#else"
+  o.add "#define __NTC_PYINIT PyMODINIT_FUNC"
+  o.add "#endif"
+  o.add "__NTC_PYINIT PyInit_" & short & "(void) { return PyModuleDef_Init(&__ntc_module_def); }"
+  o.add "#undef __NTC_PYINIT"
+  o.add "#endif"
   # (None is immortal: a reference to it is no call; see `__NTC_SET`)
   # The tables of the other modules' classes: a class the module names
   # nowhere is not imported, only its module, which another module of an

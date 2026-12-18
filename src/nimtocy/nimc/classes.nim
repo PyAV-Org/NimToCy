@@ -1006,7 +1006,11 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
       L.add "    Py_DECREF(r); }"
     L.add "  return o;"
     L.add "}"
+    # (not in the stable ABI of 3.12, which has no fast path here: `C(args)`
+    # goes through tp_new and tp_init, as it does with no =cinit anyway)
+    slots.add "#if __NTC_HAVE_313"
     slots.add "{Py_tp_vectorcall, __ntc_vc_" & m & "}"
+    slots.add "#endif"
   # tp_traverse and tp_clear, of a class that holds objects
   L.add "static int __ntc_trav_" & m & "(PyObject *o, visitproc visit, void *arg) {"
   L.add pdecl
@@ -1169,7 +1173,9 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
     slots.add "{Py_tp_methods, __ntc_md_" & m & "}"
   if c.name in e.classDocs: slots.add "{Py_tp_doc, (void *)" & cstr(e.classDocs[c.name]) & "}"
   L.add "static PyType_Slot __ntc_slots_" & m & "[] = {"
-  for s in slots: L.add "  " & s & ","
+  for s in slots:
+    if s.startsWith('#'): L.add s   # (an #if around an entry, as above)
+    else: L.add "  " & s & ","
   L.add "  {0, NULL}"
   L.add "};"
   # (immutable: decision 2 of docs/nim-to-c.md)
@@ -1190,6 +1196,14 @@ proc classInit(e: var Emitter; c: ClassInfo): seq[string] =
         result.add "  __ntc_V_" & c.mang & "." & slotName(c.slots[i]) &
           " = ((struct __ntc_vt_" & c.base.mang & " *)__ntc_vti_" & c.base.mang &
           ")->" & slotName(c.slots[i]) & ";"
+  for f in c.fields:
+    if f.isWeakref:
+      # (3.12's and 3.13's own bug with a relative `__weaklistoffset__`:
+      # see runtime.h's __ntc_fix_relative_member)
+      result.add "#if !__NTC_HAVE_314"
+      result.add "  if (__ntc_fix_relative_member(&__ntc_mb_" & c.mang &
+        "[0], " & (if c.base != nil: c.base.tyVar else: "NULL") & ") < 0) return -1;"
+      result.add "#endif"
   result.add "  " & T & " = PyType_FromModuleAndSpec(__ntc_m, &__ntc_spec_" &
     c.mang & ", " & (if c.base != nil: c.base.tyVar else: "NULL") & ");"
   result.add "  if (!" & T & ") return -1;"

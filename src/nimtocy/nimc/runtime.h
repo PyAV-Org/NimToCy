@@ -1,8 +1,22 @@
-/* nimtocy's runtime: what every module it compiles to C starts with.
-   Only the limited API of Python 3.15 is used, with opaque objects (abi3t):
-   one binary serves the free-threaded build and the one with a GIL. */
-#ifndef Py_TARGET_ABI3T
+/* nimtocy's runtime: what every module it compiles to C starts with. One
+   generated .c serves three targets, by what the build defines (a PyAV
+   wheel's setup.py picks; see the README's "The C Back End"):
+   - Py_TARGET_ABI3T (today's): the free-threaded stable ABI of Python
+     3.15 and later (abi3t, PEP 803), opaque objects, one binary for the
+     build with the GIL and the one without.
+   - Py_LIMITED_API alone, below 0x030f0000: the stable ABI of that
+     version (PyAV builds 0x030c0000, against 3.12's headers, for 3.12,
+     3.13 and 3.14 with the GIL).
+   - Neither: the full API of whatever CPython's headers these are,
+     version-specific (PyAV builds this against 3.14t's headers, free-
+     threaded).
+   Left to itself (no macro the build gave), abi3t is the default from
+   3.15's headers on, the full API below. */
+#if !defined(Py_TARGET_ABI3T) && !defined(Py_LIMITED_API)
+#include <patchlevel.h>
+#if PY_VERSION_HEX >= 0x030f0000
 #define Py_TARGET_ABI3T 0x030f0000
+#endif
 #endif
 #include <Python.h>
 #include <stddef.h>
@@ -13,6 +27,21 @@
 #include <stdio.h>
 #include <math.h>
 #include <limits.h>
+
+/* Whether a piece of the API that arrived in CPython `maj.min` is here:
+   always, under abi3t (which has 3.15's); by Py_LIMITED_API's own value,
+   under the stable ABI of an older version (its headers have nothing
+   later anyway); else by the headers' own version (the full API, as new
+   as they are). */
+#if defined(Py_TARGET_ABI3T)
+#define __NTC_SINCE(maj, min) 1
+#elif defined(Py_LIMITED_API)
+#define __NTC_SINCE(maj, min) (Py_LIMITED_API >= ((maj) << 24 | (min) << 16))
+#else
+#define __NTC_SINCE(maj, min) (PY_VERSION_HEX >= ((maj) << 24 | (min) << 16))
+#endif
+#define __NTC_HAVE_313 __NTC_SINCE(3, 13)
+#define __NTC_HAVE_314 __NTC_SINCE(3, 14)
 
 /* What every module of a run has alike, its cold helpers and the values
    that are the same for all of Python: one copy, the linker's, when the
@@ -26,13 +55,16 @@
 #define __NTC_SHARED static
 #endif
 
-/* None, True, False and NotImplemented are a call each under abi3t
-   (Py_GetConstantBorrowed): they are read once, when the module is made,
-   and are the same objects for as long as Python runs. */
-__NTC_SHARED PyObject *__ntc_none, *__ntc_true, *__ntc_false, *__ntc_notimpl;
-/* Whether this Python is free-threaded, as `sys.abiflags` says ("t"),
-   where a dict's lock is needed. (Without the flags: taken to be.) */
-__NTC_SHARED int __ntc_ft = 1;
+/* None itself (its address, not only its value) is a few generated
+   constant tables' (see emit.nim's constTuple): one variable for it,
+   whichever target, so they need no target of their own. Below abi3t,
+   `__ntc_start` below sets it to Py_None directly, no call needed. */
+__NTC_SHARED PyObject *__ntc_none;
+#ifdef Py_TARGET_ABI3T
+/* True, False and NotImplemented too are a call each under abi3t
+   (Py_GetConstantBorrowed): they, and None, are read once, when the
+   module is made, and are the same objects for as long as Python runs. */
+__NTC_SHARED PyObject *__ntc_true, *__ntc_false, *__ntc_notimpl;
 #undef Py_None
 #define Py_None __ntc_none
 #undef Py_True
@@ -47,6 +79,86 @@ __NTC_SHARED int __ntc_ft = 1;
 #define Py_IsTrue(x) ((x) == __ntc_true)
 #undef Py_IsFalse
 #define Py_IsFalse(x) ((x) == __ntc_false)
+/* Whether this Python is free-threaded, as `sys.abiflags` says ("t"),
+   where a dict's lock is needed. (Without the flags: taken to be.) */
+__NTC_SHARED int __ntc_ft = 1;
+#elif defined(Py_GIL_DISABLED)
+#define __ntc_ft 1   /* the full API, built against a free-threaded Python */
+#else
+#define __ntc_ft 0   /* the full API with the GIL, or 3.12's stable ABI */
+#endif
+
+/* ---- compatibility: what abi3t's API has that an older target lacks --
+   (the stable ABI of 3.12, or the full API of a CPython before each
+   arrived); each shimmed to behave as the real one does. */
+#if !__NTC_HAVE_313
+static inline int PyDict_GetItemRef(PyObject *d, PyObject *k, PyObject **out) {
+  PyObject *v;
+  if (!PyDict_Check(d)) { PyErr_BadInternalCall(); *out = NULL; return -1; }
+  v = PyDict_GetItemWithError(d, k);
+  if (v) { *out = Py_NewRef(v); return 1; }
+  *out = NULL;
+  return PyErr_Occurred() ? -1 : 0;
+}
+static inline int PyObject_GetOptionalAttr(PyObject *o, PyObject *name, PyObject **out) {
+  *out = PyObject_GetAttr(o, name);
+  if (*out) return 1;
+  if (!PyErr_ExceptionMatches(PyExc_AttributeError)) return -1;
+  PyErr_Clear();
+  return 0;
+}
+static inline int PyObject_GetOptionalAttrString(PyObject *o, const char *name, PyObject **out) {
+  *out = PyObject_GetAttrString(o, name);
+  if (*out) return 1;
+  if (!PyErr_ExceptionMatches(PyExc_AttributeError)) return -1;
+  PyErr_Clear();
+  return 0;
+}
+static inline int PyObject_HasAttrWithError(PyObject *o, PyObject *name) {
+  PyObject *v;
+  int r = PyObject_GetOptionalAttr(o, name, &v);
+  Py_XDECREF(v);
+  return r;
+}
+static inline PyObject *PyList_GetItemRef(PyObject *l, Py_ssize_t i) {
+  PyObject *v = PyList_GetItem(l, i);
+  return v ? Py_NewRef(v) : NULL;
+}
+static inline int PyUnicode_Equal(PyObject *a, PyObject *b) {
+  int c = PyUnicode_Compare(a, b);
+  return (c == -1 && PyErr_Occurred()) ? -1 : c == 0;
+}
+/* A no-op, as these are when the GIL is always held (3.12's stable ABI
+   never runs free-threaded); the full API of a free-threaded build has
+   its own, which do the locking. */
+#define Py_BEGIN_CRITICAL_SECTION(op) {
+#define Py_END_CRITICAL_SECTION() }
+typedef struct { char __ntc_unused; } PyCriticalSection;
+static inline void PyCriticalSection_Begin(PyCriticalSection *c, PyObject *o) { (void)c; (void)o; }
+static inline void PyCriticalSection_End(PyCriticalSection *c) { (void)c; }
+#endif
+#if !__NTC_HAVE_314
+static inline int PyIter_NextItem(PyObject *it, PyObject **out) {
+  *out = PyIter_Next(it);
+  return *out ? 1 : (PyErr_Occurred() ? -1 : 0);
+}
+#endif
+#if defined(Py_LIMITED_API) && !defined(Py_TARGET_ABI3T)
+/* Not in the limited API at any version. Resurrection is handled as the
+   real one does it, but through Py_REFCNT/Py_SET_REFCNT: a heap type's
+   own fields are opaque here. Only for a type nimc made with
+   PyType_FromSpec, which PyType_GetSlot requires. */
+static int PyObject_CallFinalizerFromDealloc(PyObject *self) {
+  Py_ssize_t left;
+  destructor finalize = (destructor)PyType_GetSlot(Py_TYPE(self), Py_tp_finalize);
+  if (!finalize) return 0;
+  Py_SET_REFCNT(self, 1);
+  finalize(self);
+  left = Py_REFCNT(self) - 1;
+  Py_SET_REFCNT(self, left);
+  return left == 0 ? 0 : -1;
+}
+#endif
 
 #if defined(__GNUC__) || defined(__clang__)
 #define __ntc_likely(x) __builtin_expect(!!(x), 1)
@@ -277,11 +389,46 @@ static int __ntc_as_ull(PyObject *o, size_t size, unsigned long long *out, const
       (dst) = (T)__u; } \
   } while (0)
 
+#if !__NTC_HAVE_313
+/* `%T` and `%N` (PyErr_Format's own) are 3.13's: before that, a type's
+   qualified name (module.qualname, as theirs is) is built by hand instead,
+   for the same messages. */
+static PyObject *__ntc_tpname(PyObject *tp) {
+  PyObject *mod, *qual, *n = NULL;
+  if (!tp) goto fallback;
+  mod = PyObject_GetAttrString(tp, "__module__");
+  if (!mod) PyErr_Clear();
+  qual = PyObject_GetAttrString(tp, "__qualname__");
+  if (!qual) {
+    PyErr_Clear();
+    Py_XDECREF(mod);
+    goto fallback;
+  }
+  if (mod && PyUnicode_Check(mod) && PyUnicode_CompareWithASCIIString(mod, "builtins") != 0 &&
+      PyUnicode_CompareWithASCIIString(mod, "__main__") != 0)
+    n = PyUnicode_FromFormat("%U.%U", mod, qual);
+  else
+    n = Py_NewRef(qual);
+  Py_XDECREF(mod);
+  Py_DECREF(qual);
+  if (n) return n;
+fallback:
+  PyErr_Clear();
+  return PyUnicode_FromString("?");
+}
+#endif
+
 /* An object as Cython's Py_UCS4: a str of one character, or a code point */
 /* o is a tuple of n items, as a ctuple of n must be made of */
 static int __ntc_ctuple_check(PyObject *o, Py_ssize_t n) {
   if (!PyTuple_Check(o) || PyTuple_Size(o) != n) {
+#if __NTC_HAVE_313
     PyErr_Format(PyExc_TypeError, "Expected a tuple of size %zd, got %T", n, o);
+#else
+    { PyObject *tn = __ntc_tpname((PyObject *)Py_TYPE(o));
+      PyErr_Format(PyExc_TypeError, "Expected a tuple of size %zd, got %U", n, tn);
+      Py_XDECREF(tn); }
+#endif
     return -1;
   }
   return 0;
@@ -533,7 +680,13 @@ __NTC_SHARED void __ntc_reraise(void) {
 
 __NTC_SHARED int __ntc_typetest(PyObject *o, PyObject *tp) {
   if (o == Py_None || PyObject_TypeCheck(o, (PyTypeObject *)tp)) return 0;
+#if __NTC_HAVE_313
   PyErr_Format(PyExc_TypeError, "Cannot convert %T to %N", o, tp);
+#else
+  { PyObject *on = __ntc_tpname((PyObject *)Py_TYPE(o)), *tn = __ntc_tpname(tp);
+    PyErr_Format(PyExc_TypeError, "Cannot convert %U to %U", on, tn);
+    Py_XDECREF(on); Py_XDECREF(tn); }
+#endif
   return -1;
 }
 
@@ -549,7 +702,13 @@ __NTC_SHARED int __ntc_exacttest(PyObject *o, PyObject *tp) {
   if (o == Py_None || Py_IS_TYPE(o, (PyTypeObject *)tp)) return 0;
   /* (a subclass is taken too: Python's code may hand one over) */
   if (PyObject_TypeCheck(o, (PyTypeObject *)tp)) return 0;
+#if __NTC_HAVE_313
   PyErr_Format(PyExc_TypeError, "Expected %N, got %T", tp, o);
+#else
+  { PyObject *tn = __ntc_tpname(tp), *on = __ntc_tpname((PyObject *)Py_TYPE(o));
+    PyErr_Format(PyExc_TypeError, "Expected %U, got %U", tn, on);
+    Py_XDECREF(tn); Py_XDECREF(on); }
+#endif
   return -1;
 }
 
@@ -563,7 +722,13 @@ __NTC_SHARED int __ntc_argtest(PyObject *o, PyObject *tp, int exact, int none_ok
   }
   if (exact ? Py_IS_TYPE(o, (PyTypeObject *)tp) : PyObject_TypeCheck(o, (PyTypeObject *)tp))
     return 0;
+#if __NTC_HAVE_313
   PyErr_Format(PyExc_TypeError, "Argument '%s' has incorrect type (expected %N, got %T)", name, tp, o);
+#else
+  { PyObject *tn = __ntc_tpname(tp), *on = __ntc_tpname((PyObject *)Py_TYPE(o));
+    PyErr_Format(PyExc_TypeError, "Argument '%s' has incorrect type (expected %U, got %U)", name, tn, on);
+    Py_XDECREF(tn); Py_XDECREF(on); }
+#endif
   return -1;
 }
 
@@ -913,7 +1078,13 @@ __NTC_SHARED int __ntc_unpack(PyObject *seq, Py_ssize_t n, PyObject **out) {
   if (!it) {
     if (PyErr_ExceptionMatches(PyExc_TypeError)) {
       PyErr_Clear();
+#if __NTC_HAVE_313
       PyErr_Format(PyExc_TypeError, "cannot unpack non-iterable %T object", seq);
+#else
+      { PyObject *tn = __ntc_tpname((PyObject *)Py_TYPE(seq));
+        PyErr_Format(PyExc_TypeError, "cannot unpack non-iterable %U object", tn);
+        Py_XDECREF(tn); }
+#endif
     }
     return -1;
   }
@@ -1550,25 +1721,65 @@ static int __ntc_str_add(PyObject **s, PyObject **parts, PyObject *x) {
 
 /* ---- another module's C side ---------------------------------------- */
 
-/* Where a class's own fields start in an instance: after its base's, at
-   the strictest alignment (as PyObject_GetTypeData places them). */
-__NTC_SHARED Py_ssize_t __ntc_data_offset(PyObject *type) {
-  PyObject *base = PyObject_GetAttrString(type, "__base__"), *bs;
+/* A type's own basicsize, at the strictest alignment (as
+   PyObject_GetTypeData aligns a class's own fields' start). */
+static Py_ssize_t __ntc_aligned_basicsize(PyObject *type) {
+  PyObject *bs = PyObject_GetAttrString(type, "__basicsize__");
   /* (CPython's alignment, from pyconfig.h: MSVC's C has no max_align_t) */
 #ifdef ALIGNOF_MAX_ALIGN_T
   Py_ssize_t n, al = ALIGNOF_MAX_ALIGN_T;
 #else
   Py_ssize_t n, al = (Py_ssize_t)_Alignof(max_align_t);
 #endif
-  if (!base) return -1;
-  bs = PyObject_GetAttrString(base, "__basicsize__");
-  Py_DECREF(base);
   if (!bs) return -1;
   n = PyLong_AsSsize_t(bs);
   Py_DECREF(bs);
   if (n < 0) return -1;
   return (n + al - 1) / al * al;
 }
+
+/* Where a class's own fields start in an instance: after its base's. */
+__NTC_SHARED Py_ssize_t __ntc_data_offset(PyObject *type) {
+  PyObject *base = PyObject_GetAttrString(type, "__base__");
+  Py_ssize_t n;
+  if (!base) return -1;
+  n = __ntc_aligned_basicsize(base);
+  Py_DECREF(base);
+  return n;
+}
+
+#if !__NTC_HAVE_314
+/* 3.12's and 3.13's PyType_FromMetaclass take a Py_RELATIVE_OFFSET
+   `__weaklistoffset__` at face value, as tp_weaklistoffset itself, with
+   no offset added for where this class's own fields start (unlike an
+   ordinary member, which that same call does add it to): a bad write at
+   `obj + relativeOffset` once a weakref is made, with no SystemError or
+   other sign of it (see the README's "The C Back End"). Patched by hand,
+   on such a target, before the type is made: the base's own basicsize
+   added to the member's offset, and Py_RELATIVE_OFFSET taken back off,
+   so 3.12/3.13 take the sum as the absolute offset it now is. Harmless
+   if this ever ran twice (a module reloaded?): skipped once already done. */
+static int __ntc_fix_relative_member(PyMemberDef *memb, PyObject *base) {
+  Py_ssize_t off;
+  if (!(memb->flags & Py_RELATIVE_OFFSET)) return 0;
+  off = __ntc_aligned_basicsize(base ? base : (PyObject *)&PyBaseObject_Type);
+  if (off < 0) return -1;
+  memb->offset += off;
+  memb->flags &= ~Py_RELATIVE_OFFSET;
+  return 0;
+}
+
+/* The same, for a type made with no explicit base (object, taken then to
+   be): __ntc_func's and __ntc_gen's own __weaklistoffset__. */
+static int __ntc_fix_relative_members(PyMemberDef *membs) {
+  for (; membs->name; membs++)
+    if (!strcmp(membs->name, "__weaklistoffset__") ||
+        !strcmp(membs->name, "__dictoffset__") ||
+        !strcmp(membs->name, "__vectorcalloffset__"))
+      if (__ntc_fix_relative_member(membs, NULL) < 0) return -1;
+  return 0;
+}
+#endif
 
 /* What a module exports, for the other modules: its table of each name,
    address and C type, sorted by name, which `__ntc_capi__` holds (a
@@ -2207,23 +2418,76 @@ __NTC_SHARED PyObject *__ntc_func_get(PyObject *f, PyObject *obj, PyObject *type
 __NTC_SHARED PyObject *__ntc_func_repr(PyObject *o) {
   return PyUnicode_FromFormat("<function %U at %p>", __NTC_FUNC(o)->qualname, (void *)o);
 }
+#if !__NTC_HAVE_313
+/* `__vectorcalloffset__` (gh-118600) is 3.13's: before it, a function is
+   called through tp_call alone, as __ntc_call_td's args and kwds, which
+   `fn` (a vectorcall already) takes apart the once. */
+static PyObject *__ntc_func_tpcall(PyObject *f, PyObject *args, PyObject *kwds) {
+  return __ntc_call_td(__NTC_FUNC(f)->fn, f, args, kwds);
+}
+#endif
+#if !__NTC_HAVE_314
+/* 3.12's and 3.13's PyType_FromSpec resolve a relative `__dictoffset__`
+   wrong for the default tp_getattro: with no instance dict yet, it raises
+   a SystemError instead of continuing to the usual AttributeError (fixed
+   by 3.14). No dictoffset member here, then: the dict is managed by hand. */
+static PyObject *__ntc_func_getattro(PyObject *o, PyObject *name) {
+  PyObject *v = PyObject_GenericGetAttr(o, name);
+  PyObject *dict;
+  if (v || !PyErr_ExceptionMatches(PyExc_AttributeError)) return v;
+  dict = __NTC_FUNC(o)->dict;
+  if (dict) {
+    PyObject *r = PyDict_GetItemWithError(dict, name);
+    if (r) { PyErr_Clear(); return Py_NewRef(r); }
+    if (PyErr_Occurred()) return NULL;
+  }
+  return NULL;   /* (the AttributeError above is still the one set) */
+}
+static int __ntc_func_setattro(PyObject *o, PyObject *name, PyObject *value) {
+  __ntc_func *f = __NTC_FUNC(o);
+  if (!f->dict && !(f->dict = PyDict_New())) return -1;
+  if (value) return PyDict_SetItem(f->dict, name, value);
+  if (PyDict_DelItem(f->dict, name) < 0) {
+    if (!PyErr_ExceptionMatches(PyExc_KeyError)) return -1;
+    PyErr_Clear();
+    PyErr_Format(PyExc_AttributeError, "%U", name);
+    return -1;
+  }
+  return 0;
+}
+#endif
 static PyMemberDef __ntc_func_members[] = {
   {"__name__", Py_T_OBJECT_EX, offsetof(__ntc_func, name), Py_RELATIVE_OFFSET, 0},
   {"__qualname__", Py_T_OBJECT_EX, offsetof(__ntc_func, qualname), Py_RELATIVE_OFFSET, 0},
   {"__doc__", Py_T_OBJECT_EX, offsetof(__ntc_func, doc), Py_RELATIVE_OFFSET, 0},
   {"__module__", Py_T_OBJECT_EX, offsetof(__ntc_func, module), Py_RELATIVE_OFFSET, 0},
+#if __NTC_HAVE_314
   {"__dictoffset__", Py_T_PYSSIZET, offsetof(__ntc_func, dict), Py_READONLY | Py_RELATIVE_OFFSET, 0},
+#endif
   {"__weaklistoffset__", Py_T_PYSSIZET, offsetof(__ntc_func, weakrefs), Py_READONLY | Py_RELATIVE_OFFSET, 0},
+#if __NTC_HAVE_313
   {"__vectorcalloffset__", Py_T_PYSSIZET, offsetof(__ntc_func, vc), Py_READONLY | Py_RELATIVE_OFFSET, 0},
+#endif
   {0}};
 static PyType_Slot __ntc_func_slots[] = {
   {Py_tp_traverse, __ntc_func_traverse}, {Py_tp_clear, __ntc_func_clear},
   {Py_tp_dealloc, __ntc_func_dealloc}, {Py_tp_descr_get, __ntc_func_get},
-  {Py_tp_call, PyVectorcall_Call}, {Py_tp_repr, __ntc_func_repr},
+#if __NTC_HAVE_313
+  {Py_tp_call, PyVectorcall_Call},
+#else
+  {Py_tp_call, __ntc_func_tpcall},
+#endif
+#if !__NTC_HAVE_314
+  {Py_tp_getattro, __ntc_func_getattro}, {Py_tp_setattro, __ntc_func_setattro},
+#endif
+  {Py_tp_repr, __ntc_func_repr},
   {Py_tp_members, __ntc_func_members}, {0, 0}};
 static PyType_Spec __ntc_func_spec = {"nimtocy.function", -(int)sizeof(__ntc_func), 0,
-  Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC | Py_TPFLAGS_HAVE_VECTORCALL |
-  Py_TPFLAGS_DISALLOW_INSTANTIATION | Py_TPFLAGS_METHOD_DESCRIPTOR, __ntc_func_slots};
+  Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC
+#if __NTC_HAVE_313
+  | Py_TPFLAGS_HAVE_VECTORCALL
+#endif
+  | Py_TPFLAGS_DISALLOW_INSTANTIATION | Py_TPFLAGS_METHOD_DESCRIPTOR, __ntc_func_slots};
 
 /* closure may be NULL; the others are borrowed */
 static PyObject *__ntc_func_new(__ntc_fastfn fn, PyObject *name, PyObject *qualname,
@@ -2670,10 +2934,14 @@ __NTC_SHARED int __ntc_assertions = 1;
 #endif
 static int __ntc_start(PyObject *m, const char *filename) {
   PyObject *types;
+#ifdef Py_TARGET_ABI3T
   __ntc_none = Py_GetConstantBorrowed(Py_CONSTANT_NONE);
   __ntc_true = Py_GetConstantBorrowed(Py_CONSTANT_TRUE);
   __ntc_false = Py_GetConstantBorrowed(Py_CONSTANT_FALSE);
   __ntc_notimpl = Py_GetConstantBorrowed(Py_CONSTANT_NOT_IMPLEMENTED);
+#else
+  __ntc_none = Py_None;
+#endif
   __ntc_m = Py_NewRef(m);
   __ntc_d = PyModule_GetDict(m);
   __ntc_filename = filename;
@@ -2690,6 +2958,7 @@ static int __ntc_start(PyObject *m, const char *filename) {
     Py_DECREF(opt);
   }
 #endif
+#ifdef Py_TARGET_ABI3T
   {
     PyObject *sys = PyImport_ImportModule("sys"), *flags = NULL;
     if (!sys) return -1;
@@ -2705,6 +2974,7 @@ static int __ntc_start(PyObject *m, const char *filename) {
     Py_XDECREF(flags);
     Py_DECREF(sys);
   }
+#endif
   if (PyDict_SetItemString(__ntc_d, "__builtins__", __ntc_builtins) < 0) return -1;
   __ntc_modname = PyObject_GetAttrString(m, "__name__");
   __ntc_empty_tuple = PyTuple_New(0);
@@ -2726,6 +2996,10 @@ static int __ntc_start(PyObject *m, const char *filename) {
   __ntc_MethodType = PyObject_GetAttrString(types, "MethodType");
   Py_DECREF(types);
   if (!__ntc_MethodType) return -1;
+#if !__NTC_HAVE_314
+  if (__ntc_fix_relative_members(__ntc_func_members) < 0) return -1;
+  if (__ntc_fix_relative_members(__ntc_gen_members) < 0) return -1;
+#endif
   __ntc_BoxType = PyType_FromSpec(&__ntc_box_spec);
   __ntc_FuncType = PyType_FromSpec(&__ntc_func_spec);
   __ntc_GenType = PyType_FromSpec(&__ntc_gen_spec);
