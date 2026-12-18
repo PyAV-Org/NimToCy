@@ -1,10 +1,11 @@
 ## Test runner.
 ##
 ## 1. Errors: every `tests/errors/*.nim` must fail with exactly the messages
-##    in the matching `.expected` file.
+##    in the matching `.expected` file. Run with `--update` to rewrite them.
 ## 2. Checker: every case and example must pass `nimtocy --check`; every
 ##    `tests/checkerrors/*.nim` must fail with each line of its `.expected`
 ##    file appearing in the output (substring match: Nim's wording varies).
+##    `--update` rewrites these `.expected` files too.
 ## 3. `nimc` (docs/nim-to-c.md): every case and example must compile
 ##    to C. When a C compiler and a Python 3.15 or later are there
 ##    (`$NIMTOCY_PYTHON_ABI3T`, `python3.15t`, `python3.15`), the cases are
