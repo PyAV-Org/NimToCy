@@ -1,11 +1,9 @@
-# Comparisons whose answer the types already give
+# Comparisons whose answer the types already give (Nim's checker finds
+# the rest: see checkerrors/never_equal_types.nim)
 type
   Color = enum
     RED
     GREEN
-  Fruit = enum
-    APPLE
-    PEAR
   Cat = ref object of RootObj
     age: cint
   Dog = ref object of RootObj
@@ -17,19 +15,10 @@ type
   Holder = ref object of RootObj
     d: PyDict
 
-proc unlike(s: PyStr; n: PyInt; c: cint; b: PyBytes; l: PyList; d: PyDict;
-            a: Color; f: Fruit; x: Sealed; y: Other; p: ptr cint) =
-  discard s == n
-  discard s != c
-  discard s == 3
-  discard c == "three"
-  discard s == b
+proc unlike(l: PyList; d: PyDict; t: PyTuple; x: Sealed; y: Other) =
   discard l == d
-  discard a == f
-  discard a == APPLE
-  discard a == s
+  discard t != l
   discard x == y
-  discard p == s
 
 proc never(s: PyStr; n: cint; a: Color) =
   discard s == nil
@@ -52,7 +41,8 @@ proc classes(c: Cat; x: Sealed) =
 
 # fine
 proc fine(s: PyStr; o: PyObject; c: Cat; d: Dog; n: cint; i: int8;
-          a: Color; h: Holder; e: Sealed; z: csize_t): bool =
+          a: Color; h: Holder; e: Sealed; z: csize_t;
+          m: OrNone[PyStr]): bool =
   var t: PyStr
   discard s == o
   discard c == d       # a subclass of either may define `=eq`
@@ -63,6 +53,7 @@ proc fine(s: PyStr; o: PyObject; c: Cat; d: Dog; n: cint; i: int8;
   discard a == RED
   discard h.d == nil   # a field may be None
   discard t == nil     # so may a variable not given a value
+  discard m == nil     # and an `OrNone[...]` parameter
   discard e == e
   discard z == 0
   discard c of Cat

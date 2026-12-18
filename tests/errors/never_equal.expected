@@ -1,24 +1,16 @@
-never_equal.nim(22, 13) Error: `s == n` compares a Python `str` with a Python `int`, which are never equal, so it is always false
-never_equal.nim(23, 13) Error: `s != c` compares a Python `str` with a C `int`, which are never equal, so it is always true
-never_equal.nim(24, 13) Error: `s == 3` compares a Python `str` with `3`, which are never equal, so it is always false
-never_equal.nim(25, 13) Error: `c == "three"` compares a C `int` with `"three"`, which are never equal, so it is always false
-never_equal.nim(26, 13) Error: `s == b` compares a Python `str` with a Python `bytes`, which are never equal, so it is always false
-never_equal.nim(27, 13) Error: `l == d` compares a Python `list` with a Python `dict`, which are never equal, so it is always false
-never_equal.nim(28, 13) Error: `a == f` compares a `Color` (an enum) with a `Fruit` (an enum), which are never equal, so it is always false
-never_equal.nim(29, 13) Error: `a == APPLE` compares a `Color` (an enum) with a `Fruit` (an enum), which are never equal, so it is always false
-never_equal.nim(30, 13) Error: `a == s` compares a `Color` (an enum) with a Python `str`, which are never equal, so it is always false
-never_equal.nim(31, 13) Error: `x == y` compares a `Sealed` with an `Other`, which are never equal, so it is always false
-never_equal.nim(32, 13) Error: `p == s` compares a pointer with a Python `str`, which are never equal, so it is always false
-never_equal.nim(35, 11) Error: `s` (a Python `str`) is never nil, so this test is always false; give it an `OrNone[...]` type if it may be
-never_equal.nim(36, 11) Error: `n` (a C `int`) is never nil, so this test is always true; give it an `OrNone[...]` type if it may be
-never_equal.nim(37, 11) Error: `a` (a `Color`) is never nil, so this test is always false; give it an `OrNone[...]` type if it may be
-never_equal.nim(38, 11) Error: `s` (a Python `str`) is never nil, so this test is always false; give it an `OrNone[...]` type if it may be
-never_equal.nim(41, 13) Error: `u == -1` is always false: `unsigned int` is never negative
-never_equal.nim(42, 13) Error: `u < 0` is always false: `unsigned int` is never negative
-never_equal.nim(43, 13) Error: `z == -1` is always false: `size_t` is never negative
-never_equal.nim(44, 13) Error: `i == 300` is always false: `int8_t` holds -128 to 127
-never_equal.nim(45, 13) Error: `i > 127` is always false: `int8_t` holds -128 to 127
-never_equal.nim(46, 13) Error: `b == 256` is always false: `uint8_t` holds 0 to 255
-never_equal.nim(47, 15) Error: `300 > i` is always true: `int8_t` holds -128 to 127
-never_equal.nim(50, 11) Error: `c` is a `Cat`, which is never a `Dog`: neither class derives from the other
-never_equal.nim(51, 11) Error: `x` is a `Sealed`, which is never a `Cat`: neither class derives from the other
+never_equal.nim(19, 13) Error: `l == d` compares a Python `list` with a Python `dict`, which are never equal, so it is always false
+never_equal.nim(20, 13) Error: `t != l` compares a Python `tuple` with a Python `list`, which are never equal, so it is always true
+never_equal.nim(21, 13) Error: `x == y` compares a `Sealed` with an `Other`, which are never equal, so it is always false
+never_equal.nim(24, 11) Error: `s` (a Python `str`) is never nil, so this test is always false; give it an `OrNone[...]` type if it may be
+never_equal.nim(25, 11) Error: `n` (a C `int`) is never nil, so this test is always true; give it an `OrNone[...]` type if it may be
+never_equal.nim(26, 11) Error: `a` (a `Color`) is never nil, so this test is always false; give it an `OrNone[...]` type if it may be
+never_equal.nim(27, 11) Error: `s` (a Python `str`) is never nil, so this test is always false; give it an `OrNone[...]` type if it may be
+never_equal.nim(30, 13) Error: `u == -1` is always false: `unsigned int` is never negative
+never_equal.nim(31, 13) Error: `u < 0` is always false: `unsigned int` is never negative
+never_equal.nim(32, 13) Error: `z == -1` is always false: `size_t` is never negative
+never_equal.nim(33, 13) Error: `i == 300` is always false: `int8_t` holds -128 to 127
+never_equal.nim(34, 13) Error: `i > 127` is always false: `int8_t` holds -128 to 127
+never_equal.nim(35, 13) Error: `b == 256` is always false: `uint8_t` holds 0 to 255
+never_equal.nim(36, 15) Error: `300 > i` is always true: `int8_t` holds -128 to 127
+never_equal.nim(39, 11) Error: `c` is a `Cat`, which is never a `Dog`: neither class derives from the other
+never_equal.nim(40, 11) Error: `x` is a `Sealed`, which is never a `Cat`: neither class derives from the other

@@ -1,5 +1,9 @@
-indexing.nim(2, 14) Error: a negative index is out of bounds, as in Nim; count from the end with `^`: `a[^1]` is the last item
-indexing.nim(3, 13) Error: a negative index is out of bounds, as in Nim; count from the end with `^`: `a[^1]` is the last item
-indexing.nim(4, 13) Error: a negative index is out of bounds, as in Nim; count from the end with `^`: `a[^1]` is the last item
-indexing.nim(5, 14) Error: `^0` is out of bounds, as in Nim: `^1` is the last item
-indexing.nim(6, 13) Error: `^` counts from the end, and a pointer has none
+indexing.nim(5, 14) Error: a negative index is out of bounds, as in Nim; count from the end with `^`: `a[^1]` is the last item
+indexing.nim(6, 13) Error: a negative index is out of bounds, as in Nim; count from the end with `^`: `a[^1]` is the last item
+indexing.nim(7, 13) Error: a negative index is out of bounds, as in Nim; count from the end with `^`: `a[^1]` is the last item
+indexing.nim(8, 14) Error: `^0` is out of bounds, as in Nim: `^1` is the last item
+indexing.nim(9, 13) Error: a negative index is out of bounds, as in Nim; count from the end with `^`: `a[^1]` is the last item
+indexing.nim(10, 13) Error: a negative index is out of bounds, as in Nim; count from the end with `^`: `a[^1]` is the last item
+indexing.nim(11, 16) Error: a negative index is out of bounds, as in Nim; count from the end with `^`: `a[^1]` is the last item
+indexing.nim(12, 15) Error: `^0` is out of bounds, as in Nim: `^1` is the last item
+indexing.nim(13, 6) Error: a negative index is out of bounds, as in Nim; count from the end with `^`: `a[^1]` is the last item
