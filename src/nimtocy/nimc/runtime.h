@@ -2522,10 +2522,10 @@ static int __ntc_class_prepare(PyObject *name, PyObject *qualname, PyObject *bas
   *kwds_out = Py_NewRef(PyTuple_GetItem(r, 2));
   Py_DECREF(r);
   Py_DECREF(types);
-  if (PyObject_SetItem(*ns, PyUnicode_InternFromString("__module__"), __ntc_modname) < 0) return -1;
-  if (PyObject_SetItem(*ns, PyUnicode_InternFromString("__qualname__"), qualname) < 0) return -1;
+  if (PyMapping_SetItemString(*ns, "__module__", __ntc_modname) < 0) return -1;
+  if (PyMapping_SetItemString(*ns, "__qualname__", qualname) < 0) return -1;
   if (*resolved != bases && PyObject_RichCompareBool(*resolved, bases, Py_NE) == 1)
-    if (PyObject_SetItem(*ns, PyUnicode_InternFromString("__orig_bases__"), bases) < 0) return -1;
+    if (PyMapping_SetItemString(*ns, "__orig_bases__", bases) < 0) return -1;
   return 0;
 fail:
   Py_XDECREF(types);
@@ -2538,6 +2538,19 @@ __NTC_SHARED PyObject *__ntc_class_finish(PyObject *name, PyObject *meta, PyObje
   if (!args) return NULL;
   cls = PyObject_Call(meta, args, kwds);
   Py_DECREF(args);
+  return cls;
+}
+
+/* A class of no body of its own (but its docstring, if any, `doc`), of
+   the `bases` it takes: made, as `class` makes it, and the module's. */
+static PyObject *__ntc_class_new(PyObject *name, PyObject *qualname, PyObject *bases, PyObject *doc) {
+  PyObject *meta, *ns, *res, *kw, *cls = NULL;
+  if (!bases) return NULL;
+  if (__ntc_class_prepare(name, qualname, bases, NULL, &meta, &ns, &res, &kw) == 0 &&
+      (!doc || PyMapping_SetItemString(ns, "__doc__", doc) == 0))
+    cls = __ntc_class_finish(name, meta, ns, res, kw);
+  Py_DECREF(bases); Py_XDECREF(meta); Py_XDECREF(ns); Py_XDECREF(res); Py_XDECREF(kw);
+  if (cls && PyDict_SetItem(__ntc_d, name, cls) < 0) Py_CLEAR(cls);
   return cls;
 }
 

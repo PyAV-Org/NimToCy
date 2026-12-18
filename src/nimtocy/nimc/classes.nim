@@ -1401,9 +1401,15 @@ proc pyClassInit(e: var Emitter; c: PyClassInfo; procs, symbols: seq[PSym]): seq
   bases.add c.more
   let basesTuple = if bases.len == 0: "PyTuple_New(0)"
               else: "PyTuple_Pack(" & $bases.len & ", " & bases.join(", ") & ")"
+  e.globals.add "static PyObject *" & c.tyVar & ";"
+  if members.len == 0 and c.decorators.len == 0:
+    # (of no body but its docstring: by the runtime's call)
+    let doc = if c.name in e.classDocs: e.konst('s', e.classDocs[c.name]) else: "NULL"
+    result.add "  if (!(" & c.tyVar & " = __ntc_class_new(" & e.konst('n', c.name) & ", " &
+      e.konst('s', c.name) & ", " & basesTuple & ", " & doc & "))) return -1;"
+    return
   if c.name in e.classDocs:
     members.insert(("__doc__", "Py_NewRef(" & e.konst('s', e.classDocs[c.name]) & ")"), 0)
-  e.globals.add "static PyObject *" & c.tyVar & ";"
   result.add "  { PyObject *bases = " & basesTuple & ", *meta, *ns, *res, *kw, *cls = NULL;"
   result.add "    if (!bases) return -1;"
   result.add "    if (__ntc_class_prepare(" & e.konst('n', c.name) & ", " &
