@@ -57,13 +57,17 @@ The example is [`examples/codec_context.nim`](examples/codec_context.nim).
 
 ## How It Differs from Regular Nim
 
-The source is real Nim: NimToCy reads it with Nim's own parser, and `--check` runs Nim's own `nim check` over it. Where Nim and Python disagree, NimToCy follows Nim or rejects the code. What changes is what the code runs on. There is no Nim runtime, so memory, strings and containers are Python's; a module adds a vocabulary for Python's side; and a few of Nim's features take a different shape, or are errors, because a Python module can't express them.
+The source is real Nim: NimToCy reads it with Nim's own parser, and `--check` runs Nim's own `nim check` over it. Where Nim and Python disagree, NimToCy follows Nim or rejects the code. What changes is what the code runs on. There is no Nim runtime, so memory and containers are Python's; a module adds a vocabulary for Python's side; and a few of Nim's features take a different shape, or are errors, because a Python module can't express them.
 
 ### There Is no Nim Runtime
 
 - **Memory is Python's:** reference counted and collected by Python's GC, not Nim's ARC/ORC. A `ref object` is a Python heap type, and `=destroy` is its destructor. Nim's other hooks, `=copy`, `=sink`, `=dup` and `=wasMoved`, have nothing to hook into, and are errors.
 - **The GC can clear fields before `=destroy` runs.** In a reference cycle, Python's GC sets an object's fields to `None` before it frees it, so `=destroy` is checked: it may read a Python field only after testing it for `nil`, unless the class is marked `{.noGcClear.}` (a cycle made only of such objects then can't be broken, and leaks). It may not pass the object to anything NimToCy can't follow (Python, C, another module's procs), which could keep a reference to it or use its fields.
-- **`string` is Python's `str`.** It is a value still: `s.add x` and `s &= x` give the variable a new str, so nothing else that holds the old one sees the change. `+` on strings is an error, as in Nim; join them with `&`.
+- **`string` is Nim's, and `PyStr` is Python's `str`.** A `string` is Nim's value: a length, a capacity and a buffer of UTF-8 bytes, with a NUL after the last, copied and moved as a `seq` of C values is. So `len("é!")` is 3, `s[i]` is a byte (a `char`), `s[i] = c` and `setLen` change it in place, and `s.add c` in a loop takes linear time. Comparison is bytewise. `cstring(s)` is its buffer, not a copy. A `PyStr` is a `str` and keeps Python's semantics: its `len` counts code points. `+` on either is an error, as in Nim; join them with `&`.
+  - **Where they meet, the bytes are UTF-8 with `surrogateescape`, both ways.** A `string` becomes a `str` where it leaves for Python: a `def`/`cpdef` result, an argument where a `PyStr` or `PyObject` is expected, a `{.public.}` or `{.readonly.}` field, `echo`, an item stored into a list, dict, set or tuple, and an f-string. A `str` becomes a `string` where it comes in: a `def`/`cpdef` parameter (a `TypeError` if it is not a `str`), a `PyStr` or `PyObject` assigned to a `string`, and an item read from a container. A byte that is not UTF-8 is a lone surrogate in the `str` (`"\udcc8"`), and becomes that byte again on the way back. A string literal where a `PyStr` is expected is an interned constant, made when the module is imported.
+  - **Containers of strings are Python's.** A `seq[string]`, `Table[string, V]`, `HashSet[string]` or a tuple that holds a string is a list, dict, set or tuple of `str`, each item converted where it crosses. A class's `string` field is Nim's, owned by the object.
+  - `$x` is a `string`, and `echo` prints strings.
+  - `std/strutils` on a `string` is not done yet, beyond `toUpperAscii` and `toLowerAscii`: `s.split(",")` of a `string` is an error that says to call Python's, `PyStr(s).split(",")`.
 - **Tables and sets are references.** `Table`, `OrderedTable` and `HashSet` are Python's `dict` and `set`, so, unlike Nim's, they are not copied on assignment: copy one with `PyDict(d)` or `PySet(s)` where Nim would. A `seq` of Python values is a `list`, copied as Nim copies a `seq`; a `seq` of C values (`seq[int]`, `seq[cdouble]`, ...) is Nim's own layout, a length and a buffer of items.
 - **The standard library is not there.** Python's is, through `py/` imports (`from py/os import fspath`). Of Nim's, NimToCy gives Python these, each only where its module is imported, as in Nim:
   - `std/math`: the procs of floats that Nim imports from C's `<math.h>` (`sqrt`, `ln`, `pow`, `sin`, `arctan2`, `floor`, `round`, ...) are C's, cimported from `libc.math`, with the `f` ones (`sqrtf`) for `float32`. So `round` rounds half away from 0 and gives a float, as Nim's does, not Python's, which rounds half to even and gives an int.
@@ -144,7 +148,8 @@ Not supported yet: `mitems` and `mpairs` of a `seq`, a `seq` field or a module's
 | `ptr T`, `pointer`, `cstring` | `T *`, `void *`, `char *` | |
 | `Const[T]` | `const T` | |
 | `array[N, T]` | `T x[N]` | |
-| `PyObject`, `PyDict`, `PyList`, `PyStr`/`string`, `PyTuple`, `PyBytes`, `Table[K, V]`, `HashSet[T]`, `seq[T]` of Python values | `PyObject *` | `object`, `dict`, `list`, `str`, ... (a `seq` is a value; a `PyList`, dict or set a reference: see [Statements and expressions](#statements-and-expressions)) |
+| `string` | a length, a capacity and a buffer of UTF-8 bytes, NUL-ended, as Nim's | `str`, by UTF-8 with `surrogateescape` |
+| `PyObject`, `PyDict`, `PyList`, `PyStr`, `PyTuple`, `PyBytes`, `Table[K, V]`, `HashSet[T]`, `seq[T]` of Python values | `PyObject *` | `object`, `dict`, `list`, `str`, ... (a `seq` is a value; a `PyList`, dict or set a reference: see [Statements and expressions](#statements-and-expressions)) |
 | `seq[T]` of C values | a length and a buffer of items, as Nim's | a `list` where Python gets or gives one |
 | `PyInt`, `PyBool`, a class imported from `py/`, a `{.pyclass.}`, a union, `Iterator[T]` | `PyObject *` | `int`, `bool`, ... |
 | `PyFloat` | `double` | `float` |
@@ -186,10 +191,10 @@ Not supported yet: `mitems` and `mpairs` of a `seq`, a `seq` field or a module's
 
 ### Statements and Expressions
 
-- **Locals:** a local is typed as Nim types it: `var i = 0` is an `int`, a `Py_ssize_t`, and `var done = false` a `bool`. Other literals (a str, a list) are Python objects.
+- **Locals:** a local is typed as Nim types it: `var i = 0` is an `int`, a `Py_ssize_t`, `var done = false` a `bool`, and `var s = "x"` a Nim `string`. Other literals (a list) are Python objects.
 - **Literals:** `nil` is `NULL` where a pointer is expected and `None` elsewhere.
 - **Pointers:** `addr x`, `p[]`, `cast[T](x)` and a conversion `cint(x)` (or `x.cint`) are C's `&x`, `*p` and casts.
-- **Type tests:** `x of T` is `isinstance(x, T)`. As in Nim, `T` must be an object type: a class, or one of cy.nim's `PyObject` types (`PyInt`, `PyList`, ...). `PyStr` is a `string`, so test it, and names imported from Python, with `isinstance`. Inside `if x of Kid:` (or `x of Kid and ...`), a variable `x` of a class above `Kid` is a `Kid`, so its fields and procs are `Kid`'s, unexported ones included; not where the branch assigns to `x`.
+- **Type tests:** `x of T` is `isinstance(x, T)`. As in Nim, `T` must be an object type: a class, or one of cy.nim's `PyObject` types (`PyInt`, `PyList`, ...). Test names imported from Python with `isinstance`. Inside `if x of Kid:` (or `x of Kid and ...`), a variable `x` of a class above `Kid` is a `Kid`, so its fields and procs are `Kid`'s, unexported ones included; not where the branch assigns to `x`.
 - **Operators:** `and`/`or`/`not`/`xor` are bitwise on integers and logical otherwise, as in Nim: `flags and MASK` is `flags & MASK`, and `not MASK` is `~MASK`. Test a mask with `(x and M) != 0` or `== 0`, since `not` on an integer flips its bits. `div`, `mod` and `shl`/`shr` are Nim's. Strings are joined with `&` and `&=`; as in Nim, `+` and `+=` on a `str`, `bytes` or `bytearray` are errors.
 - **`round(x, places)`** is Nim's, `round(x * 10^places) / 10^places`, so `round(2.675, 2)` is 2.68 (2.675 × 100 is 267.5 in a double), where Python's decimal rounding gives 2.67.
 - **Blocks:** `block:` is its statements, in a scope of their own, and `break name` leaves it, as in Nim. `let v = block: ...`, `v = block: ...` and `return block: ...` take the block's last expression; such a block can't be left by `break`.
