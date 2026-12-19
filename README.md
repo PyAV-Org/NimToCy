@@ -285,6 +285,7 @@ type
 
 - **Which declarations are extern:** anything with `importc`, given directly or through `{.push.}`. Procs, `object`/`enum` types, type aliases and `var`s are all supported. Each `header` is included by the C that uses it.
 - **C names:** `importc: "struct X"` (or `"enum X"`, `"union X"`) is a tagged type; without a tag, the name is a typedef. `importc: "name"` gives a C name that differs from the Nim name.
+- **C's enums:** a member of an imported enum is written by its C name, as Nim doesn't know its value. An array sized by one (`array[AV_PIX_FMT_NB, T]`) is declared with that name, so its length is C's. Reading all its items (a `for`, `@`, a list for Python) is an error, and so is an array indexed by the whole enum. Nim computes `len` and `high` of such an array from its own ordinal, so compare an index with the member instead.
 - **Other pragmas:** `{.varargs.}` is C's `...`, and `{.raises: [].}` says the function raises nothing.
 - **Object results:** an imported function that returns a Python object (`proc PyUnicode_EncodeFSDefault(u: PyObject): PyBytes {.importc, header: "Python.h".}`) gives a new reference, and NULL means it raised. One that returns a borrowed reference (`PyTuple_GetItem`) says `{.borrowed.}`, and the caller takes a reference of its own.
 - **Declaration-only modules:** a module with nothing but declarations, like [`examples/libav.nim`](examples/libav.nim), produces no module of its own. Other modules `from libav as lib import ...` it, and the Nim checker reads the same file.

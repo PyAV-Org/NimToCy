@@ -47,3 +47,17 @@ proc fromGridTable*(i, j: int): float {.def.} = gridTable[i][j]
 proc gridRows*(): seq[int] {.def.} =
   for r in [[1, 2], [3, 4]]:
     for x in r: result.add x
+
+# An array sized by a member of C's enum: C's length, its value, not Nim's
+# ordinal (here 0, of the one member Nim is told of; C's is 1)
+type SendKind {.importc: "PySendResult", header: "Python.h".} = enum
+  PYGEN_NEXT
+
+type Sized = object
+  items: array[PYGEN_NEXT, int64]
+  tail: int64
+
+proc sizedByC*(i: int): int64 {.def.} =
+  var s = Sized(tail: 7)
+  s.items[i] = 5
+  s.tail

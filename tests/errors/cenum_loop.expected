@@ -1,0 +1,1 @@
+cenum_loop.nim(10, 12) Error: nimc: reading all the items of an array sized by a member of C's enum (a `for`, `@`, Python's list) is not done yet: its length is C's, not Nim's

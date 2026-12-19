@@ -705,10 +705,39 @@ proc noAlias(s: PSym; d, name: string): string =
   if sfNoalias notin s.flags or not d.endsWith(name) or not ty.endsWith("*"): d
   else: ty & "__restrict" & (if name.len > 0: " " & name else: "")
 
+proc enumValue(e: var Emitter; t: PType; position: int; n: PNode): string
+proc cEnumLen(e: var Emitter; a: PType; n: PNode): string =
+  ## The length of an array sized by a member of C's enum, `array[X_NB, T]`:
+  ## C's name of it, whose value Nim does not know; or "" of any other.
+  ## (One indexed by all of C's enum is an error: its values are C's too.)
+  let idx = a.indexType.skipTypes({tyGenericInst, tyAlias})
+  proc cEnum(e: var Emitter; t: PType): bool =
+    let t = t.skipTypes({tyGenericInst, tyAlias, tyDistinct})
+    t.kind == tyEnum and t.sym != nil and
+      (sfImportc in t.sym.flags or e.pushedHeader(t.sym).len > 0)
+  if e.cEnum(idx):
+    e.fail(n, "an array indexed by C's enum `" & typeToString(idx) & "` is not " &
+      "done yet: its values are C's, not Nim's; size it by its last member")
+  if idx.kind != tyRange or not e.cEnum(idx.elementType): return ""
+  if firstOrd(e.conf, idx) != Zero: e.fail(n, "an array of C's enum's range")
+  let last = toInt64(lastOrd(e.conf, idx)).int
+  result = e.enumValue(idx.elementType, last + 1, n)
+  if result == $(last + 1): e.fail(n, "an array sized by no member of C's enum")
+
+proc arrayLen(e: var Emitter; a: PType; n: PNode): int64 =
+  ## An array's length, as a number: not one that C's enum sizes (see
+  ## `cEnumLen`), whose length only C knows.
+  if e.cEnumLen(a, n).len > 0:
+    e.fail(n, "reading all the items of an array sized by a member of C's enum (a " &
+      "`for`, `@`, Python's list) is not done yet: its length is C's, not Nim's")
+  toInt64(lengthOrd(e.conf, a))
+
 proc decl(e: var Emitter; t: PType; name: string; n: PNode = nil): string =
   ## `t name`, as C declares it (`uint8_t four[4]`).
   let s = t.skipTypes({tyGenericInst, tyAlias, tySink})
   if s.kind == tyArray:
+    let ce = e.cEnumLen(s, n)
+    if ce.len > 0: return e.decl(s.elementType, name & "[" & ce & "]", n)
     let len = toInt64(lengthOrd(e.conf, s))
     if len > arrayItemsMax and e.pyItems(s).len > 0:
       e.fail(n, "an array of more than " & $arrayItemsMax &
@@ -1180,7 +1209,7 @@ proc constItems(n: PNode): PNode =
     return x
   nil
 
-proc arrayBounds(e: Emitter; n: PNode): (int64, int64) =
+proc arrayBounds(e: var Emitter; n: PNode): (int64, int64) =
   ## The first and last index of the array (or constant seq) `n` reads,
   ## through Nim's conversions to an `openArray`; (0, -2) if it is none.
   let items = constItems(n)
@@ -1190,6 +1219,7 @@ proc arrayBounds(e: Emitter; n: PNode): (int64, int64) =
     x = x[^1]
   let t = if x.typ == nil: nil else: x.typ.skipTypes(abstractVar + {tyGenericInst, tyAlias})
   if t != nil and t.kind == tyArray:
+    discard e.arrayLen(t, n)   # (not one that C's enum sizes)
     return (toInt64(firstOrd(e.conf, t.indexType)), toInt64(lastOrd(e.conf, t.indexType)))
   if items != nil: return (0'i64, int64(items.len) - 1)
   (0'i64, -2'i64)
@@ -2342,7 +2372,7 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
       else:
         let a = lit.typ.skipTypes(abstractVar + {tyGenericInst, tyAlias})
         if a.kind != tyArray: e.fail(n, "`@` of a `" & typeToString(a) & "` is not done yet")
-        let len = toInt64(lengthOrd(e.conf, a))
+        let len = e.arrayLen(a, n)
         e.chk("__ntc_seq_new(&" & r & ", " & $len & ", sizeof(" & ct & ")) < 0", n)
         if len > 0: e.ln "memcpy(__NTC_ITEMS(char, " & r & "), " & e.expr(lit) & ", " & $len &
           " * sizeof(" & ct & "));"
@@ -7721,7 +7751,7 @@ proc box(e: var Emitter; t: PType; c: string; n: PNode): string =
         return "PyUnicode_FromString((const char *)" & c & ")"
       if kindOf(item) in {kInt, kFloat, kBool}:
         # (Cython's: a list of the items)
-        let len = toInt64(lengthOrd(e.conf, tt))
+        let len = e.arrayLen(tt, n)
         let r = e.cVar("PyObject *")
         let i = e.cVar("Py_ssize_t")
         let a = e.cVar(e.cType(item, n) & " *")

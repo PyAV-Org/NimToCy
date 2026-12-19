@@ -20,3 +20,4 @@ assert x.grid() == 5
 assert x.cube() == 63
 assert x.fromGridTable(1, 0) == 3.5
 assert x.gridRows() == [1, 2, 3, 4]
+assert x.sizedByC(0) == 7
