@@ -7167,6 +7167,10 @@ proc signature(e: var Emitter; s: PSym; name: string; names = true): string =
   var params: seq[string]
   let t = s.typ
   e.noOpenArrays(s)
+  if t.returnType != nil and
+      t.returnType.skipTypes({tyGenericInst, tyAlias, tyDistinct}).kind == tyArray:
+    # (C returns no array: Nim's C passes it the caller's)
+    e.fail(s.ast, "a proc's `array` result is not done yet")
   for i in 1 ..< t.n.len:
     let p = t.n[i].sym
     if isMarker(p.typ): continue

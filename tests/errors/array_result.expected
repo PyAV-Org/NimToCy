@@ -1,0 +1,1 @@
+array_result.nim(3, 1) Error: nimc: a proc's `array` result is not done yet
