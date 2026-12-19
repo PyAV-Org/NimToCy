@@ -2265,8 +2265,26 @@ proc statementsOnly*(n: PNode): bool =
         return false
   true
 
+proc containerTypes(mods: seq[Module]): HashSet[string] =
+  ## Each `PyListOf[X]`, `PySetOf[X]` and `PyTupleOf[X]` the modules write,
+  ## as `PyListOf[X]` (of `X`'s last name: `m.X` is `X`): the only ones a
+  ## converter to one of a class may give a value of where it is wanted.
+  for m in mods:
+    for line in m.lines:
+      for kind in ["PyListOf", "PySetOf", "PyTupleOf"]:
+        var k = line.find(kind & "[")
+        while k >= 0:
+          let a = k + kind.len + 1
+          let b = line.find(']', a)
+          if b < 0: break
+          var name = line[a ..< b].strip.strip(chars = {'`'})
+          let dot = name.rfind('.')
+          if dot >= 0: name = name[dot + 1 .. ^1].strip(chars = {'`'})
+          result.incl kind & "[" & name & "]"
+          k = line.find(kind & "[", b)
+
 proc layOut(members: seq[Module]; imports: Imports;
-            origins: var seq[Origin]): string =
+            origins: var seq[Origin]; wanted: HashSet[string]): string =
   ## The module the checker reads for `members`: one file, or the files of
   ## an import cycle. In this order: their imports, their types in one type
   ## section (so that they can name each other in any order), the values of
@@ -2373,14 +2391,21 @@ proc layOut(members: seq[Module]; imports: Imports;
       values.add ("converter `nimtocyDyn" & name.replace("_", "U") &
         "`*(x: PyDyn): " &
         written(name) & " = discard", (file, line, 0))
-      # (so a list, a set or a tuple of them: what `d.get(key, [])` gives)
+      # (so a list, a set or a tuple of them: what `d.get(key, [])` gives;
+      # but only of one the project writes, where one may be wanted: a
+      # converter costs each call whose argument is not its parameter's)
       for kind in ["PyListOf", "PySetOf", "PyTupleOf"]:
+        if kind & "[" & given & "]" notin wanted and
+            kind & "[" & name & "]" notin wanted:
+          continue
         values.add ("converter `nimtocyDyn" & kind & name.replace("_", "U") &
           "`*(x: PyDyn): " & kind & "[" & written(name) & "] = discard",
           (file, line, 0))
       # (and any tuple is a tuple of them, as Cython has a `tuple`: its items
       # unchecked)
-      for given in ["PyTuple", "tuple[]"]:
+      let tupled = "PyTupleOf[" & given & "]" in wanted or
+        "PyTupleOf[" & name & "]" in wanted
+      for given in (if tupled: @["PyTuple", "tuple[]"] else: @[]):
         values.add ("converter `nimtocyTupleOf" & name.replace("_", "U") &
           (if given == "PyTuple": "" else: "E") & "`*(x: " & given &
           "): PyTupleOf[" & written(name) & "] = discard", (file, line, 0))
@@ -2391,6 +2416,9 @@ proc layOut(members: seq[Module]; imports: Imports;
       while base.len > 0 and base notin ["RootObj", "PyObject"] and depth < 8:
         let up = written(m.renamed.getOrDefault(base, base))
         for kind in ["PyListOf", "PySetOf", "PyTupleOf"]:
+          if kind & "[" & base & "]" notin wanted and
+              kind & "[" & m.renamed.getOrDefault(base, base) & "]" notin wanted:
+            continue
           values.add ("when compiles(default(" & kind & "[" & up &
             "])) and " & written(name) & " is " & up & ":", (file, line, 0))
           values.add ("  converter `nimtocy" & kind &
@@ -2665,11 +2693,12 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
   callbackEdits(mods)
   kwargsEdits(mods)
   classesAsValues(mods, imports, root)
+  let wanted = containerTypes(mods)
   for c, members in cycles(all, imports):
     let path = root / ("nimtocy_cycle" & $c & ".nim")
     var where: seq[Origin]
     createDir(root)
-    writeFile(path, layOut(members.mapIt(mods[all.find(it)]), imports, where))
+    writeFile(path, layOut(members.mapIt(mods[all.find(it)]), imports, where, wanted))
     origins[path] = where
     for f in members: merged[f] = path
   for i, f in all:
@@ -2681,7 +2710,7 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
       origins[copy] = @[(f, 1, 0), (f, 1, 0), (f, 1, 0)]
       continue
     var where: seq[Origin]
-    writeFile(copy, layOut(@[mods[i]], imports, where))
+    writeFile(copy, layOut(@[mods[i]], imports, where, wanted))
     origins[copy] = where
   var umbrella = ""
   for i, f in inputs:
