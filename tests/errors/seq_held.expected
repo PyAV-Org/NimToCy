@@ -1,0 +1,1 @@
+seq_held.nim(7, 7) Error: nimc: a seq of `Named`, which holds Python objects, is not done yet

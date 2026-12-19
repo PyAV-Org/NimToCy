@@ -14,6 +14,12 @@ def run():
     assert objtuples.t7(True, k) == [k, k] and objtuples.t7(False, k) == [k, k]
     assert objtuples.t9([(k, (k, 2)), ("a", ("b", 3))]) == 5
     assert objtuples.t8(k) == "caught"
+    assert objtuples.o1(k) == (k, "a", None, "b", 1)
+    assert objtuples.o2() == (None, "", "", "")
+    assert objtuples.o3(k, "t") == (k, "t", "y", "w")
+    assert objtuples.o4(k) == ("z", k, 5, k, None)
+    assert objtuples.o5(k) == (k, "m", k, "", 3)
+    assert objtuples.o6(k) is k
 run()
 before = sys.getrefcount(k)
 for i in range(2000): run()

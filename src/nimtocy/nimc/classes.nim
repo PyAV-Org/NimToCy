@@ -843,13 +843,20 @@ proc isWeakref(f: PSym): bool = f.name.s == "=weakref"
 proc holds(f: PSym): bool = isPy(f.typ) and not f.isWeakref
   ## Whether the field holds an object of its own.
 
-proc needsGc(c: ClassInfo): bool =
+proc held(e: var Emitter; f: PSym): seq[(string, PType)] =
+  ## The objects the field holds, by their paths in it: itself, or those
+  ## of a tuple, an object or an array (see `pyItemTypes`).
+  if f.holds: @[("", f.typ)]
+  elif f.isWeakref: @[]
+  else: e.pyItemTypes(f.typ)
+
+proc needsGc(e: var Emitter; c: ClassInfo): bool =
   ## Whether the class, or a base, holds objects: only such a class is the
   ## collector's, as in Cython.
   var c = c
   while c != nil:
     for f in c.fields:
-      if f.holds: return true
+      if e.held(f).len > 0: return true
     c = c.base
 
 proc classStruct(e: var Emitter; c: ClassInfo; lazy = false) =
@@ -932,7 +939,7 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
     p & ";"
   var L: seq[string]
   var slots: seq[string]
-  let gc = needsGc(c)
+  let gc = e.needsGc(c)
   if c.slots.len > 0:
     # (a base's of another module: its, from that module's vtable, as the
     # module starts; see `classInit`)
@@ -972,7 +979,12 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
     L.add "  {"
     L.add pdecl
     for f in c.fields:
-      if f.holds: L.add "  " & p & "->" & fieldName(f) & " = Py_NewRef(Py_None);"
+      for (q, t) in e.held(f):
+        # (None, Cython's; a str that a tuple or an object holds, "", as
+        # its variable's starts: see `itemDefault`)
+        let str = q.len > 0 and (isNStr(t) or builtinOf(t) == "str")
+        L.add "  " & p & "->" & fieldName(f) & q & " = Py_NewRef(" &
+          (if str: e.konst('s', "") else: "Py_None") & ");"
     L.add "  }"
     if c.cinit != nil:
       # (of no arguments at all, which Python never passes: Nim's `new(C)`,
@@ -1053,7 +1065,7 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
   else:
     L.add "  { int r = __ntc_trav_" & c.base.mang & "(o, visit, arg); if (r) return r; }"
   for f in c.fields:
-    if f.holds: L.add "  Py_VISIT(" & p & "->" & fieldName(f) & ");"
+    for (q, _) in e.held(f): L.add "  Py_VISIT(" & p & "->" & fieldName(f) & q & ");"
   L.add "  return 0;"
   L.add "}"
   # (`{.noGcClear.}`: the collector leaves the fields, for `=destroy`, its
@@ -1063,8 +1075,8 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
   if not c.noGcClear:
     L.add pdecl
     for f in c.fields:
-      if f.holds:
-        L.add "  __NTC_SET(" & p & "->" & fieldName(f) & ", Py_NewRef(Py_None));"
+      for (q, _) in e.held(f):
+        L.add "  __NTC_SET(" & p & "->" & fieldName(f) & q & ", Py_NewRef(Py_None));"
     if c.base != nil: L.add "  __ntc_clear_" & c.base.mang & "(o);"
   else: L.add "  (void)o;"
   L.add "  return 0;"
@@ -1090,13 +1102,14 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
     L.add "    Py_SET_REFCNT(o, Py_REFCNT(o) - 1);"
     L.add "    PyErr_SetRaisedException(exc); }"
   for f in c.fields:
-    if f.holds: L.add "  Py_CLEAR(" & p & "->" & fieldName(f) & ");"
+    if e.held(f).len > 0:
+      for (q, _) in e.held(f): L.add "  Py_CLEAR(" & p & "->" & fieldName(f) & q & ");"
     elif isCSeq(f.typ): L.add "  __ntc_seq_free(&" & p & "->" & fieldName(f) & ");"
       # (a string's or a seq's: the object's own)
   if c.base == nil:
     L.add "  { PyTypeObject *tp = Py_TYPE(o);"
     for collected in [true, false]:
-      let these = known.filterIt(needsGc(it) == collected)
+      let these = known.filterIt(e.needsGc(it) == collected)
       if these.len > 0:
         L.add "    if (" & these.isOf("tp") & ") { " &
           (if collected: "PyObject_GC_Del" else: "PyObject_Free") &

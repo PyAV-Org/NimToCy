@@ -76,3 +76,64 @@ proc t9*(xs: PyObject): PyObject {.def.} =
     acc = acc + c
     discard (a, b)
   acc
+
+# An object of Python objects (or Nim strings, Python's str): as a tuple's,
+# its own, copied, released, and Nim's default ("" of a string) where unset
+type
+  Held = object
+    o: PyObject
+    name: PyStr
+    n: int
+  Nested = object
+    h: Held
+    tag: string
+  Holder = ref object
+    h: Held
+    pair: array[2, Held]
+
+proc o1*(k: PyObject): PyObject {.def.} =
+  var a = Held(o: k, name: "a", n: 1)
+  var b = a
+  b.o = nil
+  b.name = "b"
+  return (a.o, a.name, b.o, b.name, b.n)
+
+proc o2*(): PyObject {.def.} =
+  var h: Held
+  let given = Held(n: 2)
+  var t: (PyStr, int)
+  return (h.o, h.name, given.name, t[0])
+
+proc o3*(k: PyObject; s: string): PyObject {.def.} =
+  var x = Nested(h: Held(o: k), tag: s)
+  var y = x
+  y.h.o = "y"
+  y.tag = "w"
+  return (x.h.o, x.tag, y.h.o, y.tag)
+
+proc o4*(k: PyObject): PyObject {.def.} =
+  var a: array[2, Held]
+  a[0] = Held(o: k)
+  a[1] = a[0]
+  a[0].o = "z"
+  var b = a
+  b[1].o = 5
+  var objs: array[3, PyObject]
+  objs[1] = k
+  return (a[0].o, a[1].o, b[1].o, objs[1], objs[0])
+
+proc kept(h: Held): Held = h
+
+proc o5*(k: PyObject): PyObject {.def.} =
+  let c = Holder()
+  c.h = kept(Held(o: k, n: 3))
+  c.pair[1] = c.h
+  let d = c.h
+  c.h.o = "m"
+  return (d.o, c.h.o, c.pair[1].o, c.pair[0].name, c.h.n)
+
+var heldHere: Held
+proc o6*(k: PyObject): PyObject {.def.} =
+  heldHere = Held(o: k)
+  result = heldHere.o
+  heldHere = Held()
