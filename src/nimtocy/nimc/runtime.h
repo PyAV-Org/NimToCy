@@ -732,6 +732,14 @@ __NTC_SHARED void __ntc_raise(PyObject *exc, PyObject *cause) {
   Py_DECREF(inst);
 }
 
+/* `raise cls(*args)` (from cause, as `__ntc_raise`'s) */
+__NTC_SHARED void __ntc_raise_new(PyObject *cls, PyObject *const *args, size_t n, PyObject *cause) {
+  PyObject *inst = PyObject_Vectorcall(cls, args, n, NULL);
+  if (!inst) return;
+  __ntc_raise(inst, cause);
+  Py_DECREF(inst);
+}
+
 /* a bare `raise` */
 __NTC_SHARED void __ntc_reraise(void) {
   PyObject *exc = PyErr_GetHandledException();

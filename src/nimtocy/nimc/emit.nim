@@ -6828,42 +6828,41 @@ proc raiseStmt(e: var Emitter; n: PNode) =
   if cyName(x) == "pyFrom":
     cause = e.obj(x[2])
     x = unwrapArg(x[1])
-  let inst =
-    case cyName(x)
-    of "pyNew":
-      let cls = e.excClass(x[1].typ, x[1])
-      let args = bracketItems(x[2])
-      if args.len == 0: e.objTmp("PyObject_CallNoArgs(" & cls & ")", n)
-      else:
-        var vals: seq[string]
-        for a in args: vals.add e.pyValue(a)
-        inc e.fn.tmps
-        let v = "__ntc_va" & $e.fn.tmps
-        e.ln "{ PyObject *" & v & "[] = {" & vals.join(", ") & "};"
-        inc e.fn.ind
-        let r = e.objTmp("PyObject_Vectorcall(" & cls & ", " & v & ", " &
-          $vals.len & ", NULL)", n)
-        dec e.fn.ind
-        e.ln "}"
-        r
-    of "pyThrown": e.obj(x[1])
+  proc raiseNew(e: var Emitter; cls: string; vals: seq[string]) =
+    # (`raise cls(vals)`: one call that makes the instance and raises it)
+    if vals.len == 0:
+      e.ln "__ntc_raise_new(" & cls & ", NULL, 0, " & cause & "); " & e.failGoto(n)
     else:
-      var c = x
-      while c.kind in {nkHiddenSubConv, nkHiddenStdConv, nkConv} and c.len == 2 or
-          c.kind == nkStmtListExpr and c.len == 2 and c[0].kind == nkEmpty:
-        c = c[^1]
-      if c.kind == nkObjConstr and e.classOfType(c.typ) == nil and
-          e.pyClassOf(c.typ) == nil:
-        # (`newException(ValueError, msg)`, Nim's: Python's `ValueError(msg)`)
-        let cls = e.excClass(c.typ, c)
-        var msg = ""
-        for i in 1 ..< c.len:
-          if c[i].kind == nkExprColonExpr and c[i][0].kind == nkSym and
-              c[i][0].sym.name.s == "msg":
-            msg = e.obj(c[i][1])
-        if msg.len == 0: e.objTmp("PyObject_CallNoArgs(" & cls & ")", n)
-        else: e.objTmp("PyObject_CallFunctionObjArgs(" & cls & ", " & msg & ", NULL)", n)
-      else: e.obj(x)
+      inc e.fn.tmps
+      let v = "__ntc_va" & $e.fn.tmps
+      e.ln "{ PyObject *" & v & "[] = {" & vals.join(", ") & "};"
+      e.ln "  __ntc_raise_new(" & cls & ", " & v & ", " & $vals.len & ", " & cause & "); }"
+      e.ln e.failGoto(n)
+  case cyName(x)
+  of "pyNew":
+    let cls = e.excClass(x[1].typ, x[1])
+    var vals: seq[string]
+    for a in bracketItems(x[2]): vals.add e.pyValue(a)
+    e.raiseNew(cls, vals)
+    return
+  of "pyThrown": discard
+  else:
+    var c = x
+    while c.kind in {nkHiddenSubConv, nkHiddenStdConv, nkConv} and c.len == 2 or
+        c.kind == nkStmtListExpr and c.len == 2 and c[0].kind == nkEmpty:
+      c = c[^1]
+    if c.kind == nkObjConstr and e.classOfType(c.typ) == nil and
+        e.pyClassOf(c.typ) == nil:
+      # (`newException(ValueError, msg)`, Nim's: Python's `ValueError(msg)`)
+      let cls = e.excClass(c.typ, c)
+      var vals: seq[string]
+      for i in 1 ..< c.len:
+        if c[i].kind == nkExprColonExpr and c[i][0].kind == nkSym and
+            c[i][0].sym.name.s == "msg":
+          vals.add e.obj(c[i][1])
+      e.raiseNew(cls, vals)
+      return
+  let inst = if cyName(x) == "pyThrown": e.obj(x[1]) else: e.obj(x)
   e.ln "__ntc_raise(" & inst & ", " & cause & "); " & e.failGoto(n)
 
 proc withStmt(e: var Emitter; mgr: PNode; name: PSym; body: seq[PNode];
