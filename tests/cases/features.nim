@@ -1268,3 +1268,17 @@ proc nameOr(p: cstring): PyObject = p or PyBytes("none")
 proc firstC(a, b: cstring): cstring = a or b
 proc namesOr(): PyTuple {.def.} =
   (nameOr(nil), nameOr(""), nameOr("abc"), firstC(nil, "b"), firstC("a", "b"))
+
+# A tuple's items read for the last time are moved out of it, each one.
+proc pairSwap(o: PyObject): (PyObject, PyObject) {.def.} =
+  let (a, b) = o
+  (b, a)
+
+proc firstTwice(x: (PyObject, PyObject)): PyObject {.def.} =
+  var t = x
+  let a = t[0]
+  let b = t[0]
+  for i in 0 ..< 2:
+    discard t[1]
+  discard a
+  b

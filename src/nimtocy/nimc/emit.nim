@@ -5830,6 +5830,43 @@ proc stored(e: var Emitter; value: PNode; dest: PType): string =
       c & ")", value)
   else: c
 
+proc movedItem(e: var Emitter; src: PNode): string =
+  ## The C item that `src` reads, an object of a tuple the proc owns, when
+  ## nothing reads the tuple after (and not in a loop it outlives); else "".
+  if src.kind != nkBracketExpr or src.len != 2 or src[0].kind != nkSym or
+      src[1].kind notin {nkIntLit .. nkUInt64Lit} or not isPy(src.typ):
+    return ""
+  let s = src[0].sym
+  if s.kind notin {skLet, skVar, skTemp} or sfGlobal in s.flags or
+      s.typ.skipTypes({tyGenericInst, tyAlias, tySink}).kind != tyTuple or
+      s.id in e.envField or s.id in e.fn.constTuples or
+      e.fn.resultSym != nil and s.id == e.fn.resultSym.id:
+    return ""
+  let name = e.localName(s)
+  if name & "#owned" notin e.fn.seqDecl or e.fn.sym == nil: return ""
+  # (as `lastRead`, but of the item: a later read of another is none)
+  let body = e.fn.sym.ast[bodyPos]
+  var path: seq[PNode]
+  if not pathTo(body, src, path): return ""
+  for i in countdown(path.high - 1, 0):
+    if path[i].kind in {nkWhileStmt, nkForStmt}:
+      if not declaresSym(path[i][^1], s): return ""
+      break
+  let k = src[1].intVal
+  var seen = false
+  proc later(x: PNode): bool =
+    if x == src:
+      seen = true
+      return false
+    if seen and x.kind == nkBracketExpr and x.len == 2 and x[0].kind == nkSym and
+        x[0].sym.id == s.id and x[1].kind in {nkIntLit .. nkUInt64Lit}:
+      return x[1].intVal == k
+    if x.kind == nkSym: return seen and x.sym.id == s.id
+    for i in 0 ..< x.safeLen:
+      if later(x[i]): return true
+  if later(body): return ""
+  name & ".f" & $k
+
 proc assignInto(e: var Emitter; dst: string; t: PType; src: PNode) =
   ## `dst = src`, where `src` may be a value that statements make (an `if`
   ## or `case` of values): the assignment goes into each of its branches.
@@ -5872,6 +5909,11 @@ proc assignValue(e: var Emitter; dst: string; t: PType; src: PNode) =
     e.seqAssign(dst, t, src)
   elif e.ownsItems(t):
     e.copyTuple(dst, e.expr(src), t, src)
+  elif isPy(t) and (let f = e.movedItem(src); f.len > 0):
+    # (the last read of a tuple's item, the proc's own: taken, as Nim's
+    # `let (a, b) = t` moves it)
+    e.ln "__NTC_SET(" & dst & ", " & f & ");"
+    e.ln f & " = NULL;"
   elif isPy(t):
     let c = if isPy(src.typ) or src.typ == nil or
                  src.typ.skipTypes(abstractVarRange).kind != tyString: e.stored(src, t)

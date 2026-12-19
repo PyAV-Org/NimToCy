@@ -422,3 +422,11 @@ assert not f.listTrue([]) and f.listTrue([0])
 assert not f.tupleTrue(()) and f.tupleTrue((0,))
 assert not f.dictTrue({}) and f.dictTrue({0: 0})
 assert f.namesOr() == (b"none", b"", b"abc", b"b", b"a"), f.namesOr()
+
+import sys
+_o1, _o2 = object(), object()
+_r1, _r2 = sys.getrefcount(_o1), sys.getrefcount(_o2)
+for _ in range(100):
+    assert f.pairSwap([_o1, _o2]) == (_o2, _o1)
+    assert f.firstTwice((_o1, _o2)) is _o1
+assert (sys.getrefcount(_o1), sys.getrefcount(_o2)) == (_r1, _r2)
