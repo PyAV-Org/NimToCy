@@ -1,7 +1,7 @@
 # `{.optimization: speed.}`, a statement of the module: its C file starts
 # with the marker `/* nimtocy: optimization=speed */`, which tells the
-# build to compile that file at `-O2`. Only this module's: Nim's raises
-# the whole build's.
+# build to compile that file faster (`-O3` under GCC, `-O2` under clang).
+# Only this module's: Nim's raises the whole build's.
 
 {.optimization: speed.}
 

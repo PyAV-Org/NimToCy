@@ -6367,16 +6367,17 @@ proc withStmt(e: var Emitter; mgr: PNode; name: PSym; body: seq[PNode];
   for t in touched.deduplicate: e.ln "Py_CLEAR(" & t & ");"
   let exc = e.objVar
   let old = e.objVar
-  let said = e.cVar("int")
   e.ln exc & " = PyErr_GetRaisedException();"
   e.ln old & " = PyErr_GetHandledException(); PyErr_SetHandledException(" &
     exc & ");"
-  e.ln "{ PyObject *__r = __ntc_exit_exc(" & exit & ", " & exc & "); " & said &
-    " = __r ? PyObject_IsTrue(__r) : -1; Py_XDECREF(__r); }"
-  e.ln "PyErr_SetHandledException(" & old & "); Py_CLEAR(" & old &
-    "); Py_CLEAR(" & exit & ");"
-  e.ln "if (" & said & " < 0) { Py_CLEAR(" & exc & "); goto " & outer & "; }"
-  e.ln "if (" & said & ") { Py_CLEAR(" & exc & "); goto " & endL & "; }"
+  # (whether `__exit__` swallowed it: a local of one line, which goes with
+  # the rest when nothing in the body can fail and `pruneDead` drops it)
+  e.ln "{ PyObject *__r = __ntc_exit_exc(" & exit & ", " & exc &
+    "); int __s = __r ? PyObject_IsTrue(__r) : -1; Py_XDECREF(__r); " &
+    "PyErr_SetHandledException(" & old & "); Py_CLEAR(" & old &
+    "); Py_CLEAR(" & exit & "); " &
+    "if (__s < 0) { Py_CLEAR(" & exc & "); goto " & outer & "; } " &
+    "if (__s) { Py_CLEAR(" & exc & "); goto " & endL & "; } }"
   e.ln "PyErr_SetRaisedException(" & exc & "); " & exc & " = NULL; goto " &
     outer & ";"
   e.ln endL & ":;"
@@ -7897,9 +7898,10 @@ proc mirrorGlobal(e: var Emitter; s: PSym; n: PNode) =
 
 proc findSpeed(e: var Emitter; n: PNode) =
   ## `{.optimization: speed.}`, a statement of the module: its C file's
-  ## level, as the marker at its top tells the build (`-O2`), and not the
-  ## other modules' (Nim's raises the whole build's). Pushed, Nim does
-  ## nothing with it, and neither on a proc, where it is not allowed.
+  ## level, as the marker at its top tells the build (`-O3` under GCC, whose
+  ## `-O2` does not vectorize, `-O2` under clang), and not the other
+  ## modules' (Nim's raises the whole build's). Pushed, Nim does nothing
+  ## with it, and neither on a proc, where it is not allowed.
   case n.kind
   of nkStmtList:
     for c in n: e.findSpeed(c)
@@ -7916,7 +7918,7 @@ proc findSpeed(e: var Emitter; n: PNode) =
         if pushed:
           e.fail(c, "a pushed `optimization`, which Nim ignores: write " &
             "`{.optimization: speed.}` as a statement of the module, whose " &
-            "C file it raises (`-O2`)")
+            "C file it raises (`-O3` under GCC, `-O2` under clang)")
         elif v == "speed": e.speed = true
   else: discard
 

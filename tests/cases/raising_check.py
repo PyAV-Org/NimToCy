@@ -60,6 +60,7 @@ lock = threading.Lock()
 log = []
 r.held(lock, log)
 assert log == ["inside"] and not lock.locked()
+assert r.heldQuiet(lock, 4) == 9 and not lock.locked()
 class Loud:
     def __init__(self): self.seen = []
     def __enter__(self): self.seen.append("enter")

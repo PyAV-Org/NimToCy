@@ -52,6 +52,14 @@ proc held*(lock: PyObject; log: PyObject) {.def.} =
   with lock:
     log.append("inside")
 
+proc heldQuiet*(lock: PyObject; n: cint): cint {.def.} =
+  ## (a body that can't fail: its error path goes, and the flag of whether
+  ## `__exit__` swallowed an error with it)
+  var k = n
+  with lock:
+    k = k * 2 + 1
+  k
+
 proc early*(log: PyObject; n: cint): cint {.def.} =
   for i in 0 ..< n:
     try:
