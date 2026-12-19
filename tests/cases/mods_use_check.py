@@ -41,4 +41,11 @@ assert mods_use.labeled(3) == "<3>"
 assert mods_use.retagged(7) == (1, "bb:a:7")
 _s = mods_use.sealedHere(4)
 assert type(_s).__name__ == "Sealed" and _s.n == 5
+_s = mods_use.sealedSubHere()
+assert type(_s) is mods_use.SealedHere and (_s.n, _s.m) == (0, 3)
+try:
+    mods_use.SealedHere()
+    raise AssertionError("made")
+except TypeError:
+    pass
 print("mods_use: all checks passed")

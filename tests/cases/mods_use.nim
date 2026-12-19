@@ -62,3 +62,12 @@ proc sealedHere*(n: int): Sealed {.def.} =
   ## exports its tp_new, which Python leaves out of the type)
   result = new(Sealed)
   result.n = n + 1
+
+type SealedHere* = ref object of Sealed
+  ## (a subclass of another module's `{.noPythonNew.}` class: its tp_new
+  ## calls the base's, which that module exports)
+  m* {.readonly.}: int
+
+proc sealedSubHere*(): SealedHere {.def.} =
+  result = new(SealedHere)
+  result.m = 3

@@ -1280,8 +1280,13 @@ proc foreignClass(e: var Emitter; c: ClassInfo; based, lazy: bool): seq[string] 
   if based:
     let T = "((PyTypeObject *)" & c.tyVar & ")"
     var L: seq[string]
+    # (its tp_new, found once: a `{.noPythonNew.}` class's is not in its
+    # slot, but exported; under free threading two threads may both find
+    # it, the same function)
     L.add "static PyObject *__ntc_new_" & m & "(PyTypeObject *t, PyObject *a, PyObject *k) {"
-    L.add "  return __ntc_base_new(" & T & ", t, a, k);\n}"
+    L.add "  static newfunc f;"
+    L.add "  if (!f && !(f = __ntc_tp_new((PyTypeObject *)" & T & "))) return NULL;"
+    L.add "  return f(t, a, k);\n}"
     L.add "static int __ntc_trav_" & m & "(PyObject *o, visitproc visit, void *arg) {"
     L.add "  traverseproc f = (traverseproc)PyType_GetSlot(" & T & ", Py_tp_traverse);"
     L.add "  if (f) return f(o, visit, arg);"

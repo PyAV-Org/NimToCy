@@ -3061,34 +3061,39 @@ static PyObject *__ntc_super(PyObject *cls, PyObject *self) {
 
 /* ---- extension types ------------------------------------------------- */
 
+/* A class's tp_new: its slot, or, of a `{.noPythonNew.}` class (whose
+   slot Python leaves empty), the one its module exports as `new C` */
+__NTC_SHARED newfunc __ntc_tp_new(PyTypeObject *t) {
+  newfunc f = (newfunc)PyType_GetSlot(t, Py_tp_new);
+  PyObject *m, *name;
+  const char *s;
+  char key[256];
+  if (f) return f;
+  m = PyType_GetModule(t);
+  if (!m) return NULL;
+  name = PyObject_GetAttrString((PyObject *)t, "__name__");
+  if (!name) return NULL;
+  s = PyUnicode_AsUTF8AndSize(name, NULL);
+  if (!s) { Py_DECREF(name); return NULL; }
+  PyOS_snprintf(key, sizeof key, "new %s", s);
+  Py_DECREF(name);
+  return (newfunc)__ntc_import_c(m, key, "newfunc");
+}
+
 /* tp_new of a class whose base is not one of ours: the base's own */
 __NTC_SHARED PyObject *__ntc_base_new(PyTypeObject *base, PyTypeObject *t, PyObject *args, PyObject *kwds) {
+  newfunc f;
   if (base == &PyBaseObject_Type) return ((allocfunc)PyType_GetSlot(t, Py_tp_alloc))(t, 0);
-  return ((newfunc)PyType_GetSlot(base, Py_tp_new))(t, args, kwds);
+  f = __ntc_tp_new(base);
+  return f ? f(t, args, kwds) : NULL;
 }
 
 /* `new(C)`, Nim's: the class's tp_new of no arguments at all (not even an
    empty tuple), which makes the object and runs no `=cinit` (see
    `classDef`) */
 static PyObject *__ntc_nim_new(PyObject *t) {
-  newfunc f = (newfunc)PyType_GetSlot((PyTypeObject *)t, Py_tp_new);
-  if (!f) {
-    /* (`{.noPythonNew.}`'s, which Python leaves out of the type: its
-       module's, which it exports as `new C`) */
-    PyObject *m = PyType_GetModule((PyTypeObject *)t), *name;
-    const char *s;
-    char key[256];
-    if (!m) return NULL;
-    name = PyObject_GetAttrString(t, "__name__");
-    if (!name) return NULL;
-    s = PyUnicode_AsUTF8AndSize(name, NULL);
-    if (!s) { Py_DECREF(name); return NULL; }
-    PyOS_snprintf(key, sizeof key, "new %s", s);
-    Py_DECREF(name);
-    f = (newfunc)__ntc_import_c(m, key, "newfunc");
-    if (!f) return NULL;
-  }
-  return f((PyTypeObject *)t, NULL, NULL);
+  newfunc f = __ntc_tp_new((PyTypeObject *)t);
+  return f ? f((PyTypeObject *)t, NULL, NULL) : NULL;
 }
 
 __NTC_SHARED void __ntc_base_dealloc(PyTypeObject *base, PyObject *o) {
