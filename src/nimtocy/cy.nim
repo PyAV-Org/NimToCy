@@ -1267,7 +1267,8 @@ template pyClassCall*[T](c: PyClassOf[T]; args: varargs[untyped]): T =
 template pyClassOne*[T](c: PyClassOf[T]; x: untyped): T =
   ## `C(x)`: Nim's conversion where `x` is of a class `C` derives from, or
   ## one that derives from `C` (the object itself, as one or the other);
-  ## else the class's call.
+  ## else the class's call, as Python's, which makes a new `C` of `x`, even
+  ## of a `PyObject` that is a `C` already: `cast[C](x)` is that object.
   when typeof(x) isnot PyObject and typeof(x) is ref and T is ref and
       (typeof(x) is T or T is typeof(x)):
     T(x)
@@ -1293,11 +1294,11 @@ template `.`*[T](c: PyClassOf[T]; field: untyped): untyped =
 template `.()`*[T](c: PyClassOf[T]; field: untyped;
                    args: varargs[untyped]): T = pyAs(T, pyOp(2, c, field, args))
 proc pyClassItem*[T](c: PyClassOf[T]; key: auto): PyDyn {.capi: "PyObject_GetItem(#1, #2)".} = discard
+  ## `C[key]`, Python's subscription of a class (its `__class_getitem__`).
+template `[]`*[T](c: PyClassOf[T]; key: typed): T = pyAs(T, pyClassItem(c, key))
 proc new*[T](c: PyClassOf[T]): T {.capi: "__ntc_nim_new(#1)".} = discard
   ## `new(C)`, Nim's: an instance of the class with its fields zero (`nil`,
   ## `0`, `None`), of no `=cinit` and no `=init`, as Python's `C()` runs.
-  ## `C[key]`, Python's subscription of a class (its `__class_getitem__`).
-template `[]`*[T](c: PyClassOf[T]; key: typed): T = pyAs(T, pyClassItem(c, key))
 # (A class that is any Python object, as one imported from Python is, gives
 # what a call of a Python object does: taken for the class expected of it.)
 template `()`*(c: PyClassOf[PyObject]; args: varargs[untyped]): PyDyn =
