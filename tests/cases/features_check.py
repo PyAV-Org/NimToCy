@@ -68,6 +68,12 @@ k = f.knobOf(3)
 assert int(k) == 3
 k.level = 7
 assert int(k) == 7 and f.Knob[int] is int
+try:
+    del f.newGauge().level   # (a property of no deleter: Python's error)
+except AttributeError as e:
+    assert "property 'level' of 'Gauge' object has no deleter" in str(e), str(e)
+else:
+    raise AssertionError
 assert f.halves(8, 7, [1, 2, 3]) == (4, -1, 3)
 assert f.ratios(1, 2) == 0.5
 assert f.ratios(1, 0) == float("inf") and f.ratios(-1, 0) == float("-inf")

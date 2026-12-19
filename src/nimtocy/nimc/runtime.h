@@ -681,6 +681,15 @@ static void __ntc_traceback(const char *func, int line) {
   __ntc_traceback_in(__ntc_filename, __ntc_tb_cache, __ntc_tb_globals, func, line);
 }
 
+/* `del o.name` of a property of no deleter: Python's AttributeError. */
+__NTC_SHARED int __ntc_no_deleter(PyObject *o, const char *name) {
+  PyObject *t = PyType_GetName(Py_TYPE(o));
+  if (t) {
+    PyErr_Format(PyExc_AttributeError, "property '%s' of '%U' object has no deleter", name, t);
+    Py_DECREF(t);
+  }
+  return -1;
+}
 __NTC_SHARED void __ntc_unraisable(const char *func) {
   PyObject *name = PyUnicode_FromString(func);
   PyErr_WriteUnraisable(name);

@@ -1190,7 +1190,7 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
       setter = "__ntc_ps_" & pn
       let pt = set.typ.n[2].sym.typ
       L.add "static int " & setter & "(PyObject *o, PyObject *v, void *c) {"
-      L.add "  if (!v) { PyErr_SetString(PyExc_NotImplementedError, \"__del__\"); return -1; }"
+      L.add "  if (!v) return __ntc_no_deleter(o, " & cstr(name) & ");"
       var arg = "v"
       if isPy(pt):
         let (tp, exact) = e.typeTest(pt)
