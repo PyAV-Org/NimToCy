@@ -102,7 +102,7 @@ Some of Python's syntax is valid Nim syntax, and the checker accepts it with Pyt
 - `[a, b]`, `{a, b}` and `{k: v}` are Python's list, set and dict, of any values (a list of like C values is still a C array). In `x in {1, 2}` of int literals, the set is Python's where `x` is a Python object, so any ints work (`-4`, `300`), and Nim's own where `x` is a number.
 - `with x as y:`, `global x`, `del x`, `raise E from e`, `a is b` and `a isnot b`, `yieldFrom x`, `a[i, j]`.
 - Python's builtins: `isinstance`, `getattr`, `hasattr`, `str`, `dict`, `list`, `bytes`, `zip`, `range(n)` as a value, and calls with `*args` and `**kwargs`. `print`, `sorted` and `reversed` need `from py/builtins import ...`, since Nim's `echo` and `std/algorithm` are there.
-- `b"..."` is a bytes literal, and `pyOr(a, b)`/`pyAnd(a, b)` are Python's value-returning `or` and `and`.
+- Nim has no `b"..."`, and nor does NimToCy: a string literal is bytes where bytes are expected (a `PyBytes`, the argument of a bytes method other than `decode`), and the C string where a `char *` is. Elsewhere, write `PyBytes("...")`. `pyOr(a, b)`/`pyAnd(a, b)` are Python's value-returning `or` and `and`.
 - `(var y = f(); y != nil)` declares `y` inside an expression: Python's `(y := f()) is not None`.
 
 Python's comprehensions (`[x for x in xs]`) are not Nim syntax: write the loop. A loop that only fills a new list, set or dict becomes a comprehension in the output anyway (see **Loops**).
@@ -254,7 +254,8 @@ Two ways out: test the field for `nil` first, or mark the class `{.noGcClear.}`,
 | `auto` parameter / return | any object, or the type of each call's argument (see [Type checking](#type-checking)) |
 | `args: varargs[T]`, `kw: PyKwargs`, `_: KwOnly`, `_: PosOnly` | `*args`, `**kw`, `*`, `/` |
 | `iterator` | a generator; `yieldFrom x` is `yield from x` |
-| `&"{x!r:>8}"`, `b"..."` | f-strings, bytes literals |
+| `&"{x!r:>8}"` | f-strings |
+| `"..."` where bytes are expected, `PyBytes("...")` | bytes literals (a constant) |
 | `with x as y:`, `global x`, `del x`, `raise E from e` | the Python statements |
 | `(var y = f(); y != nil)`, `(let y = f(); y)` | `(y := f()) is not None`, `(y := f())`. `(var y: cint = f(); y > 0)` gives it a C type. |
 | nested procs, `from py/m import x` inside a proc | nested functions, local imports |

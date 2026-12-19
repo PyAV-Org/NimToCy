@@ -1,0 +1,2 @@
+bytes_literal.nim(3, 3) Error: `b"..."` is Python's bytes literal, which Nim has not: write the string literal alone where bytes are expected (a `PyBytes`, a bytes method's argument, a `char *`), else `PyBytes("...")`
+bytes_literal.nim(6, 3) Error: `b"..."` is Python's bytes literal, which Nim has not: write the string literal alone where bytes are expected (a `PyBytes`, a bytes method's argument, a `char *`), else `PyBytes("...")`

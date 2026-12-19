@@ -140,5 +140,5 @@ proc cname(i: int): cstring =
 
 proc cstrOr(n: int): int {.def.} =
   for i in 0 ..< n:
-    let s: PyObject = cname(i) or b""
+    let s: PyObject = cname(i) or PyBytes("")
     result += len(s)

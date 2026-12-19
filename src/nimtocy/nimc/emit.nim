@@ -2336,39 +2336,9 @@ proc noRaise(s: PSym): bool =
   r != nil and r.kind == nkBracket and r.len == 0
 
 proc bytesOf(lit: PNode): string =
-  ## The bytes of a `b"..."` literal: Python's escapes, in Nim's raw one.
-  if lit.kind != nkRStrLit: return lit.strVal
-  let s = lit.strVal
-  var i = 0
-  while i < s.len:
-    if s[i] == '\\' and i + 1 < s.len:
-      let c = s[i + 1]
-      i += 2
-      case c
-      of 'n': result.add '\n'
-      of 't': result.add '\t'
-      of 'r': result.add '\r'
-      of 'a': result.add '\a'
-      of 'b': result.add '\b'
-      of 'f': result.add '\f'
-      of 'v': result.add '\v'
-      of '\\', '\'', '"': result.add c
-      of 'x':
-        result.add chr(parseHexInt(s[i ..< min(i + 2, s.len)]))
-        i += 2
-      of '0' .. '7':
-        var j = i - 1
-        var v = 0
-        while j < s.len and j < i + 2 and s[j] in {'0' .. '7'}:
-          v = v * 8 + ord(s[j]) - ord('0')
-          inc j
-        result.add chr(v and 255)
-        i = j
-      of '\n': discard   # (a line's continuation)
-      else: result.add '\\' & c
-    else:
-      result.add s[i]
-      inc i
+  ## The bytes of a string literal given as bytes: its own, as Nim reads
+  ## them (a raw one's backslashes too).
+  lit.strVal
 
 proc cyName(n: PNode): string =
   ## The name of cy.nim's proc that `n` calls, or "".
@@ -2592,15 +2562,27 @@ type DynArg = object
 proc builtinMethod(e: var Emitter; recv: PNode; o, name: string; items: seq[PNode];
                    args: seq[DynArg]; n: PNode): string
 
-proc dynArgs(e: var Emitter; n: PNode): seq[DynArg] =
+proc strLitOf(n: PNode): PNode =
+  ## The string literal `n` is, through the conversions that made it an
+  ## object; nil of any other.
+  var x = n
+  while x.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv, nkHiddenCallConv} and
+      x.len == 2: x = x[1]
+  if x.kind in {nkStrLit .. nkTripleStrLit}: x else: nil
+
+proc dynArgs(e: var Emitter; n: PNode; bytesLits = false): seq[DynArg] =
   ## The arguments a dynamic call passes (each a `pyArg`, `pyKwArg`,
-  ## `pyStarArg` or `pyStarKwArg`), as objects.
+  ## `pyStarArg` or `pyStarKwArg`), as objects; of `bytesLits`, a string
+  ## literal's as bytes (a bytes method's, which takes no str).
+  proc value(e: var Emitter; x: PNode): string =
+    let lit = if bytesLits: strLitOf(x) else: nil
+    if lit != nil: e.konst('b', bytesOf(lit)) else: e.obj(x)
   for a in bracketItems(n):
     let c = unwrapArg(a)
     case cyName(c)
-    of "pyArg": result.add DynArg(kind: 'p', value: e.obj(c[1]))
+    of "pyArg": result.add DynArg(kind: 'p', value: e.value(c[1]))
     of "pyKwArg":
-      result.add DynArg(kind: 'k', name: c[1].strVal, value: e.obj(c[2]))
+      result.add DynArg(kind: 'k', name: c[1].strVal, value: e.value(c[2]))
     of "pyStarArg": result.add DynArg(kind: '*', value: e.obj(c[1]))
     of "pyStarKwArg": result.add DynArg(kind: '%', value: e.obj(c[1]))
     else: e.fail(a, "a dynamic call's argument of no carrier")
@@ -2836,7 +2818,9 @@ proc callMethod(e: var Emitter; n: PNode): string =
     if made.len > 0: return made
   let o = e.obj(n[1])
   let name = attrName(n[2].strVal)
-  let args = e.dynArgs(n[3])
+  # (of bytes, a literal is bytes, but to `decode`, whose are str)
+  let args = e.dynArgs(n[3], builtinOf(n[1].typ) in ["bytes", "bytearray"] and
+    name != "decode")
   let r = e.builtinMethod(n[1], o, name, bracketItems(n[3]), args, n)
   if r.len > 0: return r
   e.dynCall("", o, name, args, n)
@@ -3498,11 +3482,6 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
   of "pyUnpackedOf":
     e.objTmp("__ntc_unpack_tuple(" & e.obj(n[1]) & ", " & e.expr(n[2]) & ")", n)
   of "pyNarrowedTo": e.expr(n[1])   # (an object known to be one: as it is)
-  of "b":
-    var lit = n[1]
-    while lit.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and lit.len == 2: lit = lit[1]
-    if lit.kind notin {nkStrLit .. nkTripleStrLit}: e.fail(n, "`b` of no literal")
-    e.konst('b', bytesOf(lit))   # (`b"..."`: the bytes, made as the module starts)
   of "[]=":
     let p = n[1].typ.skipTypes(abstractVar + {tyGenericInst, tyAlias})
     if p.kind in {tyPtr, tyArray, tyUncheckedArray} and n.len == 4:
@@ -3658,7 +3637,7 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     while f.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv, nkHiddenCallConv} and
         f.len == 2: f = f[1]
     if f.kind == nkSym and f.sym.kind in {skVar, skLet, skParam, skForVar, skResult} and
-        f.sym.name.s != "b" and e.dotBefore(f):
+        e.dotBefore(f):
       # (`x.f(args)` where a variable `f` hides the method's name, which Nim
       # takes for a call of the variable: the translator's method call)
       let args = e.dynArgs(n[2])
@@ -3672,12 +3651,6 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     if typeArg != nil:
       # (`type(x)`: x's type, at once, as Cython takes it)
       return e.objTmp("Py_NewRef((PyObject *)Py_TYPE(" & e.pyValue(typeArg) & "))", n)
-    if f.kind == nkSym and f.sym.name.s == "b" and f.sym.kind in {skVar, skLet, skParam}:
-      # (`b"..."` where a variable `b` hides cy.nim's: the translator's bytes)
-      var lits: seq[PNode]
-      for a in bracketItems(n[2]): lits.add unwrapArg(if a.kind in nkCallKinds and a.len == 2: a[1] else: a)
-      if lits.len == 1 and lits[0].kind == nkRStrLit:
-        return e.konst('b', bytesOf(lits[0]))
     if f.kind == nkSym and f.sym.name.s == "=name" and fromCy(f.sym):
       # (`` x.`=name` ``, which Nim reads as a call: `x.__name__`)
       let args = e.dynArgs(n[2])
@@ -4455,17 +4428,23 @@ proc exprRaw(e: var Emitter; n: PNode): string =
     if s.owner != nil and s.owner.kind == skModule and s.owner.name.s == "nimtocy_shared":
       # (a member that two classes have, the checker's, of an unchecked
       # value: Python's lookup)
-      var args: seq[DynArg]
-      if n.len > 2:
-        for a in bracketItems(n[2]): args.add DynArg(kind: 'p', value: e.obj(a))
-      if args.len == 0 and not e.parenAfter(n[0]):
-        # (`x.f`, of no parentheses: Python's attribute)
-        return e.objTmp("PyObject_GetAttr(" & e.obj(n[1]) & ", " &
-          e.konst('n', attrName(s.name.s)) & ")", n)
       var recv = n[1]   # (through the shared proc's `PyObject` parameter)
       while recv.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv, nkHiddenCallConv} and
           recv.len == 2 and isPy(recv[1].typ):
         recv = recv[1]
+      # (of bytes, a literal is bytes, but to `decode`, as `callMethod` has it)
+      let bytesLits = builtinOf(recv.typ) in ["bytes", "bytearray"] and
+        attrName(s.name.s) != "decode"
+      var args: seq[DynArg]
+      if n.len > 2:
+        for a in bracketItems(n[2]):
+          let lit = if bytesLits: strLitOf(a) else: nil
+          args.add DynArg(kind: 'p',
+            value: (if lit != nil: e.konst('b', bytesOf(lit)) else: e.obj(a)))
+      if args.len == 0 and not e.parenAfter(n[0]):
+        # (`x.f`, of no parentheses: Python's attribute)
+        return e.objTmp("PyObject_GetAttr(" & e.obj(n[1]) & ", " &
+          e.konst('n', attrName(s.name.s)) & ")", n)
       let o = e.obj(n[1])
       if builtinOf(recv.typ).len > 0:
         # (of a dict, str, ...: its own, as `callMethod` has it)
@@ -4475,6 +4454,11 @@ proc exprRaw(e: var Emitter; n: PNode): string =
       return e.dynCall("", o, attrName(s.name.s), args, n)
     if s.kind == skConverter:
       if n.len != 2: e.fail(n, "a converter of " & $(n.len - 1) & " arguments")
+      if s.name.s == "litBytes" and fromCy(s):
+        # (a string literal where bytes are expected: its bytes, a constant)
+        let lit = strLitOf(n[1])
+        if lit == nil: e.fail(n, "bytes of no literal")
+        return e.konst('b', bytesOf(lit))
       return e.convert(n[1], n.typ, n)
     if n.len >= 2 and e.dotCalled(n) and isClass(n[1].typ):
       var o = n[1]
@@ -4517,6 +4501,15 @@ proc exprRaw(e: var Emitter; n: PNode): string =
       # (with the arguments the source writes: not the defaults Nim fills
       # in, nor an empty `**kwargs`; varargs written one by one are so)
       var args: seq[DynArg]
+      # (of bytes, a literal is bytes, but to `decode`, as `callMethod` has it)
+      var recv = n[1]
+      while recv.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv, nkHiddenCallConv} and
+          recv.len == 2 and isPy(recv[1].typ):
+        recv = recv[1]
+      let bytesLits = builtinOf(recv.typ) in ["bytes", "bytearray"] and s.name.s != "decode"
+      proc arg(e: var Emitter; x: PNode): string =
+        let lit = if bytesLits: strLitOf(x) else: nil
+        if lit != nil: e.konst('b', bytesOf(lit)) else: e.obj(x)
       for i in 2 ..< n.len:
         let p = if i < s.typ.n.len and s.typ.n[i].kind == nkSym: s.typ.n[i].sym else: nil
         var a = n[i]
@@ -4526,8 +4519,8 @@ proc exprRaw(e: var Emitter; n: PNode): string =
         if pt == "PyKwargs":
           if a.kind != nkNilLit: args.add DynArg(kind: '%', value: e.obj(a))
         elif p != nil and p.typ.skipTypes({tyVar}).kind == tyVarargs and a.kind == nkBracket:
-          for it in a: args.add DynArg(kind: 'p', value: e.obj(it))
-        else: args.add DynArg(kind: 'p', value: e.obj(n[i]))
+          for it in a: args.add DynArg(kind: 'p', value: e.arg(it))
+        else: args.add DynArg(kind: 'p', value: e.arg(n[i]))
       let r = e.dynCall("", e.obj(n[1]), s.name.s, args, n)
       if n.typ == nil or n.typ.isVoid or isPy(n.typ): return r
       return e.unboxed(n.typ, r, n)   # (`b.find(x)`, Nim's `int`)
@@ -6236,7 +6229,7 @@ proc unboxedReturn(n: PNode): PNode =
 proc isLiteral(n: PNode): bool =
   var n = n
   while n.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and n.len == 2: n = n[1]
-  n.kind in nkLiterals or n.kind == nkCallStrLit   # (`b"..."` too)
+  n.kind in nkLiterals
 
 proc withPython(n: PNode; released = false): PNode =
   ## Code of `n` that works with Python outside an `acquireGil:` of it, as

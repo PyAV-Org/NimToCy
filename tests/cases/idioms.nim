@@ -81,7 +81,7 @@ proc utf8Size*(s: PyStr): Py_ssize_t {.def.} =
 
 type Color = enum red, green, blue
 
-proc magic*(): PyBytes {.def.} = b"cuda"
+proc magic*(): PyBytes {.def.} = "cuda"
 
 proc stored*(b: Box): cint {.def.} =
   var raw: Raw
@@ -188,7 +188,7 @@ proc total*(o: PyObject): cint {.def.} =
 
 proc fill*(o: PyObject; last: cint) {.def.} =
   let v: MemoryView[uint8] = o
-  let src: MemoryView[Const[uint8]] = b"xyzw"
+  let src: MemoryView[Const[uint8]] = PyBytes("xyzw")
   v[0 ..< 2] = src[1 ..< 3]
   v[len(v) - 1] = uint8(last)
 
@@ -340,9 +340,9 @@ proc castLen*(data: PyBytes): csize_t {.def.} =
 
 proc nulAt*(data: PyBytes): Py_ssize_t {.def.} =
   var b: PyBytes = data
-  b.find(b"\x00")
+  b.find("\x00")
 
-proc escaped*(): PyBytes {.def.} = b"a\x00\n\101"
+proc escaped*(): PyBytes {.def.} = "a\x00\nA"
 
 proc zeros*(n: int): PyList {.def.} = [0] * n
 

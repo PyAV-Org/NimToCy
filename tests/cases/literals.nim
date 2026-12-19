@@ -57,6 +57,6 @@ proc grid(n: cint): PyDict {.def.} =
       cells[y, x] = y * n + x
   return cells
 
-# a bytes literal that ends in a backslash: Nim's raw literal holds it
+# a bytes literal that ends in a backslash, a raw one's
 proc backslashed*(): PyBytes {.def.} =
-  b"abc\"
+  r"abc\"

@@ -774,6 +774,8 @@ converter charsToStr*[N](x: array[N, cchar]): PyStr = discard
 converter bytesToChars*(x: PyBytes): ptr cchar = discard
 converter bytesToUchars*(x: PyBytes): ptr uint8 = discard
 converter strToChars*(x: string): ptr cchar = discard
+converter litBytes*(x: string{lit}): PyBytes = discard
+  ## A string literal where bytes are expected: its bytes, a constant.
 converter strTruth*(x: string): bool = discard   ## `if name:`
 converter ptrTruth*[T](x: ptr T): bool = discard
 converter floatTruth*(x: SomeFloat): bool = discard
@@ -1275,6 +1277,10 @@ template pyClassOne*[T](c: PyClassOf[T]; x: untyped): T =
   when typeof(x) isnot PyObject and typeof(x) is ref and T is ref and
       (typeof(x) is T or T is typeof(x)):
     T(x)
+  elif T is PyBytes and typeof(x) is string:
+    # (`PyBytes("...")`: the literal's bytes, where Python's `bytes(s)` of
+    # a str is a TypeError)
+    litBytes(x)
   else:
     pyClassCall(c, x)
 macro `()`*[T](c: PyClassOf[T]; args: varargs[untyped]): untyped =
@@ -1907,8 +1913,7 @@ proc yieldFrom*[T](source: T) = discard
   ## tree, nimc, sees)
   ## `yield from source`
 
-proc b*(s: string): PyBytes = discard
-  ## `b"..."` is a bytes literal.
+proc b*(s: string): PyBytes {.error: "`b\"...\"` is Python's bytes literal, which Nim has not: write the string literal alone where bytes are expected (a `PyBytes`, a bytes method's argument, a `char *`), else `PyBytes(\"...\")`".} = discard
 
 let `=name`*: PyStr = nil
   ## The module's `__name__`. (``x.`=name``` is `x.pyDunderName`, which the
