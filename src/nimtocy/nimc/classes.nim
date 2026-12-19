@@ -1512,7 +1512,7 @@ proc pyClassInit(e: var Emitter; c: PyClassInfo; procs, symbols: seq[PSym]): seq
     members.insert(("__doc__", "Py_NewRef(" & e.konst('s', e.classDocs[c.name]) & ")"), 0)
   result.add "  { PyObject *bases = " & basesTuple & ", *meta, *ns, *res, *kw, *cls = NULL;"
   result.add "    if (!bases) return -1;"
-  result.add "    if (__ntc_class_prepare(" & e.konst('n', c.name) & ", " &
+  result.add "    if (__ntc_class_prepare(__ntc_modname, " & e.konst('n', c.name) & ", " &
     e.konst('s', c.name) & ", bases, NULL, &meta, &ns, &res, &kw) == 0) {"
   result.add "      do {"
   for (name, make) in members:

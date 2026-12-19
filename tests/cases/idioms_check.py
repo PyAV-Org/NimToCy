@@ -51,6 +51,7 @@ assert idioms.warnClass() == [DeprecationWarning]
 assert idioms.smaller(3, 7) == 3
 e = idioms.bad()
 assert isinstance(e, ValueError) and isinstance(e, idioms.BaseErr)
+assert idioms.BaseErr.__module__ == "idioms"   # (its own, in a bundle too)
 print("idioms: set, unpacking and index checks passed")
 p = idioms.point()
 assert (p.x, p.y) == (1, 2)

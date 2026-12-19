@@ -35,6 +35,7 @@ print("features: all checks passed")
 
 assert f.minusMax() == -32767
 marker = f.Marker(1.0, 2.0, "m")
+assert f.Marker.__module__ == "features"   # (its own, in a bundle too)
 assert f.callBump(10**30, True, marker) == 10**30 + 1
 assert f.callBump(5, False, marker) == 5
 

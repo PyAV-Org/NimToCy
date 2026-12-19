@@ -340,6 +340,33 @@ block nimcStep:
     check code == 0, runs[i][0].extractFilename & " " & runs[i][1]
     if code != 0: echo output.indent(8)
 
+  # Modules linked into one library, as a package's bundle is: the shared
+  # runtime is one copy there, which must not read one module's state.
+  block bundle:
+    const together = ["features", "idioms"]
+    for name in together:
+      if name notin built: break bundle
+    let dir = nbuild / "bundle"
+    createDir(dir)
+    var srcs = ""
+    for name in together: srcs.add " " & quoteShell(nbuild / "out" / name & ".c")
+    let (cout, ccode) = execCmdEx(quoteShell(cc) & " " & shared &
+      " -O1 -Wno-unused -I" & quoteShell(includeDir) & " -o " &
+      quoteShell(dir / "bundle.so") & srcs)
+    check ccode == 0, "cc bundle"
+    if ccode != 0:
+      echo cout.indent(8)
+      break bundle
+    for name in together:
+      removeFile(dir / name & ".abi3t.so")
+      createSymlink("bundle.so", dir / name & ".abi3t.so")
+    for name in together:
+      let (output, code) = execCmdEx("cd " & quoteShell(dir) &
+        " && PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 " & quoteShell(pythons[0]) & " " &
+        quoteShell(root / "tests/cases" / name & "_check.py"))
+      check code == 0, "bundle " & name
+      if code != 0: echo output.indent(8)
+
   # Target 2: -DPy_LIMITED_API=0x030C0000 against 3.12 headers, run by
   # 3.12 itself and (if there, the GIL) by 3.13 and 3.14 too.
   block target312:
