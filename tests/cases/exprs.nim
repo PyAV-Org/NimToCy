@@ -30,3 +30,20 @@ proc smaller*(n: cint; b: uint8): bool {.def.} = n < b
 proc isGreen*(k: cint): bool {.def.} =
   let c = Green
   c == k
+
+# Nested array literals: each row its own braces in C's initializer.
+proc grid*(): int {.def.} =
+  let g = [[1, 2], [3, 4]]
+  g[1][0] + g[0][1]
+
+proc cube*(): int {.def.} =
+  var c = [[[1, 2], [3, 4]], [[5, 6], [7, 8]]]
+  c[1][0][1] = 60
+  c[1][0][1] + c[0][1][0]
+
+const gridTable = [[1.5, 2.5], [3.5, 4.5]]
+proc fromGridTable*(i, j: int): float {.def.} = gridTable[i][j]
+
+proc gridRows*(): seq[int] {.def.} =
+  for r in [[1, 2], [3, 4]]:
+    for x in r: result.add x

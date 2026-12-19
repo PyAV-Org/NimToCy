@@ -227,3 +227,26 @@ proc defaulted*(xs: seq[int] = @[]; ys: seq[int] = @[4, 5]): (int, int) {.def.} 
 proc unsignedText(): PyStr {.def.} =
   let bs: seq[byte] = @[1'u8, 255]
   $bs & " " & $(@[65535'u16]) & " " & $(@[4294967295'u32])
+
+# `mitems` and `mpairs`: the loop's variable is the item itself.
+type MPt = object
+  x, y: int
+
+proc bumpAll(s: var seq[int]; n: int) =
+  for x in s.mitems: x += n
+
+proc bumped*(n: int): seq[int] {.def.} =
+  var s = @[1, 2, 3]
+  for x in s.mitems: x += n
+  bumpAll(s, 100)   # (a `var` parameter's)
+  s
+
+proc paired*(): seq[int] {.def.} =
+  var s = @[1, 2, 3]
+  for i, x in s.mpairs: x = x * 10 + i
+  s
+
+proc movedPoints*(): seq[int] {.def.} =
+  var ps = @[MPt(x: 1, y: 2), MPt(x: 3, y: 4)]
+  for p in ps.mitems: p.x = p.x + p.y
+  for p in ps: result.add p.x

@@ -61,3 +61,7 @@ g = m.marked(1000); next(g); del g   # (dropped between yields: its seq freed)
 assert m.defaulted() == (1, 7) and m.defaulted() == (1, 7)
 assert m.defaulted([1, 2], [3]) == (3, 4)
 assert m.unsignedText() == "@[1, 255] @[65535] @[4294967295]", m.unsignedText()
+
+assert m.bumped(1) == [102, 103, 104]
+assert m.paired() == [10, 21, 32]
+assert m.movedPoints() == [3, 7]

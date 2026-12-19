@@ -581,6 +581,13 @@ const classValues = {"PyObject": "PyBaseObject_Type", "PyInt": "PyLong_Type",
   ## checked exactly (see `builtinOf`)
 
 proc oaName(e: var Emitter; t: PType; n: PNode): string
+proc seqOfArrays(e: var Emitter; t: PType; n: PNode) =
+  ## A seq of arrays is an error: C can't assign an array, as a seq's item
+  ## would be (its `add`, its literal, its copy, each read).
+  if isCSeq(t) and not isNStr(t) and
+      seqItem(t).skipTypes({tyGenericInst, tyAlias, tyDistinct}).kind == tyArray:
+    e.fail(n, "a seq of arrays is not done yet")
+
 proc cType(e: var Emitter; t: PType; n: PNode = nil): string =
   ## The C type of `t` (an array's is its item's: see `decl`).
   if t == nil: return "void"
@@ -631,7 +638,9 @@ proc cType(e: var Emitter; t: PType; n: PNode = nil): string =
     (if signed: "int" else: "uint") & $(size * 8) & "_t"
   of tyObject: e.structName(t, n)
   of tyTuple: e.tupleName(t, n)
-  of tySequence, tyString: "__ntc_seq"   # (of C values: see runtime.h)
+  of tySequence, tyString:
+    e.seqOfArrays(t, n)
+    "__ntc_seq"   # (of C values: see runtime.h)
   of tyProc:
     if t.callConv == ccClosure: return "PyObject *"
     # (a C function's pointer: a typedef of its signature, made once)
@@ -1638,6 +1647,7 @@ proc seqVar(e: var Emitter): string =
   e.fn.seqTmps.incl result
 
 proc itemSize(e: var Emitter; t: PType; n: PNode): string =
+  e.seqOfArrays(t, n)
   if isNStr(t): "1" else: "sizeof(" & e.cType(seqItem(t), n) & ")"
 
 proc seqArg(n: PNode): PNode =
@@ -4842,8 +4852,19 @@ proc exprRaw(e: var Emitter; n: PNode): string =
       return e.packTuple(vals, n)
     # (an array's items: a compound literal, which C copies from; so too a
     # constant seq's, as Nim made it at compile time)
+    proc item(e: var Emitter; it: PNode): string =
+      # (an array item of an array, `[[1, 2], [3, 4]]`: its own braces, as
+      # C initializes a row; a compound literal there would be a pointer)
+      let k = it.skipConv
+      if k.kind == nkBracket and k.typ != nil and
+          k.typ.skipTypes({tyGenericInst, tyAlias}).kind == tyArray and
+          not isPyItem(k.typ.skipTypes({tyGenericInst, tyAlias}).elementType):
+        var inner: seq[string]
+        for x in k: inner.add e.item(x)
+        "{" & inner.join(", ") & "}"
+      else: e.expr(it)
     var items: seq[string]
-    for it in n: items.add e.expr(it)
+    for it in n: items.add e.item(it)
     if a.kind == tySequence:
       if n.len == 0: e.fail(n, "an empty constant seq is not done yet")
       return "((" & e.decl(a.elementType, "", n).strip & " [" & $n.len & "]){" &
@@ -5085,6 +5106,7 @@ proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
     else: e.cursorInto(name, s.typ, value)
     return
   if isCSeq(s.typ):
+    e.seqOfArrays(s.typ, n)
     # (declared first, as the function's objects are, and freed as it ends;
     # its result is returned)
     # (a generator's: its frame's, freed with it)
@@ -5779,13 +5801,21 @@ proc pyLoopPattern(e: var Emitter; src: PNode; pats: seq[PNode]; body, n: PNode)
   e.ln "}"
   e.ln "Py_CLEAR(" & iter & ");"
 
+proc itemPtr(e: var Emitter; item: PType; name: string; n: PNode): string =
+  ## A pointer to an array's item, declared: `T *p`, or of an item that is
+  ## an array itself, `T (*p)[n]`.
+  if item.skipTypes({tyGenericInst, tyAlias}).kind == tyArray:
+    e.decl(item, "(*" & name & ")", n)
+  else: e.decl(item, "*" & name, n)
+
+
 proc seqLoop(e: var Emitter; src: PNode; iv, xv: PSym; body, n: PNode) =
   ## `for x in s` or `for i, x in s` of a seq of C values: as many as it
   ## has as the loop starts, each item read as Nim's `[]` reads it, checked
-  ## against the length it has then.
-  if xv.typ.kind == tyVar:
-    e.fail(n, "`mitems` and `mpairs` of a seq are not done yet")
+  ## against the length it has then. Of `mitems` or `mpairs`, `x` is the
+  ## item itself, a pointer to it in the seq's items.
   let st = seqArg(src).typ
+  e.seqOfArrays(st, n)
   let ct = e.cType(seqItem(st), n)
   # (the function's, which a generator's frame keeps between its yields)
   let (p, k, len) = (e.cVar("__ntc_seq *"), e.cVar("Py_ssize_t"), e.cVar("Py_ssize_t"))
@@ -5812,6 +5842,8 @@ proc seqLoop(e: var Emitter; src: PNode; iv, xv: PSym; body, n: PNode) =
     let copy = e.tmp
     e.ln e.hoist(ct & " " & copy, item)
     e.ln e.hoist(ct & " *" & e.localName(xv), "&" & copy)
+  elif xv.typ.kind == tyVar:
+    e.ln e.hoist(e.itemPtr(seqItem(st), e.localName(xv), n), "&" & item)
   else:
     e.ln e.hoist(e.decl(xv.typ, e.localName(xv), n), item)
   dec e.fn.ind
@@ -5844,13 +5876,6 @@ proc oaLoop(e: var Emitter; src: PNode; iv, xv: PSym; body, n: PNode) =
   dec e.fn.ind
   e.body(body)
   e.ln "}"
-
-proc itemPtr(e: var Emitter; item: PType; name: string; n: PNode): string =
-  ## A pointer to an array's item, declared: `T *p`, or of an item that is
-  ## an array itself, `T (*p)[n]`.
-  if item.skipTypes({tyGenericInst, tyAlias}).kind == tyArray:
-    e.decl(item, "(*" & name & ")", n)
-  else: e.decl(item, "*" & name, n)
 
 proc arrayOf(e: var Emitter; a: PNode): string =
   ## An array to loop over, as a pointer to its first item (of `mitems`'s
@@ -8031,6 +8056,22 @@ proc holdsPy(t: PType): bool =
     fields(s.n)
   else: false
 
+const libGenerics = ["sum", "prod", "cumsummed", "max", "min", "find",
+                     "count", "reversed", "deduplicate"]
+  ## Generic procs of Nim's library that nimc compiles from their own Nim,
+  ## as instances of the module's: `sum(s)` of a seq of C values. (Others
+  ## of the library are Python's, or C that nimc writes itself.)
+
+proc libGeneric(e: Emitter; g: PSym): bool =
+  ## Whether `g` is one of `libGenerics`, as Nim's library has it: of a
+  ## body, and no magic.
+  var m = g.owner
+  while m != nil and m.kind != skModule: m = m.owner
+  g.name.s in libGenerics and g.magic == mNone and m != nil and
+    m.name.s in ["system", "math", "sequtils", "algorithm"] and
+    e.homeFile(g) notin e.run.modules and
+    g.ast != nil and g.ast.len > bodyPos and g.ast[bodyPos].kind != nkEmpty
+
 proc findInstances(e: var Emitter; roots: seq[PNode]) =
   ## The instances of the run's generic procs that the module uses, in
   ## code of its own and in those instances, each a static function of its
@@ -8049,7 +8090,8 @@ proc findInstances(e: var Emitter; roots: seq[PNode]) =
       let s = n.sym
       let g = genericOf(s)
       if g != nil and s.id notin seen and not fromCy(g) and
-          e.homeFile(g) in e.run.modules and stubOf(e.homeFile(g)).len == 0 and
+          (e.homeFile(g) in e.run.modules or e.libGeneric(g)) and
+          stubOf(e.homeFile(g)).len == 0 and
           not (g.name.s == "contains" and g.typ.n.len == 3 and
                g.typ.n[1].sym.name.s == "a" and g.typ.n[2].sym.name.s == "b" and
                isPy(g.typ.n[1].typ)):
@@ -8064,12 +8106,17 @@ proc findInstances(e: var Emitter; roots: seq[PNode]) =
         for i in 1 ..< s.typ.n.len: py = py or holdsPy(s.typ.n[i].typ)
         for t in e.run.instArgs.getOrDefault(s.id):
           py = py or holdsPy(t)
-          if bad.len == 0 and not cValueArg(t):
+          if bad.len == 0 and not cValueArg(t) and
+              not (e.libGeneric(g) and isCSeq(t) and not isNStr(t)):
+            # (a seq of C values passes to one of Nim's library, `find`'s
+            # `a`, as to any of the module's procs)
             bad = "a generic proc of `" & typeToString(t) &
               "`, not a C value, is not done yet"
         if py: bad = "a generic proc of Python objects is not done yet"
         if bad.len > 0:
-          e.instanceErrors.add (n, bad)
+          # (one of Nim's library: what nimc writes for it otherwise, as
+          # Python's `max(a, b)` of objects)
+          if not e.libGeneric(g): e.instanceErrors.add (n, bad)
           return
         e.instances.add s
         e.instanceIds.incl s.id

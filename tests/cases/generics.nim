@@ -2,6 +2,8 @@
 ## of type arguments it is called with, inferred or explicit, and nimc
 ## writes each instance the module uses as a C function of its own.
 
+import std/[math, sequtils, algorithm]
+
 type
   Pt = object
     x, y: int32
@@ -161,3 +163,14 @@ let started = twice(4) + int(halfOf(5'u32))
 proc nested*(k: int): int {.def.} =
   proc inner(x: int): int = twice(x) + k
   inner(10) + started
+
+# Generic procs of Nim's library, compiled from its own Nim as the
+# module's instances: of a seq, an array, an openArray of C values.
+proc libSeq*(): seq[int] {.def.} =
+  let s = @[3, 9, 1, 9]
+  @[sum(s), prod(s), max(s), min(s), s.find(9), s.find(7), s.count(9),
+    cumsummed(s)[2], s.reversed[0], s.deduplicate.len]
+
+proc libArray*(): seq[float] {.def.} =
+  let a = [1.5, 2.5, 0.5]
+  @[sum(a), max(a), min(a), float(a.find(2.5)), max(a.toOpenArray(1, 2))]

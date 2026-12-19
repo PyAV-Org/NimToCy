@@ -15,3 +15,8 @@ assert x.atLeast(5, -1) is True and x.atLeast(0, 3) is False
 assert x.smaller(-1, 200) is True and x.smaller(300, 200) is False
 assert x.isGreen(1) is True and x.isGreen(-1) is False
 print("exprs ok")
+
+assert x.grid() == 5
+assert x.cube() == 63
+assert x.fromGridTable(1, 0) == 3.5
+assert x.gridRows() == [1, 2, 3, 4]

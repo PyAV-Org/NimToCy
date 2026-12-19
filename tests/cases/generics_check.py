@@ -30,3 +30,6 @@ if c.endswith(".c") and os.path.exists(c):
         assert "_packedRow__u%d(" % bits in src, bits
         n = src.count("uint%d_t *__restrict v_" % bits)
         assert n == 10, (bits, n)   # (5 parameters, declared and defined)
+
+assert m.libSeq() == [22, 243, 9, 1, 1, -1, 2, 13, 9, 3], m.libSeq()
+assert m.libArray() == [4.5, 2.5, 0.5, 1.0, 2.5], m.libArray()
