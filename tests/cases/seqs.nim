@@ -332,7 +332,7 @@ proc bagModule*(): int {.def.} =
   modBag.items.len
 
 # A module's seq: its items the module's while it is loaded; a `seq` of
-# strings, Python's list, starts empty
+# strings too, its strings its own
 var tally: seq[int]
 var seeded = @[3, 1, 2]
 let fixedSeq = @[10, 20, 30]

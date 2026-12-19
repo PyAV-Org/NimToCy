@@ -114,7 +114,7 @@ proc toPy(s: string): PyStr {.def.} =
 
 proc lenBoth(s: string): (int, int) {.def.} = (len(s), len(PyStr(s)))
 
-# In Python's containers: each item converted as it crosses
+# A seq of them, Nim's, a list of strs to Python
 proc inList(xs: seq[string]): seq[string] {.def.} =
   var r: seq[string] = @[]
   for x in xs:

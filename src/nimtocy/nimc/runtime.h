@@ -2134,69 +2134,119 @@ static PyObject *__ntc_mv_object(const __ntc_memview *v) {
 /* As Nim's: its length and a pointer to its capacity, which the items
    follow, NULL while it has none (two words, as `sizeof(seq[T])` is). A
    seq is a value: each variable owns its items, which nimc frees as the
-   function that has it ends (a parameter's are its caller's). */
+   function that has it ends (a parameter's are its caller's). Its block
+   keeps its items' size too, `__NTC_OWNS` of items that are seqs or
+   strings of its own, which it frees and copies with it. */
 typedef union {
-  Py_ssize_t cap;
+  struct { Py_ssize_t cap; size_t isz; } h;
   long long __align_ll; double __align_d; void *__align_p;   /* (its items' alignment) */
 } __ntc_seqp;
 typedef struct { Py_ssize_t len; __ntc_seqp *p; } __ntc_seq;
 
+/* An item size of seqs (Nim's `seq[string]`, `seq[seq[T]]`), each owned. */
+#define __NTC_OWNS ((size_t)1 << (sizeof(size_t) * 8 - 1))
+#define __NTC_SEQS (sizeof(__ntc_seq) | __NTC_OWNS)
+#define __NTC_ISZ(isz) ((isz) & ~__NTC_OWNS)
+
 /* Its items, after the capacity. Room for one more is kept, zeroed after
    the last: a string's NUL, which makes `cstring(s)` free. */
 #define __NTC_ITEMS(T, s) ((T *)((char *)(s).p + sizeof(__ntc_seqp)))
-#define __NTC_CAP(s) ((s).p ? (s).p->cap : 0)
+#define __NTC_CAP(s) ((s).p ? (s).p->h.cap : 0)
 #define __NTC_END(s, isz) \
-  do { if ((s).p) memset(__NTC_ITEMS(char, s) + (size_t)(s).len * (isz), 0, (isz)); } while (0)
+  do { if ((s).p) memset(__NTC_ITEMS(char, s) + (size_t)(s).len * __NTC_ISZ(isz), 0, \
+                         __NTC_ISZ(isz)); } while (0)
 
+static void __ntc_seq_free(__ntc_seq *s);
+/* Items `a ..< b` of `s` freed, of seqs it owns. */
+static void __ntc_seq_drop(__ntc_seq *s, Py_ssize_t a, Py_ssize_t b) {
+  Py_ssize_t i;
+  if (!s->p || !(s->p->h.isz & __NTC_OWNS)) return;
+  for (i = a; i < b; i++) __ntc_seq_free(&__NTC_ITEMS(__ntc_seq, *s)[i]);
+}
 static void __ntc_seq_free(__ntc_seq *s) {
+  __ntc_seq_drop(s, 0, s->len);
   PyMem_Free(s->p);
   s->p = NULL; s->len = 0;
 }
 /* `dst` takes `src`'s items over (what it held is freed); `src` is empty. */
 static void __ntc_seq_move(__ntc_seq *dst, __ntc_seq *src) {
-  __ntc_seqp *old;
+  __ntc_seq old;
   if (dst == src) return;
-  old = dst->p;
+  old = *dst;
   *dst = *src;
   src->p = NULL; src->len = 0;
-  PyMem_Free(old);
+  __ntc_seq_free(&old);
 }
 static int __ntc_seq_reserve(__ntc_seq *s, Py_ssize_t need, size_t isz) {
   Py_ssize_t cap = __NTC_CAP(*s);
+  size_t sz = __NTC_ISZ(isz);
   __ntc_seqp *p;
   if (need <= cap) return 0;
   cap = cap > PY_SSIZE_T_MAX / 2 ? need : cap * 2;
   if (cap < need) cap = need;
   if (cap < 4) cap = 4;
-  if ((size_t)cap >= ((size_t)PY_SSIZE_T_MAX - sizeof(__ntc_seqp)) / isz) {
+  if ((size_t)cap >= ((size_t)PY_SSIZE_T_MAX - sizeof(__ntc_seqp)) / sz) {
     PyErr_NoMemory();
     return -1;
   }
-  p = (__ntc_seqp *)PyMem_Realloc(s->p, sizeof(__ntc_seqp) + (size_t)(cap + 1) * isz);
+  p = (__ntc_seqp *)PyMem_Realloc(s->p, sizeof(__ntc_seqp) + (size_t)(cap + 1) * sz);
   if (!p) { PyErr_NoMemory(); return -1; }
-  p->cap = cap;
+  p->h.cap = cap; p->h.isz = isz;
   s->p = p;
-  memset(__NTC_ITEMS(char, *s) + (size_t)s->len * isz, 0, isz);
+  /* (past the last, zeroed: of seqs, all, each one that holds none) */
+  memset(__NTC_ITEMS(char, *s) + (size_t)s->len * sz, 0,
+         (isz & __NTC_OWNS) ? (size_t)(cap + 1 - s->len) * sz : sz);
   return 0;
 }
 /* `dst` becomes `n` zeroed items (what it held is freed). */
 static int __ntc_seq_new(__ntc_seq *dst, Py_ssize_t n, size_t isz) {
-  __ntc_seqp *p = NULL;
+  __ntc_seq r = {0};
+  size_t sz = __NTC_ISZ(isz);
   if (n < 0) {
     PyErr_Format(PyExc_ValueError, "a seq's length is %zd", n);
     return -1;
   }
   if (n) {
-    if ((size_t)n >= ((size_t)PY_SSIZE_T_MAX - sizeof(__ntc_seqp)) / isz) {
+    if ((size_t)n >= ((size_t)PY_SSIZE_T_MAX - sizeof(__ntc_seqp)) / sz) {
       PyErr_NoMemory();
       return -1;
     }
-    p = (__ntc_seqp *)PyMem_Calloc(1, sizeof(__ntc_seqp) + (size_t)(n + 1) * isz);
-    if (!p) { PyErr_NoMemory(); return -1; }
-    p->cap = n;
+    r.p = (__ntc_seqp *)PyMem_Calloc(1, sizeof(__ntc_seqp) + (size_t)(n + 1) * sz);
+    if (!r.p) { PyErr_NoMemory(); return -1; }
+    r.p->h.cap = n; r.p->h.isz = isz;
+    r.len = n;
   }
-  PyMem_Free(dst->p);
-  dst->p = p; dst->len = n;
+  __ntc_seq_move(dst, &r);
+  return 0;
+}
+/* `n` items at `src` put at `dst`, zeroed: copies of them, each a seq of
+   its own where they are seqs (`isz` of `__NTC_OWNS`). */
+static int __ntc_seq_copyto(void *dst, const void *src, Py_ssize_t n, size_t isz);
+/* `*dst`, whatever it held (not freed), a copy of `src`, whose items'
+   size it keeps. */
+static int __ntc_seq_dup(__ntc_seq *dst, __ntc_seq src) {
+  size_t isz = src.p ? src.p->h.isz : 1;
+  dst->p = NULL; dst->len = 0;
+  if (!src.len) return 0;
+  if (__ntc_seq_new(dst, src.len, isz) < 0) return -1;
+  if (__ntc_seq_copyto(__NTC_ITEMS(char, *dst), __NTC_ITEMS(char, src), src.len, isz) < 0) {
+    __ntc_seq_free(dst);
+    return -1;
+  }
+  return 0;
+}
+static int __ntc_seq_copyto(void *dst, const void *src, Py_ssize_t n, size_t isz) {
+  Py_ssize_t i;
+  if (!n) return 0;
+  if (!(isz & __NTC_OWNS)) {
+    memcpy(dst, src, (size_t)n * isz);
+    return 0;
+  }
+  for (i = 0; i < n; i++)
+    if (__ntc_seq_dup((__ntc_seq *)dst + i, ((const __ntc_seq *)src)[i]) < 0) {
+      while (i--) __ntc_seq_free((__ntc_seq *)dst + i);
+      return -1;
+    }
   return 0;
 }
 /* `dst` becomes a copy of `src`'s items, which may be its own: in the
@@ -2204,25 +2254,30 @@ static int __ntc_seq_new(__ntc_seq *dst, Py_ssize_t n, size_t isz) {
 static int __ntc_seq_assign(__ntc_seq *dst, __ntc_seq src, size_t isz) {
   __ntc_seq r = {0};
   if (dst->p == src.p && dst->len == src.len) return 0;
-  if (dst->p != src.p && src.len <= __NTC_CAP(*dst)) {
+  if (!(isz & __NTC_OWNS) && dst->p != src.p && src.len <= __NTC_CAP(*dst)) {
     if (src.len) memcpy(__NTC_ITEMS(char, *dst), __NTC_ITEMS(char, src), (size_t)src.len * isz);
     dst->len = src.len;
     __NTC_END(*dst, isz);
     return 0;
   }
   if (__ntc_seq_new(&r, src.len, isz) < 0) return -1;
-  if (src.len) memcpy(__NTC_ITEMS(char, r), __NTC_ITEMS(char, src), (size_t)src.len * isz);
+  if (__ntc_seq_copyto(__NTC_ITEMS(char, r), __NTC_ITEMS(char, src), src.len, isz) < 0) {
+    __ntc_seq_free(&r);
+    return -1;
+  }
   __ntc_seq_move(dst, &r);
   return 0;
 }
 static int __ntc_seq_setlen(__ntc_seq *s, Py_ssize_t n, size_t isz) {
+  size_t sz = __NTC_ISZ(isz);
   if (n < 0) {
     PyErr_Format(PyExc_ValueError, "a seq's length is %zd", n);
     return -1;
   }
   if (__ntc_seq_reserve(s, n, isz) < 0) return -1;
-  if (n > s->len)
-    memset(__NTC_ITEMS(char, *s) + (size_t)s->len * isz, 0, (size_t)(n - s->len) * isz);
+  if (n < s->len) __ntc_seq_drop(s, n, s->len);
+  if (n > s->len && s->p)
+    memset(__NTC_ITEMS(char, *s) + (size_t)s->len * sz, 0, (size_t)(n - s->len) * sz);
   s->len = n;
   __NTC_END(*s, isz);
   return 0;
@@ -2230,21 +2285,26 @@ static int __ntc_seq_setlen(__ntc_seq *s, Py_ssize_t n, size_t isz) {
 /* `s` with `o`'s items after its own (`o` may be `s` itself). */
 static int __ntc_seq_extend(__ntc_seq *s, __ntc_seq o, size_t isz) {
   Py_ssize_t at = s->len;
+  size_t sz = __NTC_ISZ(isz);
   int self = o.p == s->p;
   if (!o.len) return 0;
   if (__ntc_seq_reserve(s, at + o.len, isz) < 0) return -1;
-  memcpy(__NTC_ITEMS(char, *s) + (size_t)at * isz,
-    self ? __NTC_ITEMS(char, *s) : __NTC_ITEMS(char, o), (size_t)o.len * isz);
+  if (__ntc_seq_copyto(__NTC_ITEMS(char, *s) + (size_t)at * sz,
+        self ? __NTC_ITEMS(char, *s) : __NTC_ITEMS(char, o), o.len, isz) < 0) return -1;
   s->len = at + o.len;
   __NTC_END(*s, isz);
   return 0;
 }
 static int __ntc_seq_cat(__ntc_seq *dst, __ntc_seq a, __ntc_seq b, size_t isz) {
   __ntc_seq r = {0};
+  size_t sz = __NTC_ISZ(isz);
   if (__ntc_seq_new(&r, a.len + b.len, isz) < 0) return -1;
-  if (a.len) memcpy(__NTC_ITEMS(char, r), __NTC_ITEMS(char, a), (size_t)a.len * isz);
-  if (b.len)
-    memcpy(__NTC_ITEMS(char, r) + (size_t)a.len * isz, __NTC_ITEMS(char, b), (size_t)b.len * isz);
+  if (__ntc_seq_copyto(__NTC_ITEMS(char, r), __NTC_ITEMS(char, a), a.len, isz) < 0 ||
+      __ntc_seq_copyto(__NTC_ITEMS(char, r) + (size_t)a.len * sz, __NTC_ITEMS(char, b), b.len,
+        isz) < 0) {
+    __ntc_seq_free(&r);   /* (each item a copy, or none) */
+    return -1;
+  }
   __ntc_seq_move(dst, &r);
   return 0;
 }
@@ -2257,8 +2317,11 @@ static int __ntc_seq_slice(__ntc_seq *dst, __ntc_seq s, Py_ssize_t a, Py_ssize_t
     return -1;
   }
   if (__ntc_seq_new(&r, b - a, isz) < 0) return -1;
-  if (b > a)
-    memcpy(__NTC_ITEMS(char, r), __NTC_ITEMS(char, s) + (size_t)a * isz, (size_t)(b - a) * isz);
+  if (__ntc_seq_copyto(__NTC_ITEMS(char, r), __NTC_ITEMS(char, s) + (size_t)a * __NTC_ISZ(isz),
+        b - a, isz) < 0) {
+    __ntc_seq_free(&r);
+    return -1;
+  }
   __ntc_seq_move(dst, &r);
   return 0;
 }
@@ -2285,7 +2348,11 @@ static int __ntc_seq_of(__ntc_seq *dst, const void *p, Py_ssize_t n, Py_ssize_t 
     return -1;
   }
   if (__ntc_seq_new(&r, b - a, isz) < 0) return -1;
-  if (b > a) memcpy(__NTC_ITEMS(char, r), (const char *)p + (size_t)a * isz, (size_t)(b - a) * isz);
+  if (__ntc_seq_copyto(__NTC_ITEMS(char, r), (const char *)p + (size_t)a * __NTC_ISZ(isz),
+        b - a, isz) < 0) {
+    __ntc_seq_free(&r);
+    return -1;
+  }
   __ntc_seq_move(dst, &r);
   return 0;
 }
@@ -2327,7 +2394,7 @@ static Py_ssize_t __ntc_seq_pop(__ntc_seq *s) {
 /* A literal: a seq that no one owns, never freed (a variable that holds
    one has a copy). */
 #define __NTC_STRLIT(name, n, text) \
-  static struct { __ntc_seqp h; char d[(n) + 1]; } name = {{n}, text}
+  static struct { __ntc_seqp h; char d[(n) + 1]; } name = {{{n, 1}}, text}
 #define __NTC_LIT(name, n) ((__ntc_seq){n, &name.h})
 #define __NTC_CSTR(s) ((s).p ? __NTC_ITEMS(char, s) : (char *)"")
 
@@ -2335,6 +2402,41 @@ static Py_ssize_t __ntc_seq_pop(__ntc_seq *s) {
    decodes is the lone surrogate U+DC80 + it. */
 static PyObject *__ntc_nstr_box(__ntc_seq s) {
   return PyUnicode_DecodeUTF8(__NTC_CSTR(s), s.len, "surrogateescape");
+}
+/* `s` as Nim's `addQuoted` writes it, in `$` of a seq: in quotes, an
+   ASCII byte escaped as `addEscapedChar` escapes it. */
+static PyObject *__ntc_nstr_quoted(__ntc_seq s) {
+  static const char hex[] = "0123456789ABCDEF";
+  const unsigned char *p = (const unsigned char *)__NTC_CSTR(s);
+  Py_ssize_t i, n = 0;
+  char *b, *q;
+  PyObject *r;
+  if (s.len > (PY_SSIZE_T_MAX - 2) / 4) return PyErr_NoMemory();
+  b = (char *)PyMem_Malloc((size_t)s.len * 4 + 2);
+  if (!b) return PyErr_NoMemory();
+  q = b;
+  *q++ = '"';
+  for (i = 0; i < s.len; i++) {
+    unsigned char c = p[i];
+    const char *e = NULL;
+    switch (c) {
+      case '\a': e = "\\a"; break;   case '\b': e = "\\b"; break;
+      case '\t': e = "\\t"; break;   case '\n': e = "\\n"; break;
+      case '\v': e = "\\v"; break;   case '\f': e = "\\f"; break;
+      case '\r': e = "\\r"; break;   case 27: e = "\\e"; break;
+      case '\\': e = "\\\\"; break;  case '\'': e = "\\'"; break;
+      case '"': e = "\\\""; break;
+      default: break;
+    }
+    if (e) { *q++ = e[0]; *q++ = e[1]; }
+    else if (c < 32 || c == 127) { *q++ = '\\'; *q++ = 'x'; *q++ = hex[c >> 4]; *q++ = hex[c & 15]; }
+    else *q++ = (char)c;
+  }
+  *q++ = '"';
+  n = q - b;
+  r = PyUnicode_DecodeUTF8(b, n, "surrogateescape");
+  PyMem_Free(b);
+  return r;
 }
 /* `*out` becomes the UTF-8 bytes of the str `o` (its lone surrogates of
    "surrogateescape" the bytes they stand for): a TypeError of another
@@ -2418,6 +2520,53 @@ static int __ntc_nstr_adds(__ntc_seq *s, const char *p, Py_ssize_t n) {
   __NTC_ITEMS(char, *s)[s->len] = 0;
   return 0;
 }
+/* strutils' `join(a, sep)` of the `n` strings at `a`: `*dst` their bytes,
+   `sep`'s between each two. */
+static int __ntc_nstr_join(__ntc_seq *dst, const __ntc_seq *a, Py_ssize_t n, __ntc_seq sep) {
+  __ntc_seq r = {0};
+  Py_ssize_t i, total = 0;
+  for (i = 0; i < n; i++) {
+    Py_ssize_t k = a[i].len + (i ? sep.len : 0);
+    if (k > PY_SSIZE_T_MAX - 1 - total) { PyErr_NoMemory(); return -1; }
+    total += k;
+  }
+  if (total && __ntc_seq_reserve(&r, total, 1) < 0) return -1;
+  for (i = 0; i < n; i++) {
+    if (i) __ntc_nstr_adds(&r, __NTC_CSTR(sep), sep.len);   /* (room reserved) */
+    __ntc_nstr_adds(&r, __NTC_CSTR(a[i]), a[i].len);
+  }
+  __ntc_seq_move(dst, &r);
+  return 0;
+}
+/* strutils' `split(s, sep, maxsplit)`: `*dst` the strings between each two
+   separators, of `mask` a byte in it (of a char, or a set of them), else
+   `sep`'s bytes (an empty one none: `s` unsplit), at most `maxsplit` of
+   them unless it is negative. */
+static int __ntc_nstr_split(__ntc_seq *dst, __ntc_seq s, __ntc_seq sep,
+                            const unsigned char *mask, Py_ssize_t maxsplit) {
+  __ntc_seq r = {0};
+  const char *p = __NTC_CSTR(s), *q = __NTC_CSTR(sep);
+  Py_ssize_t last = 0, first, splits = maxsplit;
+  Py_ssize_t seplen = mask ? 1 : (sep.len ? sep.len : 1);
+  while (last <= s.len) {
+    first = last;
+    while (last < s.len && !(mask ? mask[(unsigned char)p[last]] :
+             sep.len && s.len - last >= sep.len && !memcmp(p + last, q, (size_t)sep.len)))
+      last++;
+    if (splits == 0) last = s.len;
+    if (__ntc_seq_reserve(&r, r.len + 1, __NTC_SEQS) < 0 ||
+        __ntc_nstr_of(&__NTC_ITEMS(__ntc_seq, r)[r.len], p + first, last - first) < 0) {
+      __ntc_seq_free(&r);
+      return -1;
+    }
+    r.len++;
+    if (splits == 0) break;
+    splits--;
+    last += seplen;
+  }
+  __ntc_seq_move(dst, &r);
+  return 0;
+}
 /* strutils' `toUpperAscii` and `toLowerAscii` of a string: a copy, of
    only its ASCII letters changed. */
 static int __ntc_nstr_ascii(__ntc_seq *out, __ntc_seq s, int upper) {
@@ -2467,6 +2616,15 @@ static int __ntc_nstr_ll(__ntc_seq *out, long long v) {
 static int __ntc_nstr_ull(__ntc_seq *out, unsigned long long v) {
   char b[32];
   return __ntc_nstr_of(out, b, snprintf(b, sizeof b, "%llu", v));
+}
+/* `addInt(s, v)`: `s` with `v`'s digits after it. */
+static int __ntc_nstr_addll(__ntc_seq *s, long long v) {
+  char b[32];
+  return __ntc_nstr_adds(s, b, snprintf(b, sizeof b, "%lld", v));
+}
+static int __ntc_nstr_addull(__ntc_seq *s, unsigned long long v) {
+  char b[32];
+  return __ntc_nstr_adds(s, b, snprintf(b, sizeof b, "%llu", v));
 }
 
 
