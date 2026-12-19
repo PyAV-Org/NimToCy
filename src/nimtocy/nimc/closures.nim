@@ -55,6 +55,9 @@ proc findClosures(e: var Emitter; procs: seq[PSym]) =
       if d.kind notin {nkProcDef, nkFuncDef, nkLambda, nkDo} or d[namePos].kind != nkSym:
         e.fail(d, "a nested " & $d.kind & " is not done yet")
       let n = d[namePos].sym
+      if sfImportc in n.flags:
+        e.addHeader(n)   # (C's function, declared where it is used: its header's)
+        continue
       var inner: seq[PNode]
       routineDefs(n.ast[bodyPos], inner)
       if inner.len > 0: e.fail(inner[0], "a closure in a closure is not done yet")
