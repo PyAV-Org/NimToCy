@@ -948,6 +948,9 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
       if f.holds: L.add "  " & p & "->" & fieldName(f) & " = Py_NewRef(Py_None);"
     L.add "  }"
     if c.cinit != nil:
+      # (of no arguments at all, which Python never passes: Nim's `new(C)`,
+      # which runs no `=cinit`, of this class nor of its bases)
+      if not vec: L.add "  if (!a) return o;"
       let w = e.procName(c.cinit).replace("__ntc_f_", "__ntc_w_")
       # (one that takes `self` alone leaves the arguments to `=init`)
       let takes = c.cinit.typ.n.len > 2

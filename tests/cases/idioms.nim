@@ -562,3 +562,44 @@ proc withEmpty*(n: int): PyObject {.def.} =
   ## (a tuple with an empty one in it, as a `=reduce`'s `(Class, ())`)
   let t = (n, ())
   t
+
+# `new(C)`, Nim's: no `=cinit`, of the class or its bases, and no `=init`,
+# so a class can guard its Python constructor and still be made here
+type Guarded* = ref object of RootObj
+  n* {.readonly.}: int
+  o* {.readonly.}: PyObject
+  s* {.readonly.}: string
+
+proc `=cinit`(self: Guarded) =
+  raise RuntimeError("cannot make a Guarded")
+
+type GuardedSub* = ref object of Guarded
+  m* {.readonly.}: int
+
+proc `=cinit`(self: GuardedSub, x: int) =
+  self.m = x
+
+proc `=init`(self: GuardedSub, x: int) =
+  self.m += 100
+
+proc guarded*(n: int): Guarded {.def.} =
+  result = new(Guarded)
+  result.n = n
+
+proc guardedSub*(): GuardedSub {.def.} =
+  result = new(GuardedSub)
+  result.m += 1
+
+# a cast of a struct: to its own type, no C cast (which ISO C has not, and
+# MSVC refuses); to another of its size, its bytes
+type
+  PairA = object
+    x, y: int32
+  PairB = object
+    lo, hi: int32
+
+proc structCasts*(a, b: int32): (int32, int32) {.def.} =
+  let p = PairA(x: a, y: b)
+  let same = cast[PairA](p)
+  let other = cast[PairB](same)
+  (other.lo, other.hi)

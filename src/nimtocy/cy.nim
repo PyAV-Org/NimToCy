@@ -1293,6 +1293,9 @@ template `.`*[T](c: PyClassOf[T]; field: untyped): untyped =
 template `.()`*[T](c: PyClassOf[T]; field: untyped;
                    args: varargs[untyped]): T = pyAs(T, pyOp(2, c, field, args))
 proc pyClassItem*[T](c: PyClassOf[T]; key: auto): PyDyn {.capi: "PyObject_GetItem(#1, #2)".} = discard
+proc new*[T](c: PyClassOf[T]): T {.capi: "__ntc_nim_new(#1)".} = discard
+  ## `new(C)`, Nim's: an instance of the class with its fields zero (`nil`,
+  ## `0`, `None`), of no `=cinit` and no `=init`, as Python's `C()` runs.
   ## `C[key]`, Python's subscription of a class (its `__class_getitem__`).
 template `[]`*[T](c: PyClassOf[T]; key: typed): T = pyAs(T, pyClassItem(c, key))
 # (A class that is any Python object, as one imported from Python is, gives

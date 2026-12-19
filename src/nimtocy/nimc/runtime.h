@@ -3005,6 +3005,13 @@ __NTC_SHARED PyObject *__ntc_base_new(PyTypeObject *base, PyTypeObject *t, PyObj
   return ((newfunc)PyType_GetSlot(base, Py_tp_new))(t, args, kwds);
 }
 
+/* `new(C)`, Nim's: the class's tp_new of no arguments at all (not even an
+   empty tuple), which makes the object and runs no `=cinit` (see
+   `classDef`) */
+static PyObject *__ntc_nim_new(PyObject *t) {
+  return ((newfunc)PyType_GetSlot((PyTypeObject *)t, Py_tp_new))((PyTypeObject *)t, NULL, NULL);
+}
+
 __NTC_SHARED void __ntc_base_dealloc(PyTypeObject *base, PyObject *o) {
   PyTypeObject *tp = Py_TYPE(o);
   if (base == &PyBaseObject_Type) {

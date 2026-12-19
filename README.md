@@ -182,6 +182,7 @@ Not supported yet: `mitems` and `mpairs` of a `seq`, a `seq` field or a module's
 | `proc f(...): T {.def.}` | `T` converted to Python on return, when it is a C type |
 | `proc x(self: C): T {.def, property.}` with a doc comment | The docstring ends with `:type: T`, as Python sees `T` (`int`, `float`, `bool`, `str \| None`, a class name), unless the comment has its own `:type:` line or `T` is `auto`, `PyObject` or a pointer. A hand-written `:type:` may be more specific, but it is an error for it to disagree with `T` about `None`. |
 | ``proc `=init`(self: C, ...)``, ``proc `=cinit`(self: C, ...)`` | `__init__`, and the C-level constructor that runs when the object is made, before `__init__` (neither is a Nim hook, but they are named like one). `` super().`=init`(args) `` calls the base's `__init__`. |
+| `new(C)` | Nim's `new`: the object with its fields zero (`nil`, `0`, `None`), running no `=cinit` (its own or its bases') and no `=init`. A class whose `=cinit` raises can be made this way by its module, and not from Python. |
 | ``proc `=destroy`(self: C)`` | The class's destructor; see [Destructors and the GC](#destructors-and-the-gc) |
 | ``proc `=del`(self: C)`` | An error on a class (a `ref object`): free resources in `=destroy` instead. On a `{.pyclass.}` it is `__del__`; with a key, `` `=del`(self, key) `` is `__delitem__`. |
 | `result` | Declared with Nim's zero value (`0`, `NULL`, an empty list/dict/set/string, else `None`) and returned at the end. |

@@ -1375,7 +1375,19 @@ proc castTo(e: var Emitter; t: PType; c: string; n: PNode): string =
   # conversions of one are to its own type)
   if t != nil and t.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind == tyTuple:
     return c
-  "((" & e.cType(t, n) & ")(" & c & "))"
+  let ct = e.cType(t, n)
+  if t != nil and t.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind == tyObject and
+      n.kind in {nkConv, nkHiddenStdConv, nkHiddenSubConv, nkCast} and
+      n[^1].typ != nil and not isPy(t):
+    # (nor of a struct or union, a C type of fields, which ISO C and MSVC
+    # hold too: of its own type, none; of another's, its bytes, through
+    # a variable of it)
+    let src = n[^1].typ.skipTypes({tyVar, tyLent, tySink})
+    if e.cType(src, n) == ct: return c
+    let v = e.cVar(e.cType(src, n))
+    e.ln v & " = " & c & ";"
+    return "(*(" & ct & " *)&" & v & ")"
+  "((" & ct & ")(" & c & "))"
 
 proc isUnsigned(t: PType): bool =
   t.skipTypes(abstractRange).kind in {tyUInt .. tyUInt64, tyChar}

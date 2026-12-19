@@ -223,3 +223,14 @@ assert failure(idioms.present, None) == ("missing None",)
 idioms.setTicks(5)
 assert idioms.ticked() == 7 and idioms.ticks == 7
 assert idioms.withEmpty(3) == (3, ())
+_g = idioms.guarded(3)
+assert (_g.n, _g.o, _g.s) == (3, None, ""), (_g.n, _g.o, _g.s)
+_g = idioms.guardedSub()
+assert type(_g) is idioms.GuardedSub and (_g.n, _g.m, _g.o) == (0, 1, None)
+for _f in (lambda: idioms.Guarded(), lambda: idioms.GuardedSub(5)):
+    try:
+        _f()
+        raise AssertionError("made")
+    except RuntimeError as _e:
+        assert str(_e) == "cannot make a Guarded", _e
+assert idioms.structCasts(4, 9) == (4, 9)
