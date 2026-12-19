@@ -85,7 +85,7 @@ proc main() =
   if res.code != 0 or typed.graph == nil: quit 1
   # Each file's Python module: its name in its package (the folders of
   # `__init__` files above it).
-  let run = Run()
+  let run = Run(pyStrType: typed.pyStrType)
   # (Cython's directives, as nimtocy takes them, that change C)
   for d in directives:
     let parts = d.split('=', 1)

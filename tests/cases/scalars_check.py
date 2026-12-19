@@ -62,7 +62,8 @@ assert r[3] == -2.0 + 2.0 and abs(r[4] - 2.0) < 1e-6
 assert s.rounded(2.5) == (3.0, 2.5) and s.rounded(-2.5) == (-3.0, -2.5)
 assert s.rounded(2.675) == (3.0, 2.68) and s.rounded(0.5)[0] == 1.0
 assert s.chars(65, 66) == (65, True, "ABBzB")
-assert s.chars(200, 66) == (200, False, "\xc8B\xc9zB")
+assert s.chars(200, 66) == (200, False, "\udcc8B\udcc9zB")
+assert s.chars(200, 66)[2].encode("utf-8", "surrogateescape") == b"\xc8B\xc9zB"
 g = s.glyph(200)
 assert g.c == 200
 g.c = 255

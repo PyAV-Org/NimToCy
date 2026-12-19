@@ -99,3 +99,10 @@ proc parsed*(typed: Typed; file, text: string): PNode =
   ## changed since), as Nim parses it: its top-level statements, which a
   ## check does not keep typed.
   parseString(text, typed.graph.cache, typed.conf, file.absolutePath)
+
+proc pyStrType*(typed: Typed): PType =
+  ## cytypes' `PyStr`, Python's str (nil if no module imports it).
+  for m in typed.graph.ifaces:
+    if m.module != nil and m.module.name.s == "cytypes":
+      for s in orderedInterface(typed.graph, m.module, hidden = true):
+        if s.kind == skType and s.name.s == "PyStr": return s.typ

@@ -195,7 +195,7 @@ block nimcStep:
     "idioms", "classes", "blocks", "literals", "forms", "gaps", "narrow",
     "features", "fastpaths", "enumsets", "asciicase", "algorithms", "compiletime", "seqs",
     "cursors", "objtuples", "varparams", "calldefaults", "exprs", "decls",
-    "leeway"]
+    "leeway", "nimstrings"]
   const nimcGroups = [@["mods_base", "mods_use"], @["ring_a", "ring_b"],
     @["shapes", "tiles", "shapes_use"], @["cnums", "cnums_use"],
     @["ways", "ways_use"]]

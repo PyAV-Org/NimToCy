@@ -535,8 +535,8 @@ proc firstItem*(t: PyObject): PyObject {.def.} =
 # `doAssert`'s message that is computed
 proc objDiv*(y: PyObject): PyObject {.def.} = 10 div y
 proc objMod*(y: PyObject): PyObject {.def.} = 10 mod y
-proc addChr*(s: string; n: int): string {.def.} = s & chr(n)
-proc ordAt*(s: string; i: int): int {.def.} = ord(s[i])
+proc addChr*(s: PyStr; n: int): PyStr {.def.} = s & chr(n)
+proc ordAt*(s: PyStr; i: int): int {.def.} = ord(s[i])
 
 proc pairsSwapped*(xs: PyObject): PyObject {.def.} =
   var r = PyList()

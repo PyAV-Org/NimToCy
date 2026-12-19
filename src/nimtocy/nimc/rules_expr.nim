@@ -108,6 +108,7 @@ proc xrPyName(t: PType): string =
         of "PyTuple", "PyTupleOf": "tuple"
         of "PySet", "PySetOf": "set"
         of "PyBytes": "bytes"
+        of "PyStr": "str"
         of "PyByteArray", "Bytearray": "bytearray"
         of "PyInt": "int"
         of "PyFloat": "float"
