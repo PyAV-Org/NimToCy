@@ -376,7 +376,7 @@ static PyObject *__ntc_str_ull(unsigned long long u, int neg) {
   ? __ntc_str_ull(0ULL - (unsigned long long)(long long)(x), 1) \
   : __ntc_str_ull((unsigned long long)(x), 0))
 
-static int __ntc_as_ll(PyObject *o, size_t size, long long *out, const char *tname) {
+__NTC_SHARED int __ntc_as_ll(PyObject *o, size_t size, long long *out, const char *tname) {
   long long v;
   int overflow = 0;
   /* (a float is refused here, with Python's TypeError: only __index__ is
@@ -395,7 +395,7 @@ static int __ntc_as_ll(PyObject *o, size_t size, long long *out, const char *tna
   return 0;
 }
 
-static int __ntc_as_ull(PyObject *o, size_t size, unsigned long long *out, const char *tname) {
+__NTC_SHARED int __ntc_as_ull(PyObject *o, size_t size, unsigned long long *out, const char *tname) {
   unsigned long long v;
   PyObject *idx;
   idx = PyNumber_Index(o);   /* (a float is refused here) */
@@ -642,20 +642,23 @@ static void __ntc_unbound(const char *name) {
     "cannot access local variable '%s' where it is not associated with a value", name);
 }
 
-/* One more traceback entry: `func`, at `line` of the module's .py. As
-   Cython has it in the limited API: a code object of `_getframe()` at that
-   line, named for the function (made once), whose frame is the entry */
-static void __ntc_traceback(const char *func, int line) {
+/* One more traceback entry: `func`, at `line` of the module's .py
+   (`filename`), its code objects cached in `cache` and its frames made in
+   `globals`. As Cython has it in the limited API: a code object of
+   `_getframe()` at that line, named for the function (made once), whose
+   frame is the entry. (One copy for all the modules: see `__ntc_traceback`.) */
+__NTC_SHARED void __ntc_traceback_in(const char *filename, PyObject *cache, PyObject *globals,
+                                     const char *func, int line) {
   PyObject *exc, *key = NULL, *code = NULL, *frame = NULL;
   exc = PyErr_GetRaisedException();
   if (!exc) return;
   /* (by its line alone, as Cython's: a line of the .py is one function's) */
   key = PyLong_FromLong(line);
   if (!key) goto done;
-  if (PyDict_GetItemRef(__ntc_tb_cache, key, &code) < 0) goto done;
+  if (PyDict_GetItemRef(cache, key, &code) < 0) goto done;
   if (!code) {
     PyObject *raw, *replace, *kw;
-    raw = Py_CompileString("_getframe()", __ntc_filename, Py_eval_input);
+    raw = Py_CompileString("_getframe()", filename, Py_eval_input);
     if (!raw) goto done;
     replace = PyObject_GetAttrString(raw, "replace");
     kw = Py_BuildValue("{s:i,s:s,s:s}", "co_firstlineno", line, "co_name", func,
@@ -663,15 +666,19 @@ static void __ntc_traceback(const char *func, int line) {
     if (replace && kw) code = PyObject_Call(replace, __ntc_empty_tuple, kw);
     Py_XDECREF(replace); Py_XDECREF(kw); Py_DECREF(raw);
     if (!code) goto done;
-    if (PyDict_SetItem(__ntc_tb_cache, key, code) < 0) goto done;
+    if (PyDict_SetItem(cache, key, code) < 0) goto done;
   }
-  if (__ntc_tb_globals) frame = PyEval_EvalCode(code, __ntc_tb_globals, __ntc_tb_globals);
+  if (globals) frame = PyEval_EvalCode(code, globals, globals);
 done:
   Py_XDECREF(key); Py_XDECREF(code);
   PyErr_Clear();
   PyErr_SetRaisedException(exc);
   if (frame && frame != Py_None) PyTraceBack_Here((PyFrameObject *)frame);
   Py_XDECREF(frame);
+}
+/* That of the module's: its .py, cache and globals. */
+static void __ntc_traceback(const char *func, int line) {
+  __ntc_traceback_in(__ntc_filename, __ntc_tb_cache, __ntc_tb_globals, func, line);
 }
 
 __NTC_SHARED void __ntc_unraisable(const char *func) {
@@ -889,7 +896,7 @@ fail:
 }
 
 /* fn(self, *args, **kwds), for a slot that is given a tuple and a dict */
-static PyObject *__ntc_call_td(__ntc_fastfn fn, PyObject *self, PyObject *args, PyObject *kwds) {
+__NTC_SHARED PyObject *__ntc_call_td(__ntc_fastfn fn, PyObject *self, PyObject *args, PyObject *kwds) {
   Py_ssize_t n = args ? PyTuple_Size(args) : 0, nk = kwds ? PyDict_Size(kwds) : 0, i;
   PyObject *small[8], **argv = small, *kwnames = NULL, *r = NULL;
   if (n + nk > 8) {
@@ -2251,7 +2258,7 @@ static int __ntc_seq_copyto(void *dst, const void *src, Py_ssize_t n, size_t isz
 }
 /* `dst` becomes a copy of `src`'s items, which may be its own: in the
    memory it has, where that holds them, as Nim's. */
-static int __ntc_seq_assign(__ntc_seq *dst, __ntc_seq src, size_t isz) {
+__NTC_SHARED int __ntc_seq_assign(__ntc_seq *dst, __ntc_seq src, size_t isz) {
   __ntc_seq r = {0};
   if (dst->p == src.p && dst->len == src.len) return 0;
   if (!(isz & __NTC_OWNS) && dst->p != src.p && src.len <= __NTC_CAP(*dst)) {
@@ -3342,7 +3349,7 @@ static PyObject *__ntc_class_annotations(PyObject *ns) {
 
 /* The start of a `class` statement: its metaclass, its namespace, and the
    bases as they are after __mro_entries__. kwds may be NULL. */
-static int __ntc_class_prepare(PyObject *name, PyObject *qualname, PyObject *bases, PyObject *kwds,
+__NTC_SHARED int __ntc_class_prepare(PyObject *name, PyObject *qualname, PyObject *bases, PyObject *kwds,
     PyObject **meta, PyObject **ns, PyObject **resolved, PyObject **kwds_out) {
   PyObject *types = PyImport_ImportModule("types"), *r = NULL;
   *meta = *ns = *resolved = *kwds_out = NULL;
