@@ -5,6 +5,7 @@ import std/[os, strutils, tables, sets, algorithm, sequtils]
 import compiler/[ast, options, renderer, types, msgs, int128, lineinfos]
 import ../check
 import ./stdfuncs
+from ./platforms import libModules
 
 const runtimeH = staticRead("runtime.h")
 
@@ -141,6 +142,10 @@ type
     instanceIds: HashSet[int]   ## (theirs, by symbol id)
     instanceErrors: seq[(PNode, string)]
       ## the uses of instances that nimc writes no C of, and why
+    libUse: Table[int, (PNode, PSym)]
+      ## of a proc of Nim's library that it compiles (see `libProc`), the
+      ## module's use that it is for: its call, and the proc it calls
+    libRoot: (PNode, PSym)   ## that of the proc being written, if any
     headers: seq[string]
     protos, bodies: seq[string]
     exports: seq[(string, string)]   ## (each name, and its row of the table)
@@ -216,18 +221,43 @@ proc homeFile(e: Emitter; s: PSym): string =
     return absolutePath(e.lines[path][line - 1][0])
   path
 
+proc where(e: Emitter; n: PNode): string =
+  ## `file(line, col) `, of the source, where `n` is.
+  if n == nil: return ""
+  let path = toFullPath(e.conf, n.info.fileIndex)
+  let line = n.info.line.int
+  result = toFileLineCol(e.conf, n.info) & " "
+  if path in e.lines and line in 1 .. e.lines[path].len:
+    let (f, l) = e.lines[path][line - 1]
+    # (the column in the source's line: the checker's copy of it may have
+    # more, `discard nimtocySole; ` before a proc's first statement; of a
+    # column in what both lines begin or end with, the source's)
+    var col = n.info.col.int
+    let copy = if path in e.sources and line <= e.sources[path].len: e.sources[path][line - 1]
+               else: ""
+    let src = try: readFile(f).splitLines[l - 1] except CatchableError: copy
+    if copy != src and copy.len > 0:
+      var pre = 0
+      while pre < min(copy.len, src.len) and copy[pre] == src[pre]: inc pre
+      var suf = 0
+      while suf < min(copy.len, src.len) - pre and
+          copy[copy.len - 1 - suf] == src[src.len - 1 - suf]: inc suf
+      if col >= pre and col >= copy.len - suf: col -= copy.len - src.len
+    result = f & "(" & $l & ", " & $(col + 1) & ") "
+
 proc fail(e: Emitter; n: PNode; msg: string) {.noreturn.} =
   when compileOption("stacktrace"):
     if existsEnv("NIMC_TRACE"): stderr.writeLine getStackTrace()
-  var where = ""
-  if n != nil:
-    let path = toFullPath(e.conf, n.info.fileIndex)
-    let line = n.info.line.int
-    where = toFileLineCol(e.conf, n.info) & " "
-    if path in e.lines and line in 1 .. e.lines[path].len:
-      let (f, l) = e.lines[path][line - 1]
-      where = f & "(" & $l & ", " & $(n.info.col.int + 1) & ") "
-  raise newException(NimcError, where & "Error: nimc: " & msg)
+  let (use, lib) = e.libRoot
+  if use != nil and n != nil and toFullPath(e.conf, n.info.fileIndex) notin e.lines:
+    # (in a proc of Nim's library that nimc compiles: at the module's use
+    # of it, with where in Nim's it is)
+    var m = lib.owner
+    while m != nil and m.kind != skModule: m = m.owner
+    raise newException(NimcError, e.where(use) & "Error: nimc: Nim's `" &
+      lib.name.s & "` (of " & m.name.s & ") can't be compiled yet: " & msg &
+      " (at " & e.where(n).strip.extractFilename & ")")
+  raise newException(NimcError, e.where(n) & "Error: nimc: " & msg)
 
 proc cstr(s: string): string =
   result = "\""
@@ -354,6 +384,13 @@ proc addHeader(e: var Emitter; s: PSym) =
   if s.annex != nil and s.annex.path != nil and
       s.annex.path.kind in {nkStrLit .. nkTripleStrLit}:
     h = s.annex.path.strVal
+    if s.annex.kind == libDynamic:
+      # (`dynlib: "kernel32"`, Windows' own library, which C links: the
+      # functions are `<windows.h>`'s; any other is no header)
+      let lib = h.toLowerAscii.replace(".dll", "")
+      h = if lib in ["kernel32", "user32", "advapi32", "ws2_32", "shell32",
+                     "ole32", "ntdll", "bcrypt"]: "<windows.h>"
+          else: ""
   else: h = e.pushedHeader(s)
   if h.len == 0: return
   let inc = if h[0] in {'"', '<'}: h else: "\"" & h & "\""
@@ -404,6 +441,9 @@ proc tupleName(e: var Emitter; t: PType; n: PNode): string =
 
 proc stubOf(file: string): string
 proc mirrorGlobal(e: var Emitter; s: PSym; n: PNode)
+proc moduleOf(s: PSym): PSym =
+  result = s.owner
+  while result != nil and result.kind != skModule: result = result.owner
 proc structName(e: var Emitter; t: PType; n: PNode): string =
   ## The C struct of an object, defined (after its fields' types) the first
   ## time it is asked for.
@@ -421,7 +461,11 @@ proc structName(e: var Emitter; t: PType; n: PNode): string =
   # (by its own module's name: one that another module's procs take or
   # give is the same type there, by name too, as their signatures say)
   let home = if t.sym != nil: e.homeFile(t.sym) else: ""
-  let owner = if home in e.run.modules: e.run.modules[home] else: e.modName
+  let lib = if t.sym != nil: moduleOf(t.sym) else: nil
+  let owner = if home in e.run.modules: e.run.modules[home]
+              elif lib != nil and lib.name.s in libModules: "std." & lib.name.s
+                # (one of Nim's library's, which each module defines alike)
+              else: e.modName
   var name = "__ntc_t_" & mangle(owner) & "_" &
     mangle(if t.sym != nil: t.sym.name.s else: "anon" & $id)
   if toSeq(e.typeNames.values).contains(name):
@@ -927,9 +971,17 @@ proc typeTag(conf: ConfigRef; t: PType): string =
   else:
     if s.sym != nil: mangle(s.sym.name.s) else: mangle(typeToString(s))
 
+proc signature(e: var Emitter; s: PSym; name: string; names = true): string
 proc procName(e: var Emitter; s: PSym): string =
   if sfImportc in s.flags:
     e.addHeader(s)   # (C's, which its header declares)
+    if s.annex != nil and s.annex.kind == libDynamic:
+      # (a `dynlib` one, which no header of Nim's declares: called as Nim
+      # declares it, `var uint64` a `uint64_t *` where Windows' is a
+      # `LARGE_INTEGER *`)
+      let conv = if s.typ.callConv == ccStdCall: "__stdcall " else: ""
+      return "((" & e.signature(s, "(" & conv & "*)", names = false) & ")" &
+        s.loc.snippet & ")"
     return s.loc.snippet
   if s.id in e.procNames: return e.procNames[s.id]
   result = "__ntc_f_" & mangle(e.modName) & "_" & mangle(s.name.s)
@@ -1633,7 +1685,6 @@ proc fromSystem(s: PSym): bool =
   while m != nil and m.kind != skModule: m = m.owner
   m != nil and m.name.s == "system"
 
-proc signature(e: var Emitter; s: PSym; name: string; names = true): string
 proc hasPragma(s: PSym; names: openArray[string]): bool
 
 proc importedModule(e: var Emitter; name: string): string
@@ -7517,6 +7568,7 @@ proc overrideCheck(e: var Emitter; s: PSym) =
 proc emitProc(e: var Emitter; s: PSym) =
   e.fn = Fn(scopes: @[@[]], errLabel: "__ntc_Lerr", sym: s)
   if s.ast != nil and s.ast.len > bodyPos: deletedLocals(s.ast[bodyPos], e.fn.deleted)
+  e.libRoot = e.libUse.getOrDefault(s.id)   # (see `fail`)
   let name = e.procName(s)
   e.envNames(s)   # (before the signature, which names a shared parameter)
   let sig = e.signature(s, name)
@@ -8217,10 +8269,19 @@ proc libGeneric(e: Emitter; g: PSym): bool =
   ## body, and no magic.
   var m = g.owner
   while m != nil and m.kind != skModule: m = m.owner
-  g.name.s in libGenerics and g.magic == mNone and m != nil and
-    m.name.s in ["system", "math", "sequtils", "algorithm"] and
+  g.magic == mNone and m != nil and
+    (g.name.s in libGenerics and m.name.s in ["system", "math", "sequtils", "algorithm"] or
+     m.name.s in libModules) and
     e.homeFile(g) notin e.run.modules and
     g.ast != nil and g.ast.len > bodyPos and g.ast[bodyPos].kind != nkEmpty
+
+proc libProc(e: Emitter; s: PSym): bool =
+  ## Whether `s` is a proc of `libModules`, of a body, not generic.
+  let m = moduleOf(s)
+  s.kind in {skProc, skFunc} and m != nil and m.name.s in libModules and
+    s.magic == mNone and sfImportc notin s.flags and
+    e.homeFile(s) notin e.run.modules and not s.isGenericRoutine and
+    s.ast != nil and s.ast.len > bodyPos and s.ast[bodyPos].kind != nkEmpty
 
 proc findInstances(e: var Emitter; roots: seq[PNode]) =
   ## The instances of the run's generic procs that the module uses, in
@@ -8228,12 +8289,13 @@ proc findInstances(e: var Emitter; roots: seq[PNode]) =
   ## own here (as Nim makes them for each module): `instances`. What one of
   ## another module's uses there that the module does not export, it
   ## exports for it (see `shared`).
-  var work: seq[(PNode, bool)]   # (and whether it is an instance's)
-  for n in roots: work.add (n, false)
+  var work: seq[(PNode, bool, int)]
+    # (and whether it is an instance's, and of which proc of Nim's library)
+  for n in roots: work.add (n, false, 0)
   var seen: HashSet[int]
   var at = 0   # (in the order they are found)
-  proc walk(e: var Emitter; n: PNode; inst: bool; work: var seq[(PNode, bool)];
-            seen: var HashSet[int]) =
+  proc walk(e: var Emitter; n: PNode; inst: bool; work: var seq[(PNode, bool, int)];
+            seen: var HashSet[int]; lib: int) =
     if n == nil: return
     case n.kind
     of nkSym:
@@ -8270,7 +8332,18 @@ proc findInstances(e: var Emitter; roots: seq[PNode]) =
           return
         e.instances.add s
         e.instanceIds.incl s.id
-        if s.ast != nil and s.ast.len > bodyPos: work.add (s.ast[bodyPos], true)
+        var src = lib
+        if e.libGeneric(g):
+          e.libUse[s.id] = if lib == 0: (n, g) else: e.libUse[lib]
+          src = s.id
+        if s.ast != nil and s.ast.len > bodyPos: work.add (s.ast[bodyPos], true, src)
+      elif g == nil and s.id notin seen and e.libProc(s):
+        # (one of `libModules`': the module's own, as an instance is)
+        seen.incl s.id
+        e.instances.add s
+        e.instanceIds.incl s.id
+        e.libUse[s.id] = if lib == 0: (n, s) else: e.libUse[lib]
+        work.add (s.ast[bodyPos], true, s.id)
       elif inst and s.kind in {skProc, skFunc, skVar, skLet} and g == nil and
           sfExported notin s.flags and sfImportc notin s.flags and
           (s.kind in {skProc, skFunc} or sfGlobal in s.flags) and
@@ -8279,12 +8352,12 @@ proc findInstances(e: var Emitter; roots: seq[PNode]) =
         e.run.shared.incl s.id   # (another module's, which an instance uses)
     of nkTemplateDef, nkMacroDef: discard
     of nkProcDef, nkFuncDef, nkIteratorDef, nkMethodDef, nkConverterDef:
-      if n[genericParamsPos].kind == nkEmpty: e.walk(n[bodyPos], inst, work, seen)
+      if n[genericParamsPos].kind == nkEmpty: e.walk(n[bodyPos], inst, work, seen, lib)
     else:
-      for i in 0 ..< n.safeLen: e.walk(n[i], inst, work, seen)
+      for i in 0 ..< n.safeLen: e.walk(n[i], inst, work, seen, lib)
   while at < work.len:
     inc at
-    e.walk(work[at - 1][0], work[at - 1][1], work, seen)
+    e.walk(work[at - 1][0], work[at - 1][1], work, seen, work[at - 1][2])
 
 proc prepare*(run: Run; conf: ConfigRef; module: PSym; symbols: seq[PSym];
               modName, ownFile: string;

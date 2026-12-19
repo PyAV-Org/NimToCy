@@ -1,0 +1,1 @@
+lib_unsupported.nim(7, 3) Error: nimc: Nim's `$` (of times) can't be compiled yet: Nim's `newSeq` (of system) has no C yet (at times.nim(810, 29))

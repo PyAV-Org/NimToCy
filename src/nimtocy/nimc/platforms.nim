@@ -6,6 +6,12 @@
 
 import std/[strutils, sequtils]
 
+const libModules* = ["monotimes", "times"]
+  ## Modules of Nim's library whose procs, generic or not, nimc compiles
+  ## from their Nim, as the module's own, where it uses them (see emit.nim's
+  ## `libProc`). Each tests the system: a module that imports one is each
+  ## system's.
+
 const targets* = ["windows", "macosx", "linux"]
   ## The systems, as Nim's `--os` names them: Linux's C is every other
   ## Unix's too.
@@ -35,6 +41,17 @@ proc dependsOnSystem*(text: string): bool =
         (at == 0 or text[at - 1] notin IdentChars):
       return true
     at = text.find("defined(", at + 1)
+  for line in text.splitLines:
+    # (an import of one of `libModules`)
+    let l = line.strip
+    if not (l.startsWith("import ") or l.startsWith("from ")): continue
+    for m in libModules:
+      var k = l.find(m)
+      while k >= 0:
+        if (k == 0 or l[k - 1] notin IdentChars) and
+            (k + m.len >= l.len or l[k + m.len] notin IdentChars):
+          return true
+        k = l.find(m, k + 1)
   at = text.find("hostOS")
   while at >= 0:
     if (at == 0 or text[at - 1] notin IdentChars) and
