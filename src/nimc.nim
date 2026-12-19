@@ -116,10 +116,25 @@ proc main() =
     if m == nil: quit "nimc: Nim typed no module of " & f
     var syms: seq[PSym]
     var seen: HashSet[int]
+    # (the Python modules the file imports, `import py/m`: the checker
+    # declares each once for a cycle, in the first file that imports it,
+    # and each file that imports it has its own)
+    var pyModules: HashSet[string]
+    for line in rewritePyImports(res.texts[absolutePath(f)])[0].splitLines:
+      let at = line.find(" = pyImport(")
+      if line.strip.startsWith("let ") and at > 0:
+        pyModules.incl line[0 ..< at].strip["let ".len .. ^1].strip(chars = {'*', ' '})
+    var cycle: HashSet[int]   # (the module of the file's cycle, if any)
+    for s in cycleSyms:
+      if s.owner != nil and typed.homeFile(res.lines, s) == absolutePath(f):
+        cycle.incl s.owner.id
     for s in typed.symbols(m) & cycleSyms:
       # (the module of a cycle's file exports the cycle's: its own are
       # those from its file)
-      if s.id notin seen and typed.homeFile(res.lines, s) == absolutePath(f):
+      if s.id in seen: continue
+      if typed.homeFile(res.lines, s) == absolutePath(f) or
+          s.kind == skLet and s.name.s in pyModules and isPyModule(s) and
+          s.owner != nil and s.owner.id in cycle:
         seen.incl s.id
         syms.add s
     if getEnv("NIMC_DUMP").len > 0:

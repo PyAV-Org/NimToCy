@@ -1872,12 +1872,30 @@ fail:
   return NULL;
 }
 
+/* Whether `module` is still being imported: one of an import cycle, which
+   imported this one as it started. */
+static int __ntc_initializing(PyObject *module) {
+  PyObject *exc = PyErr_GetRaisedException();
+  PyObject *spec = PyObject_GetAttrString(module, "__spec__"), *v = NULL;
+  int r = 0;
+  if (spec) v = PyObject_GetAttrString(spec, "_initializing");
+  if (v) r = PyObject_IsTrue(v) == 1;
+  Py_XDECREF(spec);
+  Py_XDECREF(v);
+  PyErr_Clear();
+  PyErr_SetRaisedException(exc);
+  return r;
+}
+
 /* The classes of other modules that a module uses, as it starts, each by
    its row: its module, imported as its first class is asked for, and
    where the type, the offset of its data and its vtable go. (A row of no
-   class imports its module alone.) */
+   class imports its module alone.) A `lazy` row's class, of a module of
+   an import cycle that has not made it yet, is left for its first use
+   (see `__ntc_lazy_type`). */
 typedef struct {
   const char *name; size_t size; PyObject **type; Py_ssize_t *offset; void **vtable;
+  int lazy;
 } __ntc_tclass;
 typedef struct { PyObject **module; const char *modname; const __ntc_tclass *c; } __ntc_timport;
 __NTC_SHARED int __ntc_import_types(const __ntc_timport *x, Py_ssize_t n) {
@@ -1886,9 +1904,53 @@ __NTC_SHARED int __ntc_import_types(const __ntc_timport *x, Py_ssize_t n) {
     if (!*x->module && !(*x->module = PyImport_ImportModule(x->modname))) return -1;
     if (!c) continue;   /* (its module alone) */
     *c->type = __ntc_import_type(*x->module, c->name, c->size, c->offset, c->vtable);
-    if (!*c->type) return -1;
+    if (!*c->type) {
+      if (c->lazy && PyErr_ExceptionMatches(PyExc_AttributeError) &&
+          __ntc_initializing(*x->module)) {
+        PyErr_Clear();
+        continue;
+      }
+      return -1;
+    }
   }
   return 0;
+}
+
+/* A lazy row's class (see `__ntc_import_types`), as a function first
+   uses it: by then its module has made it. If not (a module of the cycle
+   used it as it started, or the module was built apart and has changed),
+   there is no error to give back where a type is used: Python stops.
+   (Under free threading two threads may both look it up, alike; the
+   offset is written before the type, and each is read for itself.) */
+__NTC_SHARED PyObject *__ntc_lazy_type(PyObject **type, Py_ssize_t *offset, void **vtable,
+                                       const char *modname, const char *name, size_t size) {
+  Py_ssize_t off = 0;
+  void *vt = NULL;
+  PyObject *m = PyImport_ImportModule(modname), *t = NULL;
+  if (m) {
+    t = __ntc_import_type(m, name, size, &off, &vt);
+    Py_DECREF(m);
+  }
+  if (!t) {
+    char msg[300];
+    PyErr_Print();
+    PyOS_snprintf(msg, sizeof(msg), "nimc: %s.%s, of a module of an import cycle, "
+      "is used before that module has made it", modname, name);
+    Py_FatalError(msg);
+  }
+  *offset = off;
+  *vtable = vt;
+  *type = t;
+  return t;
+}
+
+/* Its offset, as `__ntc_lazy_type` finds it. */
+__NTC_SHARED Py_ssize_t __ntc_lazy_off(PyObject **type, Py_ssize_t *offset, void **vtable,
+                                       const char *modname, const char *name, size_t size) {
+  Py_ssize_t off;
+  (void)__ntc_lazy_type(type, &off, vtable, modname, name, size);
+  *offset = off;
+  return off;
 }
 
 static PyObject *__ntc_call1(PyObject *f, PyObject *a) {
