@@ -28,6 +28,45 @@
 #include <math.h>
 #include <limits.h>
 
+/* The stable ABI of 3.12 to 3.14, with the GIL: its headers make
+   `Py_INCREF`, `Py_DECREF`, `Py_XINCREF`, `Py_XDECREF`, `Py_NewRef` and
+   `Py_XNewRef` calls into Python, for a debug build's count of
+   references. Here they are inline again, as the full API has them: an
+   object's count is in the stable ABI there, and 3.12, 3.13 and 3.14 on
+   64 bits alike take one whose low 32 bits are negative, as an int32,
+   for immortal (which neither changes). One that falls to zero is
+   `_Py_Dealloc`'s, as the full API's (which the stable ABI exports for
+   its own macros, python3.dll too). (A debug Python's total of references
+   is then off: only that count.)
+   NIMTOCY_CALL_REFCOUNT keeps the headers' calls. */
+#if defined(Py_LIMITED_API) && !defined(Py_TARGET_ABI3T) && \
+    !defined(Py_GIL_DISABLED) && Py_LIMITED_API + 0 >= 0x030c0000 && \
+    SIZEOF_VOID_P == 8 && !defined(NIMTOCY_CALL_REFCOUNT)
+static inline void __ntc_incref(PyObject *o) {
+  if ((int32_t)o->ob_refcnt >= 0) o->ob_refcnt++;
+}
+static inline void __ntc_decref(PyObject *o) {
+  if ((int32_t)o->ob_refcnt < 0) return;
+  if (--o->ob_refcnt == 0) _Py_Dealloc(o);
+}
+static inline void __ntc_xincref(PyObject *o) { if (o) __ntc_incref(o); }
+static inline void __ntc_xdecref(PyObject *o) { if (o) __ntc_decref(o); }
+static inline PyObject *__ntc_newref(PyObject *o) { __ntc_incref(o); return o; }
+static inline PyObject *__ntc_xnewref(PyObject *o) { __ntc_xincref(o); return o; }
+#undef Py_INCREF
+#undef Py_DECREF
+#undef Py_XINCREF
+#undef Py_XDECREF
+#undef Py_NewRef
+#undef Py_XNewRef
+#define Py_INCREF(o) __ntc_incref((PyObject *)(o))
+#define Py_DECREF(o) __ntc_decref((PyObject *)(o))
+#define Py_XINCREF(o) __ntc_xincref((PyObject *)(o))
+#define Py_XDECREF(o) __ntc_xdecref((PyObject *)(o))
+#define Py_NewRef(o) __ntc_newref((PyObject *)(o))
+#define Py_XNewRef(o) __ntc_xnewref((PyObject *)(o))
+#endif
+
 /* Whether a piece of the API that arrived in CPython `maj.min` is here:
    always, under abi3t (which has 3.15's); by Py_LIMITED_API's own value,
    under the stable ABI of an older version (its headers have nothing
@@ -2645,14 +2684,6 @@ __NTC_SHARED PyObject *__ntc_func_get(PyObject *f, PyObject *obj, PyObject *type
 __NTC_SHARED PyObject *__ntc_func_repr(PyObject *o) {
   return PyUnicode_FromFormat("<function %U at %p>", __NTC_FUNC(o)->qualname, (void *)o);
 }
-#if !__NTC_HAVE_313
-/* `__vectorcalloffset__` (gh-118600) is 3.13's: before it, a function is
-   called through tp_call alone, as __ntc_call_td's args and kwds, which
-   `fn` (a vectorcall already) takes apart the once. */
-static PyObject *__ntc_func_tpcall(PyObject *f, PyObject *args, PyObject *kwds) {
-  return __ntc_call_td(__NTC_FUNC(f)->fn, f, args, kwds);
-}
-#endif
 #if !__NTC_HAVE_314
 /* 3.12's and 3.13's PyType_FromSpec resolve a relative `__dictoffset__`
    wrong for the default tp_getattro: with no instance dict yet, it raises
@@ -2692,28 +2723,21 @@ static PyMemberDef __ntc_func_members[] = {
   {"__dictoffset__", Py_T_PYSSIZET, offsetof(__ntc_func, dict), Py_READONLY | Py_RELATIVE_OFFSET, 0},
 #endif
   {"__weaklistoffset__", Py_T_PYSSIZET, offsetof(__ntc_func, weakrefs), Py_READONLY | Py_RELATIVE_OFFSET, 0},
-#if __NTC_HAVE_313
+  /* (a relative one is 3.13's, gh-118600: before it, made absolute by
+     hand, as `__weaklistoffset__` is; see __ntc_fix_relative_member) */
   {"__vectorcalloffset__", Py_T_PYSSIZET, offsetof(__ntc_func, vc), Py_READONLY | Py_RELATIVE_OFFSET, 0},
-#endif
   {0}};
 static PyType_Slot __ntc_func_slots[] = {
   {Py_tp_traverse, __ntc_func_traverse}, {Py_tp_clear, __ntc_func_clear},
   {Py_tp_dealloc, __ntc_func_dealloc}, {Py_tp_descr_get, __ntc_func_get},
-#if __NTC_HAVE_313
   {Py_tp_call, PyVectorcall_Call},
-#else
-  {Py_tp_call, __ntc_func_tpcall},
-#endif
 #if !__NTC_HAVE_314
   {Py_tp_getattro, __ntc_func_getattro}, {Py_tp_setattro, __ntc_func_setattro},
 #endif
   {Py_tp_repr, __ntc_func_repr},
   {Py_tp_members, __ntc_func_members}, {0, 0}};
 static PyType_Spec __ntc_func_spec = {"nimtocy.function", -(int)sizeof(__ntc_func), 0,
-  Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC
-#if __NTC_HAVE_313
-  | Py_TPFLAGS_HAVE_VECTORCALL
-#endif
+  Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC | Py_TPFLAGS_HAVE_VECTORCALL
   | Py_TPFLAGS_DISALLOW_INSTANTIATION | Py_TPFLAGS_METHOD_DESCRIPTOR, __ntc_func_slots};
 
 /* closure may be NULL; the others are borrowed */
