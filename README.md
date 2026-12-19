@@ -381,8 +381,6 @@ src/nimtocy/nimc/          its front end (Nim's semantic pass) and its C
   rules.nim, rules_*.nim     NimToCy's rules beyond Nim's, on the typed tree
   stdpxd.nim, pxdparse.nim   Cython's libc/ and cpython/ modules, as C declarations
   runtime.h                  the C that every generated file starts with (embedded)
-tools/cy2nim.py            one-time converter: pure-Python-mode Cython (.py + .pxd) -> .nim
-tools/cycompare.py         compares a port's generated .py with the Cython it replaced
 examples/                  codec-context and GIL examples, libav bindings in Nim
 tests/cases/               feature tests (+ *_check.py behavior checks)
 tests/errors/              the errors of NimToCy's rules, as nimc reports them
