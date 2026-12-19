@@ -2309,6 +2309,23 @@ proc seqCall(e: var Emitter; n: PNode; s: PSym): (bool, string) =
       e.chk("__ntc_seq_extend(&" & e.seqLv(n[1]) & ", " & e.seqLv(n[2]) & ", " &
         e.itemSize(st, n) & ") < 0", n)
       return (true, "")
+  of "delete", "del":
+    if onSeq and n.len == 3 and not isNStr(first.typ):
+      # (system's, of an index: Nim's moves, as C's)
+      e.chk("__ntc_seq_" & s.name.s & "(&" & e.seqLv(n[1]) & ", (Py_ssize_t)(" &
+        e.expr(n[2]) & "), " & e.itemSize(first.typ, n) & ") < 0", n)
+      return (true, "")
+  of "insert":
+    if onSeq and n.len == 4 and not isNStr(first.typ) and
+        seqDepth(seqArg(n[2]).typ) < seqDepth(first.typ):
+      # (room made at the index, the item put there: a copy, or taken over)
+      let sv = e.seqLv(n[1])
+      let k = e.cVar("Py_ssize_t")
+      e.ln k & " = (Py_ssize_t)(" & e.expr(n[3]) & ");"
+      e.chk("__ntc_seq_insert(&" & sv & ", " & k & ", " & e.itemSize(first.typ, n) & ") < 0", n)
+      e.putItem("__NTC_ITEMS(" & e.cType(seqItem(first.typ), n) & ", " & sv & ")[" & k & "]",
+        first.typ, n[2])
+      return (true, "")
   of "pop":
     if onSeq and n.len == 2:
       let sv = e.seqLv(n[1])
@@ -2351,6 +2368,90 @@ proc seqCall(e: var Emitter; n: PNode; s: PSym): (bool, string) =
         return (true, if n.typ != nil and n.typ.kind == tyVar: "(&" & at & ")" else: at)
   else: discard
   (false, "")
+
+proc cmpFunc(e: var Emitter; t: PType; n: PNode): string =
+  ## A C function of Nim's `system.cmp` of two items of `t` (by pointers):
+  ## of numbers, chars, bools and enums `0` where they are equal, else `-1`
+  ## where the first is less, else `1`; of Nim strings, their bytes'.
+  let ct = e.cType(t, n)
+  result = "__ntc_cmp_" & mangle(ct)
+  if "cmp " & result in e.helpers: return
+  let k = t.skipTypes(abstractRange + {tyGenericInst, tyAlias})
+  var body: string
+  if isNStr(t):
+    body = "  int c = __ntc_nstr_cmp(*(const __ntc_seq *)a, *(const __ntc_seq *)b);\n" &
+      "  return (c > 0) - (c < 0);"
+  elif k.kind in {tyBool, tyChar, tyInt .. tyUInt64, tyFloat .. tyFloat128, tyEnum}:
+    body = "  " & ct & " x = *(const " & ct & " *)a, y = *(const " & ct & " *)b;\n" &
+      "  return x == y ? 0 : x < y ? -1 : 1;"
+  else: e.fail(n, "std/algorithm of `" & typeToString(t) & "` items is not done yet")
+  e.helpers.incl "cmp " & result
+  e.protos.add "static int " & result & "(const void *a, const void *b);"
+  e.bodies.add "static int " & result & "(const void *a, const void *b) {\n" & body & "\n}"
+
+proc algoCall(e: var Emitter; n: PNode; s: PSym): (bool, string) =
+  ## std/algorithm's procs of C values that compare them as `system.cmp`
+  ## does (none of a `cmp` of the module's): `sort`, `sorted`, `isSorted`,
+  ## `binarySearch`, `lowerBound`, `upperBound`, `reverse` and `reversed`.
+  let params = s.typ.n
+  if params.len < 2 or not isOpenArray(params[1].typ) or isPy(params[1].typ): return
+  for i in 2 ..< params.len:
+    if params[i].typ.skipTypes(abstractVar).kind == tyProc: return   # (a `cmp` given)
+  let item = params[1].typ.skipTypes({tyGenericInst, tyAlias, tyVar, tySink}).elementType
+  if item.skipTypes({tyGenericInst, tyAlias, tyDistinct}).kind in {tyArray, tyTuple, tyObject}:
+    return
+  let o = e.oaOf(n[1])
+  let ct = e.cType(item, n)
+  let sz = "sizeof(" & ct & ")"
+  proc order(e: var Emitter; x: PNode): string =
+    # (Nim's `SortOrder`: Descending 0, Ascending 1; as a factor, -1 or 1)
+    "(2 * (int)(" & e.expr(x) & ") - 1)"
+  proc key(e: var Emitter; x: PNode): string =
+    let k = e.cVar(ct)
+    e.ln k & " = " & e.expr(x) & ";"
+    "&" & k
+  case s.name.s
+  of "sort":
+    if n.len != 3: return
+    e.chk("__ntc_csort(" & o & ".p, " & o & ".len, " & sz & ", " & e.cmpFunc(item, n) & ", " &
+      e.order(n[2]) & ") < 0", n)
+    return (true, "")
+  of "sorted":
+    if n.len != 3 or not isCSeq(n.typ): return
+    let r = e.seqVar
+    e.chk("__ntc_seq_of(&" & r & ", " & o & ".p, " & o & ".len, 0, " & o & ".len, " &
+      e.itemSize(n.typ, n) & ") < 0", n)
+    e.chk("__ntc_csort(__NTC_OAP(" & r & "), " & r & ".len, " & sz & ", " & e.cmpFunc(item, n) &
+      ", " & e.order(n[2]) & ") < 0", n)
+    return (true, r)
+  of "isSorted":
+    if n.len != 3: return
+    return (true, "__ntc_cis_sorted(" & o & ".p, " & o & ".len, " & sz & ", " &
+      e.cmpFunc(item, n) & ", " & e.order(n[2]) & ")")
+  of "binarySearch":
+    if n.len != 3: return
+    return (true, "__ntc_cbsearch(" & o & ".p, " & o & ".len, " & sz & ", " &
+      e.cmpFunc(item, n) & ", " & e.key(n[2]) & ")")
+  of "lowerBound", "upperBound":
+    if n.len != 3: return
+    return (true, "__ntc_cbound(" & o & ".p, " & o & ".len, " & sz & ", " & e.cmpFunc(item, n) &
+      ", " & e.key(n[2]) & ", " & (if s.name.s == "upperBound": "1" else: "0") & ")")
+  of "reverse":
+    if n.len == 2:
+      e.ln "__ntc_creverse(" & o & ".p, " & o & ".len, " & sz & ", 0, " & o & ".len - 1);"
+    elif n.len == 4:
+      e.chk("__ntc_creverse(" & o & ".p, " & o & ".len, " & sz & ", (Py_ssize_t)(" &
+        e.expr(n[2]) & "), (Py_ssize_t)(" & e.expr(n[3]) & ")) < 0", n)
+    else: return
+    return (true, "")
+  of "reversed":
+    if n.len != 2 or not isCSeq(n.typ): return
+    let r = e.seqVar
+    e.chk("__ntc_seq_of(&" & r & ", " & o & ".p, " & o & ".len, 0, " & o & ".len, " &
+      e.itemSize(n.typ, n) & ") < 0", n)
+    e.ln "__ntc_creverse(__NTC_OAP(" & r & "), " & r & ".len, " & sz & ", 0, " & r & ".len - 1);"
+    return (true, r)
+  else: discard
 
 proc strMagic(e: var Emitter; n: PNode; m: TMagic): tuple[done: bool, code: string] =
   ## Nim's magics of its strings, C's (a str's, of cy.nim's, are Python's).
@@ -4521,6 +4622,9 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
       if done: return code
     block:
       let (done, code) = e.seqCall(n, s)
+      if done: return code
+    if m.name.s == "algorithm":
+      let (done, code) = e.algoCall(n, s)
       if done: return code
     if s.name.s == "$" and n.len == 2 and isNStr(n.typ) and not e.objMade(n):
       # (of an integer: its digits, as Nim writes them)
@@ -7401,6 +7505,9 @@ proc touchesPython(n: PNode): bool =
         (n[0].sym.magic == mOpenArrayToSeq or n[0].sym.name.s in ["[]", "[]="] and
          isOpenArray(oaArg(n[1]).typ)):
     return true   # (an openArray's index, a slice's bounds, a copy's memory)
+  if n.kind in nkCallKinds and n.len > 1 and n[0].kind == nkSym and
+      moduleOf(n[0].sym) != nil and moduleOf(n[0].sym).name.s == "algorithm":
+    return true   # (std/algorithm's: a sort's memory, `reverse`'s bounds)
   for i in 0 ..< n.safeLen:
     if touchesPython(n[i]): return true
 
@@ -8461,7 +8568,7 @@ proc holdsPy(t: PType): bool =
   else: false
 
 const libGenerics = ["sum", "prod", "cumsummed", "max", "min", "find",
-                     "count", "reversed", "deduplicate", "floorDiv", "floorMod"]
+                     "count", "deduplicate", "floorDiv", "floorMod"]
   ## Generic procs of Nim's library that nimc compiles from their own Nim,
   ## as instances of the module's: `sum(s)` of a seq of C values. (Others
   ## of the library are Python's, or C that nimc writes itself.)

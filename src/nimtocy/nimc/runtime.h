@@ -2364,6 +2364,145 @@ static Py_ssize_t __ntc_ix(Py_ssize_t i, Py_ssize_t n) {
   else PyErr_Format(PyExc_IndexError, "index %zd not in 0 .. %zd", i, n - 1);
   return -1;
 }
+/* `delete(s, i)`: item `i` out (freed, of seqs), those after it moved
+   down, in order. */
+static int __ntc_seq_delete(__ntc_seq *s, Py_ssize_t i, size_t isz) {
+  size_t sz = __NTC_ISZ(isz);
+  char *p;
+  if (__ntc_ix(i, s->len) < 0) return -1;
+  __ntc_seq_drop(s, i, i + 1);
+  p = __NTC_ITEMS(char, *s);
+  memmove(p + (size_t)i * sz, p + (size_t)(i + 1) * sz, (size_t)(s->len - i - 1) * sz);
+  s->len--;
+  __NTC_END(*s, isz);
+  return 0;
+}
+/* `del(s, i)`: item `i` out (freed, of seqs), the last moved to it. */
+static int __ntc_seq_del(__ntc_seq *s, Py_ssize_t i, size_t isz) {
+  size_t sz = __NTC_ISZ(isz);
+  char *p;
+  if (__ntc_ix(i, s->len) < 0) return -1;
+  __ntc_seq_drop(s, i, i + 1);
+  p = __NTC_ITEMS(char, *s);
+  if (i != s->len - 1) memcpy(p + (size_t)i * sz, p + (size_t)(s->len - 1) * sz, sz);
+  s->len--;
+  __NTC_END(*s, isz);
+  return 0;
+}
+/* `insert(s, x, i)`: room at `i` (`0 .. len`), zeroed, those from it on
+   moved up; the caller puts `x` there. */
+static int __ntc_seq_insert(__ntc_seq *s, Py_ssize_t i, size_t isz) {
+  size_t sz = __NTC_ISZ(isz);
+  char *p;
+  if (i < 0 || i > s->len) {
+    PyErr_Format(PyExc_IndexError, "index %zd not in 0 .. %zd", i, s->len);
+    return -1;
+  }
+  if (__ntc_seq_reserve(s, s->len + 1, isz) < 0) return -1;
+  p = __NTC_ITEMS(char, *s);
+  memmove(p + (size_t)(i + 1) * sz, p + (size_t)i * sz, (size_t)(s->len - i) * sz);
+  memset(p + (size_t)i * sz, 0, sz);
+  s->len++;
+  __NTC_END(*s, isz);
+  return 0;
+}
+/* ---- std/algorithm of C values: of `cmp`, Nim's `system.cmp` of their
+   type (see emit.nim's `cmpFunc`), the items moved as their bytes ---- */
+
+typedef int (*__ntc_ccmpf)(const void *, const void *);
+
+/* `sort(a, order)`: Nim's merge sort, step for step (so the same order of
+   equal items, and of a `cmp` that is no order, NaN's); `order` 1, or -1
+   of Descending. */
+static int __ntc_csort(void *base, Py_ssize_t n, size_t sz, __ntc_ccmpf cmp, int order) {
+  char *a = (char *)base, *b;
+  Py_ssize_t s, m, lo, hi, i, j, k;
+  if (n < 2) return 0;
+  b = (char *)PyMem_Malloc((size_t)(n / 2 + 1) * sz);
+  if (!b) { PyErr_NoMemory(); return -1; }
+  for (s = 1; s < n; s *= 2) {
+    for (m = n - 1 - s; m >= 0; m -= 2 * s) {
+      lo = m - s + 1 > 0 ? m - s + 1 : 0;
+      hi = m + s;
+      /* (`mergeAlt`: nothing to do where the runs are in order) */
+      if (cmp(a + (size_t)m * sz, a + (size_t)(m + 1) * sz) * order <= 0) continue;
+      memcpy(b, a + (size_t)lo * sz, (size_t)(m - lo + 1) * sz);
+      j = m + 1; i = 0; k = lo;
+      while (k < j && j <= hi) {
+        if (cmp(b + (size_t)i * sz, a + (size_t)j * sz) * order <= 0)
+          memcpy(a + (size_t)k * sz, b + (size_t)i++ * sz, sz);
+        else memcpy(a + (size_t)k * sz, a + (size_t)j++ * sz, sz);
+        k++;
+      }
+      if (k < j) memcpy(a + (size_t)k * sz, b + (size_t)i * sz, (size_t)(j - k) * sz);
+    }
+  }
+  PyMem_Free(b);
+  return 0;
+}
+/* `isSorted(a, order)` */
+static int __ntc_cis_sorted(const void *base, Py_ssize_t n, size_t sz, __ntc_ccmpf cmp, int order) {
+  const char *a = (const char *)base;
+  Py_ssize_t i;
+  for (i = 0; i < n - 1; i++)
+    if (cmp(a + (size_t)i * sz, a + (size_t)(i + 1) * sz) * order > 0) return 0;
+  return 1;
+}
+/* `binarySearch(a, key)`, as Nim's finds it: the same index of equal ones. */
+static Py_ssize_t __ntc_cbsearch(const void *base, Py_ssize_t n, size_t sz, __ntc_ccmpf cmp,
+                                const void *key) {
+  const char *a = (const char *)base;
+  Py_ssize_t r = 0, step, i, b, mid;
+  int c;
+  if (n == 0) return -1;
+  if (n == 1) return cmp(a, key) == 0 ? 0 : -1;
+  if ((n & (n - 1)) == 0) {
+    for (step = n >> 1; step > 0; step >>= 1) {
+      i = r | step;
+      c = cmp(a + (size_t)i * sz, key);
+      if (c == 0) return i;
+      if (c < 0) r = i;
+    }
+    return cmp(a + (size_t)r * sz, key) != 0 ? -1 : r;
+  }
+  b = n;
+  while (r < b) {
+    mid = (r + b) >> 1;
+    c = cmp(a + (size_t)mid * sz, key);
+    if (c == 0) return mid;
+    if (c < 0) r = mid + 1; else b = mid;
+  }
+  return r >= n || cmp(a + (size_t)r * sz, key) != 0 ? -1 : r;
+}
+/* `lowerBound(a, key)`, of `upper` `upperBound(a, key)`. */
+static Py_ssize_t __ntc_cbound(const void *base, Py_ssize_t n, size_t sz, __ntc_ccmpf cmp,
+                              const void *key, int upper) {
+  const char *a = (const char *)base;
+  Py_ssize_t r = 0, count = n, step, pos;
+  while (count != 0) {
+    step = count >> 1;
+    pos = r + step;
+    if (cmp(a + (size_t)pos * sz, key) < upper) { r = pos + 1; count -= step + 1; }
+    else count = step;
+  }
+  return r;
+}
+/* `reverse(a, first, last)` of `n` items: those from `first` to `last`. */
+static int __ntc_creverse(void *base, Py_ssize_t n, size_t sz, Py_ssize_t x, Py_ssize_t y) {
+  char *a = (char *)base, t[64];
+  if (x < y && (__ntc_ix(x, n) < 0 || __ntc_ix(y, n) < 0)) return -1;
+  for (; x < y; x++, y--) {
+    size_t off = 0;
+    while (off < sz) {   /* (swapped in parts of `t`) */
+      size_t k = sz - off < sizeof t ? sz - off : sizeof t;
+      memcpy(t, a + (size_t)x * sz + off, k);
+      memcpy(a + (size_t)x * sz + off, a + (size_t)y * sz + off, k);
+      memcpy(a + (size_t)y * sz + off, t, k);
+      off += k;
+    }
+  }
+  return 0;
+}
 /* An item's str or repr for a seq's `$` (of a new reference, which it
    releases). */
 static PyObject *__ntc_seq_str(PyObject *x) {
