@@ -198,7 +198,7 @@ block nimcStep:
     "leeway", "nimstrings"]
   const nimcGroups = [@["mods_base", "mods_use"], @["ring_a", "ring_b"],
     @["shapes", "tiles", "shapes_use"], @["cnums", "cnums_use"],
-    @["ways", "ways_use"]]
+    @["ways", "ways_use"], @["kin_sub", "kin_base", "kin_more"]]
   let nbuild = getTempDir() / "nimtocy_nimc"
   removeDir(nbuild)
   createDir(nbuild / "out")

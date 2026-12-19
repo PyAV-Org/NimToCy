@@ -1180,6 +1180,14 @@ proc pyArith(e: Emitter; n: PNode): string =
 proc isAsciiCase(s: PSym): bool
 proc fromCy(s: PSym): bool
 
+proc isPyModule*(s: PSym): bool =
+  ## Whether `s` is a module's variable of `import py/m`, which the checker
+  ## declares as `let m = pyImport("m")`.
+  s.ast != nil and s.ast.kind == nkIdentDefs and s.kind == skLet and
+    s.ast[^1].kind in nkCallKinds and s.ast[^1].len == 2 and
+    s.ast[^1][0].kind == nkSym and s.ast[^1][0].sym.name.s == "pyImport" and
+    fromCy(s.ast[^1][0].sym) and s.ast[^1][1].kind in {nkStrLit .. nkTripleStrLit}
+
 proc ucs4(e: Emitter; x: PNode): bool =
   ## Whether `x`, a character, is a str's `Py_UCS4`: a variable that holds
   ## one, `s[i]` of a str, or strutils' `toUpperAscii` of one.
@@ -4349,7 +4357,9 @@ proc exprRaw(e: var Emitter; n: PNode): string =
         if stubOf(home).len > 0 and sfImportc notin s.flags:
           return s.name.s   # (a C variable of Cython's own modules: `stderr`)
         if sfImportc notin s.flags and home != e.ownFile and home in e.run.modules and
-            e.pushedHeader(s).len == 0:
+            e.pushedHeader(s).len == 0 and not (isPyModule(s) and s in e.symbols):
+          # (not a Python module that this one imports as well: its own,
+          # though the checker declares it once for an import cycle)
           # (another module's of the run: through the address it exports)
           if s.id notin e.imported:
             let v = "__ntc_iv" & $(e.imported.len + 1) & "_" & mangle(s.name.s)
@@ -7104,7 +7114,7 @@ proc emitProc(e: var Emitter; s: PSym) =
       of tySequence, tyString:
         if isCSeq(e.fn.ret): errValue = "__ntc_seq_free(&" & r & ");"
       else: discard   # (the caller asks Python whether it raised)
-    e.epilogue(fallible, pyMethodName(s), errValue,
+    e.epilogue(fallible, e.sourceName(pyMethodName(s)), errValue,
       if e.fn.ret.isVoid: (if fallible: "__ntc_st" else: "") else: r)
   elif not e.fn.ret.isVoid and (e.fn.lines.len == 0 or
       not e.fn.lines[^1].strip.startsWith("return ")):
@@ -7638,10 +7648,7 @@ proc emitGlobal(e: var Emitter; s: PSym) =
     e.exports.add ("var " & s.name.s, "  {" & cstr("var " & s.name.s) & ", (void *)&" &
       name & ", " & cstr(e.cType(s.typ, s.ast)) & "},")
   e.push
-  if s.ast != nil and s.ast.kind == nkIdentDefs and s.kind == skLet and
-      s.ast[^1].kind in nkCallKinds and s.ast[^1].len == 2 and
-      s.ast[^1][0].kind == nkSym and s.ast[^1][0].sym.name.s == "pyImport" and
-      fromCy(s.ast[^1][0].sym) and s.ast[^1][1].kind in {nkStrLit .. nkTripleStrLit}:
+  if isPyModule(s):
     e.pyModuleVars[name] = s.ast[^1][1].strVal   # (`import py/m`'s module)
   if s.ast != nil and s.ast.kind == nkIdentDefs and s.ast[^1].kind != nkEmpty:
     e.assignInto(name, s.typ, s.ast[^1])
@@ -7900,9 +7907,19 @@ proc finish*(e: var Emitter): string =
       while b != nil and b.obj.id in e.foreign:
         baseIds.incl b.obj.id
         b = b.base
+  # (a class of a module that imports this one back, which this one does
+  # not derive from, is looked up as it is first used: see `foreignClass`)
+  proc reaches(run: Run; m, target: string; seen: var HashSet[string]): bool =
+    if m == target: return true
+    if m in seen: return false
+    seen.incl m
+    for d in run.deps.getOrDefault(m):
+      if reaches(run, d, target, seen): return true
   var typeImports: seq[(ClassInfo, seq[string])]
   for c in foreign:
-    typeImports.add (c, e.foreignClass(c, e.classes.anyIt(it.base == c)))
+    var seen: HashSet[string]
+    let lazy = c.obj.id notin baseIds and reaches(e.run, c.home, e.modName, seen)
+    typeImports.add (c, e.foreignClass(c, e.classes.anyIt(it.base == c), lazy))
   var litInit: seq[string]
   for name, items in e.literals:
     # (a `Literal[...]` the source names: Python's, as the translator writes it)
@@ -8046,7 +8063,9 @@ proc finish*(e: var Emitter): string =
   for line in o.join("\n").splitLines:
     if line.startsWith("static PyObject *__ntc_T_") or
         line.startsWith("static Py_ssize_t __ntc_off_") or
-        line.startsWith("#define __ntc_D_") or line.startsWith("static void *__ntc_vti_"):
+        line.startsWith("#define __ntc_D_") or line.startsWith("static void *__ntc_vti_") or
+        line.startsWith("#define __ntc_T_") or line.startsWith("#define __ntc_off_") or
+        line.startsWith("#define __ntc_LZ_"):
       continue   # (a class's own declarations)
     var at = line.find("__ntc_")
     while at >= 0:

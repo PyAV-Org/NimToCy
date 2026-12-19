@@ -1885,6 +1885,21 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
             if def.kind in {nkIdentDefs, nkConstDef}:
               for k in 0 ..< def.len - 2:
                 declare(if def[k].kind == nkPragmaExpr: def[k][0] else: def[k])
+        of nkProcDef, nkFuncDef:
+          # (a proc of the module's own, of no class of the cycle: not a
+          # method, a special method nor one that Python sees, whose name
+          # is its class's)
+          let params = n[paramsPos]
+          var ofClass = false
+          if params.kind == nkFormalParams and params.len > 1 and
+              params[1].kind == nkIdentDefs:
+            var t = params[1][^2]
+            if t.kind == nkVarTy and t.len > 0: t = t[0]
+            ofClass = declName(t) in cycleClasses
+          if n[namePos].kind in {nkIdent, nkPostfix} and not ofClass and
+              not (n[pragmasPos].kind == nkPragma and
+                   mentions(n[pragmasPos], ["def", "cpdef", "py"])):
+            declare(n[namePos])
         else: discard
     for name, owners in declaredBy:
       if owners.len < 2: continue
@@ -2280,6 +2295,25 @@ proc layOut(members: seq[Module]; imports: Imports;
           if def.kind == nkTypeDef: declared.incl declName(def[0])
       elif n.kind in {nkProcDef, nkFuncDef, nkMethodDef, nkIteratorDef}:
         declared.incl declName(n[0])
+  var methods: seq[(int, (string, Origin))]   # (and how deep each class is)
+  var iterChunks: seq[tuple[name: string; uses: HashSet[string];
+                            lines: seq[(string, Origin)]]]
+  proc depthOf(n: PNode): int =
+    ## How many classes of the members' the class of the method `n` is of.
+    let params = n[paramsPos]
+    if params.kind != nkFormalParams or params.len < 2 or
+        params[1].kind != nkIdentDefs:
+      return 0
+    var t = params[1][^2]
+    if t.kind == nkVarTy and t.len > 0: t = t[0]
+    var name = declName(t)
+    while result < 64:
+      var up = ""
+      for m in members:
+        if name in m.bases: up = m.bases[name]
+      if up.len == 0: break
+      name = up
+      inc result
   # (see `sharedMembers`)
   if members[0].shared: head.add ("import nimtocy_shared", ("", 0, 0))
   for index in 0 ..< members.len:
@@ -2448,7 +2482,9 @@ proc layOut(members: seq[Module]; imports: Imports;
           put(rest, first, last)
       of nkIteratorDef:
         # (An iterator has no forward declaration: it goes before the procs
-        # that loop over it, whichever file they are in.)
+        # that loop over it, whichever file they are in, and after the
+        # iterators it loops over: see below.)
+        var chunk: seq[(string, Origin)]
         # (It stands before the iterator, which may call itself so.)
         # (Called where no loop is, a generator gives its object:
         # `list(self.each(x))`.)
@@ -2461,9 +2497,17 @@ proc layOut(members: seq[Module]; imports: Imports;
           twin[bodyPos] = newNode(nkEmpty)
           let text = renderTree(twin, {renderNoComments}).replace("\n", " ")
           if text.startsWith("iterator "):
-            iters.add ("proc " & text["iterator ".len .. ^1] &
+            chunk.add ("proc " & text["iterator ".len .. ^1] &
               ": PyDyn = discard", (file, lineOf(n), 0))
-        put(iters, first, last)
+        put(chunk, first, last)
+        var uses: HashSet[string]
+        proc idents(x: PNode) =
+          if x.kind == nkIdent: uses.incl x.ident.s
+          elif x.kind == nkAccQuoted: uses.incl declName(x)
+          else:
+            for k in 0 ..< x.safeLen: idents(x[k])
+        idents(n[bodyPos])
+        iterChunks.add (declName(n[namePos]), uses, chunk)
       else:
         if n.kind in {nkProcDef, nkFuncDef} and
             n[pragmasPos].kind == nkPragma and
@@ -2484,8 +2528,26 @@ proc layOut(members: seq[Module]; imports: Imports;
             rest.add ("  " & text, (o.file, o.line, o.shift + 2))
           continue
         let decl = forwardDecl(n)
-        if decl.len > 0: forward.add (decl, (file, lineOf(n), 0))
+        if decl.len > 0 and n.kind == nkMethodDef:
+          methods.add (depthOf(n), (decl, (file, lineOf(n), 0)))
+        elif decl.len > 0: forward.add (decl, (file, lineOf(n), 0))
         put(rest, first, last)
+  # An iterator goes after the others that it names, of any member (its
+  # name too: another class's iterator of that name), as Nim reads one
+  # before the code that loops over it.
+  var placed = newSeq[int](iterChunks.len)   # (0, 1 being placed, 2 placed)
+  proc place(i: int; iters: var seq[(string, Origin)]) =
+    if placed[i] != 0: return
+    placed[i] = 1
+    for j in 0 ..< iterChunks.len:
+      if j != i and iterChunks[j].name in iterChunks[i].uses: place(j, iters)
+    placed[i] = 2
+    iters.add iterChunks[i].lines
+  for i in 0 ..< iterChunks.len: place(i, iters)
+  # Nim attaches a method to the methods of its class's base that are
+  # declared before it: a base class's go first, whichever member has it.
+  methods.sort(proc (a, b: (int, (string, Origin))): int = cmp(a[0], b[0]))
+  for (_, decl) in methods: forward.add decl
   var text = @[reorder]
   origins = @[("", 0, 0)]
   for part in [head, late, early, @[("type", ("", 0, 0))], types, values,

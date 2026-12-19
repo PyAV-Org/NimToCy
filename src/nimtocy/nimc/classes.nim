@@ -99,7 +99,7 @@ proc pyMethodClass(e: Emitter; s: PSym): PyClassInfo =
 
 proc findDeclared(e: var Emitter; source: PNode) =
   ## The names the module's source declares at its top: its types,
-  ## variables and constants (see `sourceName`).
+  ## variables, constants and procs (see `sourceName`).
   proc identOf(n: PNode): string =
     var n = n
     while n.kind in {nkPostfix, nkPragmaExpr, nkAccQuoted} and n.len > 0:
@@ -116,6 +116,7 @@ proc findDeclared(e: var Emitter; source: PNode) =
       for d in n:
         if d.kind in {nkIdentDefs, nkConstDef}:
           for k in 0 ..< d.len - 2: e.declared.incl identOf(d[k])
+    of nkProcDef, nkFuncDef: e.declared.incl identOf(n[namePos])
     else: discard
   e.walk(source)
 
@@ -850,7 +851,10 @@ proc needsGc(c: ClassInfo): bool =
       if f.holds: return true
     c = c.base
 
-proc classStruct(e: var Emitter; c: ClassInfo) =
+proc classStruct(e: var Emitter; c: ClassInfo; lazy = false) =
+  ## The class's structs, and what C names its type and its data by. Those
+  ## of a `lazy` class, another module's, look it up as they are first
+  ## used (see `foreignClass`).
   var lines: seq[string]
   if c.slots.len > 0:
     lines.add "struct __ntc_vt_" & c.mang & " {"
@@ -863,12 +867,23 @@ proc classStruct(e: var Emitter; c: ClassInfo) =
     lines.add "  " & e.decl(f.typ, fieldName(f), f.ast) & ";"
   if c.fields.len == 0 and c.base != nil: lines.add "  char __ntc_empty;"
   lines.add "};"
-  lines.add "static PyObject *" & c.tyVar & ";"
+  if lazy:
+    let m = c.mang
+    lines.add "static PyObject *__ntc_lzT_" & m & ";"
+    lines.add "static Py_ssize_t __ntc_lzoff_" & m & ";"
+    lines.add "#define __ntc_LZ_" & m & " &__ntc_lzT_" & m & ", &__ntc_lzoff_" & m &
+      ", &__ntc_vti_" & m & ", " & cstr(c.home) & ", " & cstr(c.name) &
+      ", sizeof(struct __ntc_o_" & m & ")"
+    lines.add "#define " & c.tyVar & " (__ntc_lzT_" & m & " ? __ntc_lzT_" & m &
+      " : __ntc_lazy_type(__ntc_LZ_" & m & "))"
+    lines.add "#define __ntc_off_" & m & " (__ntc_lzoff_" & m & " ? __ntc_lzoff_" & m &
+      " : __ntc_lazy_off(__ntc_LZ_" & m & "))"
+  else: lines.add "static PyObject *" & c.tyVar & ";"
   if c.home == e.modName:
     # (for `C.__new__(C)`, which calls it: see `newCall`)
     lines.add "static PyObject *__ntc_new_" & c.mang &
       "(PyTypeObject *t, PyObject *a, PyObject *k);"
-  lines.add "static Py_ssize_t __ntc_off_" & c.mang & ";"
+  if not lazy: lines.add "static Py_ssize_t __ntc_off_" & c.mang & ";"
   lines.add "#define __ntc_D_" & c.mang & "(o) ((struct __ntc_o_" & c.mang &
     " *)((char *)(o) + __ntc_off_" & c.mang & "))"
   e.typeDefs.add lines.join("\n")
@@ -1229,16 +1244,24 @@ proc classInit(e: var Emitter; c: ClassInfo): seq[string] =
   # (its static methods', which are found later: see `emitClass`)
   result.add "  if (__ntc_statics_" & c.mang & "(" & T & ") < 0) return -1;"
 
-proc foreignClass(e: var Emitter; c: ClassInfo; based: bool): seq[string] =
+proc foreignClass(e: var Emitter; c: ClassInfo; based, lazy: bool): seq[string] =
   ## Another module's class, which this one uses: its structs, which C
   ## checks the size of as the module imports it (see `__ntc_import_type`),
   ## and, if a class of this module's is `based` on it, what that one calls
   ## of it, through the type.
-  e.classStruct(c)
+  ##
+  ## A `lazy` class is of a module that imports this one back, and no base
+  ## of this one's: as this module starts, that one may be starting too,
+  ## and not have made the class yet. The class is then looked up as it is
+  ## first used, as Python finds a name of a module of an import cycle when
+  ## a function asks for it (see `__ntc_lazy_type`).
   let m = c.mang
-  var L = @["static void *__ntc_vti_" & m & ";"]
+  # (declared before the structs, whose macros name it)
+  e.typeDefs.add "static void *__ntc_vti_" & m & ";"
+  e.classStruct(c, lazy)
   if based:
     let T = "((PyTypeObject *)" & c.tyVar & ")"
+    var L: seq[string]
     L.add "static PyObject *__ntc_new_" & m & "(PyTypeObject *t, PyObject *a, PyObject *k) {"
     L.add "  return __ntc_base_new(" & T & ", t, a, k);\n}"
     L.add "static int __ntc_trav_" & m & "(PyObject *o, visitproc visit, void *arg) {"
@@ -1251,12 +1274,17 @@ proc foreignClass(e: var Emitter; c: ClassInfo; based: bool): seq[string] =
     L.add "  return f ? f(o) : 0;\n}"
     L.add "static void __ntc_dealloc_" & m & "(PyObject *o) {"
     L.add "  __ntc_base_dealloc(" & T & ", o);\n}"
-  e.typeDefs.add L.join("\n")
+    e.typeDefs.add L.join("\n")
   # (what its row of a table of `__ntc_import_types` points to)
   discard e.importedModule(c.home)
-  result.add "static const __ntc_tclass __ntc_tc_" & m & " = {" & cstr(c.name) &
-    ", sizeof(struct __ntc_o_" & m & "), &" & c.tyVar & ", &__ntc_off_" & m &
-    ", &__ntc_vti_" & m & "};"
+  if lazy:
+    result.add "static const __ntc_tclass __ntc_tc_" & m & " = {" & cstr(c.name) &
+      ", sizeof(struct __ntc_o_" & m & "), &__ntc_lzT_" & m & ", &__ntc_lzoff_" & m &
+      ", &__ntc_vti_" & m & ", 1};"
+  else:
+    result.add "static const __ntc_tclass __ntc_tc_" & m & " = {" & cstr(c.name) &
+      ", sizeof(struct __ntc_o_" & m & "), &" & c.tyVar & ", &__ntc_off_" & m &
+      ", &__ntc_vti_" & m & ", 0};"
 
 proc autoInit(e: var Emitter; c: PyClassInfo): string =
   ## The `__init__` the translator writes for a plain Python class of only
