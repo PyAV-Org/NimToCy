@@ -2565,7 +2565,8 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
                  runner: CheckRunner = nil;
                  topLevelProcs = false; runName = "";
                  keep = false;
-                 texts = initTable[string, string]()): CheckResult =
+                 texts = initTable[string, string]();
+                 os = ""): CheckResult =
   ## Runs one `nim check` over `files`. `modules` are the other `.nim` files
   ## they import, directly or not: the checker reads a copy of each file, in
   ## which `import py/...` is rewritten (see `rewritePyImports`), and an
@@ -2583,6 +2584,9 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
   ## one for the process), which `keep` leaves: a runner may then hand the
   ## command to be run later, and a second call, of the same tree, read what
   ## it printed (the tester runs many at once so).
+  ##
+  ## `os` is the system the check is for, as `--os` names it ("" for the
+  ## host).
   ##
   ## `texts` has the text of files already read (by absolute path), which
   ## the check takes as it is.
@@ -2603,7 +2607,7 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
   for m in modules:
     if absolutePath(m) notin all: all.add absolutePath(m)
   var sources: seq[string]
-  var stamp = nim & "\n" & defines.join(" ") & "\n" & extraPaths.join("\n")
+  var stamp = nim & "\n" & defines.join(" ") & "\n" & os & "\n" & extraPaths.join("\n")
   try:
     let info = getFileInfo(nim)
     stamp.add "\n" & $info.size & " " & $info.lastWriteTime.toUnix
@@ -2703,6 +2707,7 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
   for i in countdown(dirs.high, 0):
     args.add "--path:" & mirrored(root, dirs[i] / "x.nim").parentDir
   for d in defines: args.add "-d:" & d
+  if os.len > 0: args.add "--os:" & os   # (the system the C is for)
   args.add target
   var (output, code) =
     if runner != nil: runner(nim, args)

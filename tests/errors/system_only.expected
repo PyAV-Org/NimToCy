@@ -1,0 +1,1 @@
+system_only.nim(5, 9) Error: nimc: an array of more than 16 items that hold Python objects or seqs is not done yet (for windows)

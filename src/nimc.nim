@@ -10,14 +10,55 @@
 ## run: their modules call each other's procs. Build with `-d:nimcore` (the
 ## compiler's semantic pass is linked in).
 
-import std/[os, parseopt, strutils, sequtils, algorithm, tables, sets]
+import std/[os, osproc, streams, parseopt, strutils, sequtils, algorithm, tables, sets]
 import nimtocy/[check, parse, imports]
 import compiler/[ast, renderer]
-import nimtocy/nimc/[front, emit]
+import nimtocy/nimc/[front, emit, platforms]
+
+proc eachSystem(outdir: string): int =
+  ## nimc run again for each of `targets` (`--os`), into a folder of its
+  ## own, and their C merged into `outdir` (see platforms.nim); 1 if a run
+  ## failed, its errors told once (with the systems of those that not all
+  ## of them have).
+  let tmp = getTempDir() / "nimc-systems-" & $getCurrentProcessId()
+  var procs: seq[Process]
+  for os in targets:
+    var args = commandLineParams().filterIt(
+      not it.toLowerAscii.startsWith("--outdir") and not it.startsWith("-o:"))
+    args.add "--os:" & os
+    args.add "--outdir:" & tmp / os
+    procs.add startProcess(getAppFilename(), args = args,
+      options = {poStdErrToStdOut, poUsePath})
+  var outputs: seq[seq[string]]
+  var failed = false
+  for p in procs:
+    outputs.add p.outputStream.readAll.splitLines.filterIt(it.len > 0)
+    if p.waitForExit != 0: failed = true
+    p.close
+  var told: HashSet[string]
+  for o in outputs:
+    for line in o:
+      if line in told: continue
+      told.incl line
+      var on: seq[string]
+      for t, other in outputs:
+        if line in other: on.add targets[t]
+      stderr.writeLine(if on.len == targets.len: line
+                       else: line & " (for " & on.join(", ") & ")")
+  if not failed:
+    for rel in walkDirRec(tmp / targets[0], relative = true):
+      if not rel.endsWith(".c"): continue
+      var texts: seq[string]
+      for os in targets: texts.add readFile(tmp / os / rel)
+      createDir(parentDir(outdir / rel))
+      writeFile(outdir / rel, mergeSystems(texts))
+  removeDir(tmp)
+  if failed: 1 else: 0
 
 proc main() =
   var files, paths, defines, directives: seq[string]
   var outdir = "."
+  var os = ""   # (the system the C is for; "" for each: see `eachSystem`)
   var p = initOptParser()
   while true:
     p.next()
@@ -29,6 +70,7 @@ proc main() =
       of "p", "path": paths.add p.val
       of "d", "define": defines.add p.val
       of "directive": directives.add p.val
+      of "os": os = p.val.toLowerAscii
       of "h", "help":
         echo "nimc [--outdir:DIR] [-p:DIR]... [-d:SYM]... [--directive:N=V]... file.nim|dir..."
         quit 0
@@ -36,6 +78,9 @@ proc main() =
         quit "nimc: unknown option --" & p.key
     of cmdArgument: files.add p.key
   if files.len == 0: quit "nimc: no files"
+  if os.len > 0 and os notin targets:
+    quit "nimc: --os is one of " & targets.join(", ") & ", not " & os
+  targetOS = os
   # (a directory: every `.nim` file below it, which keeps its place)
   var given: seq[string]
   var place: Table[string, string]
@@ -69,6 +114,13 @@ proc main() =
       stderr.writeLine "nimc: " & e.msg
       broken = true
   if broken: quit 1
+  if os.len == 0:
+    # (a module that tests the system it is for: the C of each, merged)
+    var each = false
+    for f in toSeq(texts.keys) & importedModules():
+      let text = if f in texts: texts[f] else: (try: readFile(f) except IOError: "")
+      if dependsOnSystem(text): each = true
+    if each: quit eachSystem(outdir)
   files = given.filterIt(absolutePath(it) notin includedModules())
   let typed = Typed()
   let checked = files.mapIt(absolutePath(it))
@@ -76,7 +128,7 @@ proc main() =
   try:
     res = checkFiles(checked, importedModules().filterIt(it notin checked),
       paths, defines, imports = moduleImports(), runner = typed.runner,
-      topLevelProcs = true, texts = texts)
+      topLevelProcs = true, texts = texts, os = os)
   except OSError, IOError:
     quit "nimc: " & getCurrentExceptionMsg()
   except NimSyntaxError:

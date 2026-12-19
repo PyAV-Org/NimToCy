@@ -68,9 +68,21 @@ proc findModule(s: Scan; dir: string; path: seq[string]): string =
   for d in @[dir] & s.paths:
     if fileExists(d / rel): return absolutePath(d / rel)
 
+var targetOS* = ""
+  ## The system the C is for, as Nim's `--os` names it (`windows`,
+  ## `macosx`, `linux`), or "" for the host's.
+
 proc hostDefined(name: string): bool =
-  ## The platform symbols Nim defines for the host (as `defined` sees
-  ## them when the checker runs here).
+  ## The platform symbols Nim defines for the target (as `defined` sees
+  ## them when the checker runs for it): the host's, or `targetOS`'s.
+  if targetOS.len > 0:
+    let os = targetOS.normalize
+    return case name.normalize
+      of "posix", "unix": os != "windows"
+      of "windows": os == "windows"
+      of "macosx", "osx", "macos": os == "macosx"
+      of "linux": os == "linux"
+      else: false
   case name.normalize
   of "posix": defined(posix)
   of "windows": defined(windows)
