@@ -88,7 +88,7 @@ proc main() =
     if not dirExists(f):
       given.add f
       continue
-    let top = lastPathPart(normalizedPath(absolutePath(f)))
+    let top = lastPathPart(normalizedPath(absPath(f)))
     var found: seq[string]
     for rel in walkDirRec(f, relative = true):
       if rel.endsWith(".nim") and
@@ -106,8 +106,8 @@ proc main() =
   var texts: Table[string, string]
   for f in given:
     try:
-      texts[absolutePath(f)] = readFile(f)
-      scanImports(f, paths, defines, texts[absolutePath(f)])
+      texts[absPath(f)] = readFile(f)
+      scanImports(f, paths, defines, texts[absPath(f)])
     except NimSyntaxError:
       broken = true   # (the compiler has said where)
     except IOError as e:
@@ -121,9 +121,9 @@ proc main() =
       let text = if f in texts: texts[f] else: (try: readFile(f) except IOError: "")
       if dependsOnSystem(text): each = true
     if each: quit eachSystem(outdir)
-  files = given.filterIt(absolutePath(it) notin includedModules())
+  files = given.filterIt(absPath(it) notin includedModules())
   let typed = Typed()
-  let checked = files.mapIt(absolutePath(it))
+  let checked = files.mapIt(absPath(it))
   var res: CheckResult
   try:
     res = checkFiles(checked, importedModules().filterIt(it notin checked),
@@ -155,12 +155,12 @@ proc main() =
     else: quit "nimc: the directive " & parts[0] & " is not known"
   for f in files:
     var parts = @[f.splitFile.name]
-    var d = parentDir(absolutePath(f))
+    var d = parentDir(absPath(f))
     while ["__init__.py", "__init__.pxd", "__init__.nim", "__init__.pyx"].anyIt(
         fileExists(d / it)):
       parts.insert lastPathPart(d)
       d = parentDir(d)
-    run.modules[absolutePath(f)] = parts.join(".")
+    run.modules[absPath(f)] = parts.join(".")
   # (a module of an import cycle is the cycle's, which the checker reads as
   # one: its symbols are those of the cycle's from its file)
   var cycleSyms: seq[PSym]
@@ -176,19 +176,19 @@ proc main() =
     # declares each once for a cycle, in the first file that imports it,
     # and each file that imports it has its own)
     var pyModules: HashSet[string]
-    for line in rewritePyImports(res.texts[absolutePath(f)])[0].splitLines:
+    for line in rewritePyImports(res.texts[absPath(f)])[0].splitLines:
       let at = line.find(" = pyImport(")
       if line.strip.startsWith("let ") and at > 0:
         pyModules.incl line[0 ..< at].strip["let ".len .. ^1].strip(chars = {'*', ' '})
     var cycle: HashSet[int]   # (the module of the file's cycle, if any)
     for s in cycleSyms:
-      if s.owner != nil and typed.homeFile(res.lines, s) == absolutePath(f):
+      if s.owner != nil and typed.homeFile(res.lines, s) == absPath(f):
         cycle.incl s.owner.id
     for s in typed.symbols(m) & cycleSyms:
       # (the module of a cycle's file exports the cycle's: its own are
       # those from its file)
       if s.id in seen: continue
-      if typed.homeFile(res.lines, s) == absolutePath(f) or
+      if typed.homeFile(res.lines, s) == absPath(f) or
           s.kind == skLet and s.name.s in pyModules and isPyModule(s) and
           s.owner != nil and s.owner.id in cycle:
         seen.incl s.id
@@ -206,8 +206,8 @@ proc main() =
             show(s.ast[bodyPos], 0)
     try:
       emitters.add (f, prepare(run, typed.conf, m, syms,
-        run.modules[absolutePath(f)], f, res.lines,
-        typed.parsed(f, res.texts[absolutePath(f)]), typed.sources, res.texts))
+        run.modules[absPath(f)], f, res.lines,
+        typed.parsed(f, res.texts[absPath(f)]), typed.sources, res.texts))
     except NimcError as e:
       # (each file's error: one run reports those of all of them)
       stderr.writeLine e.msg

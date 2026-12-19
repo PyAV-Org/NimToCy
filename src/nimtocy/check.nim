@@ -10,6 +10,15 @@ import std/[os, osproc, strutils, sequtils, hashes, sets, times, tables,
 import compiler/renderer
 import ./parse
 
+var workDir: string   # (the directory the program runs in, read once)
+
+proc absPath*(p: string): string =
+  ## `absolutePath`, of the directory the program runs in, read once: Nim's
+  ## reads it again for each relative path.
+  if p.isAbsolute: return p
+  if workDir.len == 0: workDir = getCurrentDir()
+  absolutePath(p, workDir)
+
 const cySource = staticRead("cy.nim")
 const cytypesSource = staticRead("cytypes.nim")
 const cyalgorithmSource = staticRead("cyalgorithm.nim")

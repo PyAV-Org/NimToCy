@@ -48,7 +48,7 @@ proc report(e: var Emitter; n: PNode; msg: string) =
     file = path
     if path in e.lines and line in 1 .. e.lines[path].len:
       let at = e.lines[path][line - 1]
-      let own = absolutePath(at[0])
+      let own = absPath(at[0])
       if own notin e.sourceLines:
         e.sourceLines[own] = (try: readFile(own).splitLines except IOError: @[])
       let source = e.sourceLines[own]
@@ -56,7 +56,7 @@ proc report(e: var Emitter; n: PNode; msg: string) =
           at[1] in 1 .. source.len:
         col = sourceCol(e.sources[path][line - 1], source[at[1] - 1], col - 1) + 1
       (file, line) = at
-  e.ruleErrors.add (absolutePath(file), line, col, msg)
+  e.ruleErrors.add (absPath(file), line, col, msg)
 
 include rules_raises
 include rules_owner

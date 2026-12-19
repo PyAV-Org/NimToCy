@@ -69,7 +69,7 @@ proc runner*(typed: Typed): CheckRunner =
 proc moduleOf*(typed: Typed; file: string): PSym =
   ## The typed module of `file`: of the checker's copy of it (see
   ## `mirrored`), which is at its path below the checker's folder.
-  let want = DirSep & mirrored("", absolutePath(file))
+  let want = DirSep & mirrored("", absPath(file))
   for m in typed.graph.ifaces:
     if m.module != nil and
         toFullPath(typed.conf, m.module.info.fileIndex).endsWith(want):
@@ -87,7 +87,7 @@ proc homeFile*(typed: Typed; lines: Table[string, seq[(string, int)]];
   let path = toFullPath(typed.conf, s.info.fileIndex)
   let line = s.info.line.int
   if path in lines and line in 1 .. lines[path].len:
-    return absolutePath(lines[path][line - 1][0])
+    return absPath(lines[path][line - 1][0])
   path
 
 proc symbols*(typed: Typed; m: PSym): seq[PSym] =
@@ -98,7 +98,7 @@ proc parsed*(typed: Typed; file, text: string): PNode =
   ## The source file, of `text` as the check read it (the file may have
   ## changed since), as Nim parses it: its top-level statements, which a
   ## check does not keep typed.
-  parseString(text, typed.graph.cache, typed.conf, file.absolutePath)
+  parseString(text, typed.graph.cache, typed.conf, file.absPath)
 
 proc pyStrType*(typed: Typed): PType =
   ## cytypes' `PyStr`, Python's str (nil if no module imports it).

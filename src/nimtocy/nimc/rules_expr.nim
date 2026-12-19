@@ -17,7 +17,7 @@ proc xrLine(e: Emitter; info: TLineInfo): string =
   let path = toFullPath(e.conf, info.fileIndex)
   let line = info.line.int
   if path notin e.lines or line notin 1 .. e.lines[path].len: return ""
-  if absolutePath(e.lines[path][line - 1][0]) != e.ownFile: return ""
+  if absPath(e.lines[path][line - 1][0]) != e.ownFile: return ""
   if path notin e.sources or line notin 1 .. e.sources[path].len: return ""
   e.sources[path][line - 1]
 

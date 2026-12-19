@@ -33,7 +33,7 @@ proc origin(e: Emitter; info: TLineInfo): (string, int) =
   let line = info.line.int
   if path in e.lines and line in 1 .. e.lines[path].len:
     let (f, l) = e.lines[path][line - 1]
-    return (absolutePath(f), l)
+    return (absPath(f), l)
   (path, line)
 
 proc reportAt(e: var Emitter; file: string; line, col: int; msg: string) =

@@ -221,7 +221,7 @@ proc homeFile(e: Emitter; s: PSym): string =
   let path = toFullPath(e.conf, s.info.fileIndex)
   let line = s.info.line.int
   if path in e.lines and line in 1 .. e.lines[path].len:
-    return absolutePath(e.lines[path][line - 1][0])
+    return absPath(e.lines[path][line - 1][0])
   path
 
 proc where(e: Emitter; n: PNode): string =
@@ -8777,7 +8777,7 @@ proc prepare*(run: Run; conf: ConfigRef; module: PSym; symbols: seq[PSym];
   ## that may raise. `lines` maps the lines of the checker's copies to the
   ## source's; `texts` are the source files, as the check read them.
   result = Emitter(run: run, conf: conf, module: module, modName: modName,
-    ownFile: absolutePath(ownFile), file: ownFile.extractFilename,
+    ownFile: absPath(ownFile), file: ownFile.extractFilename,
     lines: lines, sources: sources, symbols: symbols,
     foreign: newTable[int, ClassInfo]())
   template e: untyped = result
