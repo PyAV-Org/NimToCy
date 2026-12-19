@@ -341,7 +341,7 @@ What the checker accepts beyond regular Nim:
 
 ## The C Backend
 
-`nimtocy` writes C with `nimc`, which `nimble build` builds beside it. nimc compiles the Nim itself, from the tree that Nim's own semantic pass types (see [docs/nim-to-c.md](docs/nim-to-c.md)). One `name.c` serves three targets, picked by what the build defines (and, failing that, by `<patchlevel.h>`'s version: `Py_TARGET_ABI3T` on 3.15's headers or later, the full API below):
+`nimtocy` writes C with `nimc`, which `nimble build` builds beside it. nimc compiles the Nim itself, from the tree that Nim's own semantic pass types. One `name.c` serves three targets, picked by what the build defines (and, failing that, by `<patchlevel.h>`'s version: `Py_TARGET_ABI3T` on 3.15's headers or later, the full API below):
 
 1. **abi3t**, Python 3.15's stable ABI for free-threaded builds ([PEP 803](https://peps.python.org/pep-0803/)): one binary that every CPython from 3.15 on loads, with the GIL or without.
 2. **The limited API of 3.12** (`-DPy_LIMITED_API=0x030C0000`), against 3.12's headers: one binary that 3.12, 3.13 and 3.14 (with the GIL) all load.
@@ -375,7 +375,7 @@ src/nimtocy/check.nim      `--check`: runs `nim check` with cy.nim
 src/nimtocy/cy.nim         declarations for the Nim checker (embedded)
 src/nimtocy/cytypes.nim    Python's object and exception types, for cy.nim
 src/nimtocy/stubs/         Cython's libc/ and cpython/ modules, for the checker (embedded)
-src/nimc.nim               `nimc`: Nim to C (docs/nim-to-c.md)
+src/nimc.nim               `nimc`: Nim to C
 src/nimtocy/nimc/          its front end (Nim's semantic pass) and its C
   emit.nim, classes.nim      code generation, of procs and of classes
   rules.nim, rules_*.nim     NimToCy's rules beyond Nim's, on the typed tree

@@ -1,4 +1,4 @@
-## Stage 0 spike (docs/nim-to-c.md): runs Nim's semantic pass in process,
+## A spike from nimc's start: runs Nim's semantic pass in process,
 ## with the arguments of the `nim check` that `--check` runs, and prints
 ## what it typed in one module: each proc's signature, and each call in
 ## its body with the proc it resolved to and the type of its result.

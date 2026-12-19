@@ -1,6 +1,6 @@
-## `nimc`: compiles NimToCy's Nim straight to C for Python 3.15's limited
-## API (abi3t), from the typed tree of Nim's own semantic pass. A work in
-## progress: see docs/nim-to-c.md for its stages.
+## `nimc`: compiles NimToCy's Nim straight to C for Python's C API (one C
+## for 3.15's abi3t, 3.12's limited API and the full API), from the typed
+## tree of Nim's own semantic pass.
 ##
 ##   nimc [--outdir:DIR] [-p:DIR]... [-d:SYM]... [--directive:N=V]...
 ##        file.nim|dir...

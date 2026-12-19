@@ -1,5 +1,5 @@
 # Included by emit.nim: extension types, a module's `ref object`s, as
-# Cython's `cdef class`es (see docs/nim-to-c.md, Stage 3).
+# Cython's `cdef class`es.
 #
 # Each type is a heap type made from a spec when the module starts. Its
 # layout is opaque, as abi3t has it: a class's own fields are a struct at
@@ -1225,7 +1225,7 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
     else: L.add "  " & s & ","
   L.add "  {0, NULL}"
   L.add "};"
-  # (immutable: decision 2 of docs/nim-to-c.md)
+  # (immutable: a Nim type's procs are fixed, so its class's are too)
   L.add "static PyType_Spec __ntc_spec_" & m & " = {" &
     cstr(e.modName & "." & c.name) & ", -(int)sizeof(struct __ntc_o_" & m &
     "), 0, Py_TPFLAGS_DEFAULT" & (if c.final: "" else: " | Py_TPFLAGS_BASETYPE") &

@@ -10,8 +10,8 @@ Usage:
   nimtocy [options] file.nim|dir...
 
 For each input `name.nim`, writes `name.c`: C for Python 3.15's
-free-threaded stable ABI, `abi3t`, that `nimc` (built beside nimtocy,
-see docs/nim-to-c.md) compiles the typed Nim to. Build it as
+free-threaded stable ABI, `abi3t`, that `nimc` (built beside nimtocy)
+compiles the typed Nim to. Build it as
 `name.abi3t.so` (`.pyd` on Windows); it loads in every CPython from
 3.15 on, with or without the GIL. A directory stands for every `.nim`
 file below it. Give all the files of a project in one run: the

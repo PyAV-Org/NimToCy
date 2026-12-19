@@ -1,8 +1,5 @@
-## `nimc`'s back end: C for one module, from Nim's typed tree (see
-## docs/nim-to-c.md). Stage 1: C-only code: procs of C scalars, pointers
-## and arrays, `importc` procs, casts and C's arithmetic, in a module made
-## for Python 3.15's limited API with opaque objects (abi3t), as the C
-## backend's are, on its runtime (runtime.h).
+## `nimc`'s back end: C for one module, from Nim's typed tree, on its
+## runtime (runtime.h).
 
 import std/[os, strutils, tables, sets, algorithm, sequtils]
 import compiler/[ast, options, renderer, types, msgs, int128, lineinfos]

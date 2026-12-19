@@ -4,7 +4,7 @@
 ##    `tests/checkerrors/*.nim` must fail with each line of its `.expected`
 ##    file appearing in the output (substring match: Nim's wording varies).
 ##    `--update` rewrites these `.expected` files too.
-## 2. `nimc` (docs/nim-to-c.md): every `tests/errors/*.nim` must fail with
+## 2. `nimc`: every `tests/errors/*.nim` must fail with
 ##    exactly the messages in the matching `.expected` file (`--update`
 ##    rewrites them), and every case and example must compile
 ##    to C, once, for the free-threaded stable ABI (abi3t: 3.15 and later).

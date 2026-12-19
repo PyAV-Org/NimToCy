@@ -88,8 +88,7 @@ template capi*(pattern: string) {.pragma.}
   ## here, with `#1`, `#2` for its arguments as Python objects and `$1`,
   ## `$2` as C values. How it reports an error follows from the result's
   ## type: NULL for an object; `< 0` for a `bool` or no result; -1 with an
-  ## exception set for a number. `raises: []` for none. See
-  ## docs/nim-to-c.md.
+  ## exception set for a number. `raises: []` for none.
 template capiBuiltin*(name: string) {.pragma.}
   ## A call of one of Python's builtins, `name`, as a back end writes it:
   ## the arguments passed as objects, and the result converted to the
@@ -371,8 +370,8 @@ macro pyCatching*(n: static[int]): untyped =
 proc pyResult*(): PyDyn {.discardable.} = discard
   ## What a call of a Python object gives: a statement may leave it unused.
 
-# A dynamic operation, as the typed tree keeps it for a back end (see
-# docs/nim-to-c.md): the object, the name, and each argument with its type.
+# A dynamic operation, as the typed tree keeps it for a back end: the
+# object, the name, and each argument with its type.
 type PyArg* = object   ## an argument of a dynamic call
 proc pyArg*[T](x: T): PyArg = discard
 proc pyArg*[T](x: typedesc[T]): PyArg = discard   ## a class, as a value
