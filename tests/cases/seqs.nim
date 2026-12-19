@@ -330,3 +330,32 @@ var modBag: Bag
 proc bagModule*(): int {.def.} =
   modBag = mkBag(4)
   modBag.items.len
+
+# A module's seq: its items the module's while it is loaded; a `seq` of
+# strings, Python's list, starts empty
+var tally: seq[int]
+var seeded = @[3, 1, 2]
+let fixedSeq = @[10, 20, 30]
+var heard: seq[string]
+
+proc tallyAdd*(x: int) {.def.} = tally.add x
+
+proc tallySeen*(): seq[int] {.def.} = tally
+
+proc tallySum*(): int {.def.} =
+  for c in tally: result += c
+  for s in seeded: result += s
+  result += fixedSeq[1] + fixedSeq.len
+
+proc reseed*(): seq[int] {.def.} =
+  var local = @[7, 8]
+  seeded = local
+  local.add 9
+  seeded[0] = 5
+  seeded & local
+
+proc tallyClear*() {.def.} = tally.setLen 0
+
+proc hear*(s: string): int {.def.} =
+  heard.add s
+  heard.len

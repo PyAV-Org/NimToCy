@@ -74,3 +74,9 @@ assert m.tupleSeq() == (1, 2), m.tupleSeq()
 assert m.bagReset() == 0
 assert m.bagMitems() == [1, 11, 21], m.bagMitems()
 assert m.bagModule() == 4
+m.tallyAdd(4); m.tallyAdd(6)
+assert m.tallySeen() == [4, 6]
+assert m.tallySum() == 10 + 6 + 20 + 3, m.tallySum()
+assert m.reseed() == [5, 8, 7, 8, 9], m.reseed()
+m.tallyClear(); assert m.tallySeen() == []
+assert m.hear("a") == 1 and m.hear("b") == 2

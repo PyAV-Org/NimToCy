@@ -130,7 +130,7 @@ Some code that Nim compiles is an error, because its answer is already known or 
 - `` `=del` `` without a key on a class (a `ref object`, not a `{.pyclass.}`): use `=destroy` instead.
 - A `when` condition that is no `bool`, such as a number or a string.
 
-Not supported yet: a module's `seq`, a `seq` of arrays (or of objects that hold seqs or Python objects), a `seq` that a closure shares, a class made with its fields named (`C(f: v)`), comprehension syntax, and Nim's other hooks.
+Not supported yet: a `seq` of arrays (or of objects that hold seqs or Python objects), a `seq` that a closure shares, a class made with its fields named (`C(f: v)`), comprehension syntax, and Nim's other hooks.
 
 ## Reference
 

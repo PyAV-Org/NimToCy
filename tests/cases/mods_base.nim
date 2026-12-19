@@ -29,6 +29,9 @@ proc nameOf*(c: Counter): PyStr {.def.} = c.kind()
 
 var limit*: cint = 7
 var registry*: PyDict = {:}
+var history*: seq[int] = @[1]
+
+proc historyOf*(): seq[int] {.def.} = history
 
 iterator upTo*(self: Counter; n: cint): cint {.def.} =
   for i in 0 ..< n: yield i

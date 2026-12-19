@@ -8102,8 +8102,7 @@ proc emitGlobal(e: var Emitter; s: PSym) =
     e.addHeader(s)   # (C's: its header declares it)
     return
   let name = e.globalName(s)
-  if isCSeq(s.typ) and not isNStr(s.typ): e.fail(s.ast, "a module's seq is not done yet")
-    # (a string's is the module's as long as it is loaded)
+  # (a seq or a string, its items the module's as long as it is loaded)
   e.globals.add "static " & e.decl(s.typ, name, s.ast) & ";"
   if sfExported in s.flags or s.id in e.run.shared:
     # (its address, for the run's other modules)
@@ -8114,7 +8113,8 @@ proc emitGlobal(e: var Emitter; s: PSym) =
     e.pyModuleVars[name] = s.ast[^1][1].strVal   # (`import py/m`'s module)
   if s.ast != nil and s.ast.kind == nkIdentDefs and s.ast[^1].kind != nkEmpty:
     e.assignInto(name, s.typ, s.ast[^1])
-  elif isPy(s.typ): e.setObj(name, "Py_None")
+  elif isPy(s.typ): e.setObj(name, e.localDefault(s.typ, s.ast))
+    # (Nim's default, as a local's: a `seq[string]`'s, a list, empty)
   e.pop
   if s.ast != nil and s.ast.kind == nkIdentDefs and s.ast[^2].kind == nkEmpty:
     # (one of no type the translator writes as Python's global, the
