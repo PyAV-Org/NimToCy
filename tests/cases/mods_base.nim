@@ -33,6 +33,21 @@ var history*: seq[int] = @[1]
 
 proc historyOf*(): seq[int] {.def.} = history
 
+type Span* = object
+  ## an object that another module's procs take and give: one C struct,
+  ## named by this module, in both
+  lo*, hi*: int
+  name*: PyStr
+  marks*: seq[int]
+
+proc span*(lo, hi: int): Span = Span(lo: lo, hi: hi, name: "span", marks: @[lo])
+
+proc widened*(s: Span; by: int): Span =
+  result = s
+  result.lo -= by
+  result.hi += by
+  result.marks.add by
+
 iterator upTo*(self: Counter; n: cint): cint {.def.} =
   for i in 0 ..< n: yield i
 

@@ -1,6 +1,6 @@
 ## Another module's procs, called as C functions, and its classes: their
 ## fields and methods, and a subclass of one here.
-from mods_base import Counter, twice, label, mustBePositive, reset, limit, registry, Sealed, history
+from mods_base import Counter, twice, label, mustBePositive, reset, limit, registry, Sealed, history, Span, span, widened
 
 type Stepper* = ref object of Counter
   step*: cint
@@ -36,6 +36,10 @@ proc kindOf*(c: Counter): PyStr {.def.} = c.kind()
 proc cleared*(c: Counter): cint {.def.} =
   c.reset()
   c.n
+
+proc spanned*(): (int, PyStr, seq[int]) {.def.} =
+  let s: Span = widened(span(1, 3), 2)
+  (s.hi - s.lo, s.name, s.marks)
 
 proc remember*(x: int): int {.def.} =
   ## another module's seq: its variable, shared

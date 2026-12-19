@@ -418,7 +418,11 @@ proc structName(e: var Emitter; t: PType; n: PNode): string =
   let id = t.id
   if id in e.typeNames: return e.typeNames[id]
   if t.baseClass != nil: e.fail(n, "an object that inherits is not done yet")
-  var name = "__ntc_t_" & mangle(e.modName) & "_" &
+  # (by its own module's name: one that another module's procs take or
+  # give is the same type there, by name too, as their signatures say)
+  let home = if t.sym != nil: e.homeFile(t.sym) else: ""
+  let owner = if home in e.run.modules: e.run.modules[home] else: e.modName
+  var name = "__ntc_t_" & mangle(owner) & "_" &
     mangle(if t.sym != nil: t.sym.name.s else: "anon" & $id)
   if toSeq(e.typeNames.values).contains(name):
     name.add "_" & $id   # (another instance of a generic object)
