@@ -52,6 +52,9 @@ type
     deleted: HashSet[int]   ## the locals that a `del` unbinds, whose reads are checked
     constTuples: Table[int, string]  ## a `let` tuple of literals: its constant tuple
     gen: bool               ## a generator's: its variables are its frame's
+    lean: bool              ## its statements' temporaries are released where
+                            ## it leaves for its end (see `goTo`), not there
+    stmtTemps: HashSet[string]  ## those temporaries (`objTmp`'s own)
     resumes: int            ## (a generator's) its `yield`s so far
     viewBufs: Table[int, string]  ## a memory view's buffer, by its symbol's id
     seqVars: seq[string]    ## the seqs it frees as it ends (see `seqVar`)
@@ -1091,13 +1094,25 @@ proc ln(e: var Emitter; s: string) = e.fn.lines.add "  ".repeat(e.fn.ind) & s
 # object of the function is declared first, NULL, and released as it ends,
 # so that an error may leave from anywhere.
 
+proc goTo(e: Emitter; label: string): string =
+  ## `goto label;`. To the function's end (`__ntc_Lerr`, `__ntc_Lend`) of a
+  ## lean one, the statements' temporaries still held are released first:
+  ## the end releases only its variables, and so the compiler need not
+  ## keep each temporary's value for it at every place that leaves (a
+  ## NULL written for each, before each jump).
+  if e.fn.lean and label in ["__ntc_Lerr", "__ntc_Lend"]:
+    for sc in e.fn.scopes:
+      for t in sc:
+        if t in e.fn.stmtTemps: result.add "Py_CLEAR(" & t & "); "
+  result.add "goto " & label & ";"
+
 proc failGoto(e: Emitter; n: PNode): string =
   ## C that leaves for the place errors are handled: at `n`'s line, or at
   ## its statement's where `n` is of cy.nim's templates (another file's).
   let line =
     if toFullPath(e.conf, n.info.fileIndex) in e.lines or e.fn.stmtLine == 0: e.srcLine(n.info)
     else: e.fn.stmtLine
-  "{ __ntc_ln = " & $line & "; goto " & e.fn.errLabel & "; }"
+  "{ __ntc_ln = " & $line & "; " & e.goTo(e.fn.errLabel) & " }"
 
 proc chk(e: var Emitter; cond: string; n: PNode) =
   e.ln "if (__ntc_unlikely(" & cond & ")) " & e.failGoto(n)
@@ -1161,7 +1176,10 @@ proc pop(e: var Emitter) =
 proc objTmp(e: var Emitter; code: string; n: PNode): string =
   ## A new reference that `code` gives (NULL when it raised), held until the
   ## statement ends.
-  result = if e.fn.freeObj.len > 0: e.fn.freeObj.pop() else: e.objVar
+  if e.fn.freeObj.len > 0: result = e.fn.freeObj.pop()
+  else:
+    result = e.objVar
+    e.fn.stmtTemps.incl result
   e.ln result & " = " & code & ";"
   e.chk("!" & result, n)
   e.fn.scopes[^1].add result
@@ -6707,7 +6725,7 @@ proc handled(e: var Emitter; h: Unwind; failL, outer: string) =
   e.ln failL & ":;"
   for t in held.deduplicate: e.ln "Py_CLEAR(" & t & ");"
   e.restore(h)
-  e.ln "goto " & outer & ";"
+  e.ln e.goTo(outer)
 
 proc stmtOf(e: var Emitter; n: PNode)
 
@@ -6751,8 +6769,7 @@ proc finallyStmt(e: var Emitter; n: PNode) =
   e.body(fin)
   e.ln "}"
   e.ln "PyErr_SetHandledException(" & h.old & "); Py_CLEAR(" & h.old & ");"
-  e.ln "PyErr_SetRaisedException(" & exc & "); " & exc & " = NULL; goto " &
-    outer & ";"
+  e.ln "PyErr_SetRaisedException(" & exc & "); " & exc & " = NULL; " & e.goTo(outer)
   e.handled(h, failL, outer)
   e.ln endL & ":;"
 
@@ -6855,8 +6872,7 @@ proc tryStmt(e: var Emitter; n: PNode) =
     e.handled(h, failL, outer)
     dec e.fn.ind
     e.ln "}"
-  e.ln "PyErr_SetRaisedException(" & exc & "); " & exc & " = NULL; goto " &
-    outer & ";"
+  e.ln "PyErr_SetRaisedException(" & exc & "); " & exc & " = NULL; " & e.goTo(outer)
   e.ln endL & ":;"
 
 proc raiseStmt(e: var Emitter; n: PNode) =
@@ -6964,10 +6980,9 @@ proc withStmt(e: var Emitter; mgr: PNode; name: PSym; body: seq[PNode];
     "); int __s = __r ? PyObject_IsTrue(__r) : -1; Py_XDECREF(__r); " &
     "PyErr_SetHandledException(" & old & "); Py_CLEAR(" & old &
     "); Py_CLEAR(" & exit & "); " &
-    "if (__s < 0) { Py_CLEAR(" & exc & "); goto " & outer & "; } " &
+    "if (__s < 0) { Py_CLEAR(" & exc & "); " & e.goTo(outer) & " } " &
     "if (__s) { Py_CLEAR(" & exc & "); goto " & endL & "; } }"
-  e.ln "PyErr_SetRaisedException(" & exc & "); " & exc & " = NULL; goto " &
-    outer & ";"
+  e.ln "PyErr_SetRaisedException(" & exc & "); " & exc & " = NULL; " & e.goTo(outer)
   e.ln endL & ":;"
 
 proc criticalSection(e: var Emitter; held: PNode; body: seq[PNode]; n: PNode) =
@@ -6999,7 +7014,7 @@ proc criticalSection(e: var Emitter; held: PNode; body: seq[PNode]; n: PNode) =
   e.ln "goto " & endL & ";"
   e.ln errL & ":;"
   for t in touched.deduplicate: e.ln "Py_CLEAR(" & t & ");"
-  e.ln "__ntc_cs_end(&" & cs & "); Py_CLEAR(" & o & "); goto " & outer & ";"
+  e.ln "__ntc_cs_end(&" & cs & "); Py_CLEAR(" & o & "); " & e.goTo(outer)
   e.ln endL & ":;"
 
 proc entered(n: PNode): (PNode, PSym) =
@@ -7122,7 +7137,7 @@ proc gilRegion(e: var Emitter; save: PNode; body: seq[PNode]; restore: PNode) =
     e.ln heldL & ":;"   # (a `raise`'s, the GIL taken before it)
   for t in touched.deduplicate: e.ln "Py_CLEAR(" & t & ");"
   if not released: e.stmt(restore)
-  e.ln "goto " & outer & ";"
+  e.ln e.goTo(outer)
   e.ln endL & ":;"
 
 proc releasedGil(e: Emitter): int =
@@ -7328,16 +7343,16 @@ proc stmt0(e: var Emitter; n: PNode) =
       let o = e.objVar
       e.ln o & " = " & e.box(x.typ, t, x) & ";"
       e.ln "if (__ntc_unlikely(!" & o & ")) { __ntc_ln = " & $e.srcLine(n.info) &
-        "; goto __ntc_Lerr; }"
+        "; " & e.goTo("__ntc_Lerr") & " }"
       e.ln "__NTC_SET(" & r & ", " & o & "); " & o & " = NULL;"
-      e.ln "goto __ntc_Lend;"
+      e.ln e.goTo("__ntc_Lend")
       return
     if n[0].kind != nkEmpty:
       if n[0].kind in {nkAsgn, nkFastAsgn, nkSinkAsgn}: e.stmt(n[0])
       else: e.assignInto(e.localName(e.fn.resultSym), e.fn.ret, n[0])
     e.leave(0, n)   # (in a function that cannot fail, only the GIL's)
     if e.fn.full:
-      e.ln "goto __ntc_Lend;"
+      e.ln e.goTo("__ntc_Lend")
     else:
       e.ln(if e.fn.ret.isVoid: "return;"
            else: "return " & e.retExpr(e.fn.ret, e.localName(e.fn.resultSym), n) & ";")
@@ -7411,7 +7426,7 @@ proc stmt0(e: var Emitter; n: PNode) =
         typeToString(x.typ.skipTypes(abstractInst)).contains("StopIteration"):
       # (a generator's bare `return`, as the checker writes it: its end)
       e.leave(0, n)
-      e.ln "goto __ntc_Lend;"
+      e.ln e.goTo("__ntc_Lend")
     else:
       let g = e.releasedGil
       if g < 0: e.raiseStmt(n)
@@ -7879,7 +7894,8 @@ proc epilogue(e: var Emitter; fallible: bool; what: string; errValue, ret: strin
   else:
     e.ln "__ntc_unraisable(" & cstr(what) & ");"   # (`raises: []`, as Cython's `noexcept`)
   e.ln "__ntc_Lend:;"
-  for v in e.fn.objVars: e.ln "Py_XDECREF(" & v & ");"
+  for v in e.fn.objVars:
+    if not e.fn.lean or v notin e.fn.stmtTemps: e.ln "Py_XDECREF(" & v & ");"
   for v in e.fn.seqVars: e.ln "__ntc_seq_free(&" & v & ");"
   for _, b in e.fn.viewBufs: e.ln "if (" & b & ".obj) PyBuffer_Release(&" & b & ");"
   if ret.len > 0: e.ln "return " & ret & ";"
@@ -7922,7 +7938,7 @@ proc overrideCheck(e: var Emitter; s: PSym) =
       e.checked(r, ret, s.ast)
       e.ln "__NTC_SET(" & res & ", Py_NewRef(" & r & "));"
     else: e.ln e.unboxTuple(ret, r, res, e.failGoto(s.ast), s.ast)
-  e.ln "goto __ntc_Lend;"
+  e.ln e.goTo("__ntc_Lend")
   dec e.fn.ind
   e.ln "}"
   e.chk("PyErr_Occurred()", s.ast)
@@ -7930,7 +7946,7 @@ proc overrideCheck(e: var Emitter; s: PSym) =
   e.ln "}"
 
 proc emitProc(e: var Emitter; s: PSym) =
-  e.fn = Fn(scopes: @[@[]], errLabel: "__ntc_Lerr", sym: s)
+  e.fn = Fn(scopes: @[@[]], errLabel: "__ntc_Lerr", sym: s, lean: true)
   if s.ast != nil and s.ast.len > bodyPos: deletedLocals(s.ast[bodyPos], e.fn.deleted)
   e.libRoot = e.libUse.getOrDefault(s.id)   # (see `fail`)
   let name = e.procName(s)
