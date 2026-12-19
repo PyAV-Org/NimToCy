@@ -320,7 +320,9 @@ proc checkUnions(d: var DeclSources; e: var Emitter) =
           "a union's alternatives are Python types")
 
 proc checkGenerics(d: var DeclSources; e: var Emitter) =
-  ## Procs of generic parameters, of which nimc writes no instance.
+  ## Generic procs that nimc writes no instance of: a `def` or `cpdef`
+  ## one, which Python would call, and a method or an iterator. (Another's
+  ## instances are written where they are used: see `findInstances`.)
   let t = d.tree(e, e.ownFile)
   if t == nil: return
   for n in declarations(t):
@@ -328,7 +330,15 @@ proc checkGenerics(d: var DeclSources; e: var Emitter) =
         n[genericParamsPos].kind != nkEmpty and
         "compileTime" notin routinePragmas(n) and
         "compileTime" notin pragmaNames(n[namePos]):
-      e.reportSource(e.ownFile, n, "generic procs are unsupported")
+      let pragmas = routinePragmas(n) & pragmaNames(n[namePos])
+      if n.kind == nkMethodDef:
+        e.reportSource(e.ownFile, n, "a generic method is not done yet")
+      elif n.kind == nkIteratorDef:
+        e.reportSource(e.ownFile, n, "a generic iterator is not done yet")
+      elif "def" in pragmas or "cpdef" in pragmas or "py" in pragmas:
+        e.reportSource(e.ownFile, n, "a generic `def`/`cpdef` proc, which " &
+          "Python calls, is not done: Python has no type arguments")
+  for (n, msg) in e.instanceErrors: e.report(n, msg)
 
 proc checkFields(e: var Emitter) =
   ## A class's fields that Python sees, `{.readonly.}` and `{.public.}`:

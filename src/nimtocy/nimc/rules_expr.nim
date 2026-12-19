@@ -537,6 +537,7 @@ proc checkExprRules(e: var Emitter) =
     of skVar, skLet:
       if s.ast != nil and s.ast.kind == nkIdentDefs: e.xrWalk(s.ast)
     else: discard
+  for s in e.instances: e.xrWalk(s.ast[bodyPos])   # (a generic proc's, typed)
   let text = e.sourceLines.getOrDefault(e.ownFile)
   if text.len > 0:
     e.xrWhens(parseString(text.join("\n"), newIdentCache(), e.conf, e.ownFile))

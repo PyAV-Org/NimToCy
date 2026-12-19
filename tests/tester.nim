@@ -195,10 +195,11 @@ block nimcStep:
     "idioms", "classes", "blocks", "literals", "forms", "gaps", "narrow",
     "features", "fastpaths", "enumsets", "asciicase", "algorithms", "compiletime", "seqs",
     "cursors", "objtuples", "varparams", "calldefaults", "exprs", "decls",
-    "leeway", "nimstrings", "openarrays", "speeds"]
+    "leeway", "nimstrings", "openarrays", "speeds", "generics"]
   const nimcGroups = [@["mods_base", "mods_use"], @["ring_a", "ring_b"],
     @["shapes", "tiles", "shapes_use"], @["cnums", "cnums_use"],
-    @["ways", "ways_use"], @["kin_sub", "kin_base", "kin_more"]]
+    @["ways", "ways_use"], @["kin_sub", "kin_base", "kin_more"],
+    @["generics_base", "generics_use"]]
   let nbuild = getTempDir() / "nimtocy_nimc"
   removeDir(nbuild)
   createDir(nbuild / "out")

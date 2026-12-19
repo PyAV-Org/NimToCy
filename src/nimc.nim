@@ -86,6 +86,10 @@ proc main() =
   # Each file's Python module: its name in its package (the folders of
   # `__init__` files above it).
   let run = Run(pyStrType: typed.pyStrType)
+  # (each instance of a generic proc's type arguments, which name it)
+  for _, insts in typed.graph.procInstCache:
+    for inst in insts:
+      run.instArgs[inst.sym.id] = inst.concreteTypes[0 ..< inst.genericParamsCount]
   # (Cython's directives, as nimtocy takes them, that change C)
   for d in directives:
     let parts = d.split('=', 1)

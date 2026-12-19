@@ -1,0 +1,1 @@
+generic_cpdef.nim(4, 1) Error: a generic `def`/`cpdef` proc, which Python calls, is not done: Python has no type arguments

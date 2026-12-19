@@ -1476,10 +1476,19 @@ proc from_number*(cls: PyClassOf[PyStdDecimal]; number: auto): PyStdDecimal = di
 converter cToBool*(x: SomeInteger): bool = discard   ## nonzero is true
 converter cEnumToInt*(x: enum): cint = discard        ## an enum is an `int`
 
-proc `[]`*[T](p: ptr T; i: SomeInteger): var T = p[]
-  ## C's `p[i]`
+proc `[]`*[T: not (UncheckedArray | array | seq | string | cstring | tuple)](
+    p: ptr T; i: SomeInteger): var T = p[]
+  ## C's `p[i]`. (Not of a pointer to what Nim indexes itself, which Nim
+  ## does through the pointer: in a generic proc's body, where `a[i]` is a
+  ## call of the `[]`s in scope, this would be the closer match.)
 proc `[]`*(p: ptr cchar; i: int): var cchar = p[]
   ## (C's too: else `PyBytes`'s, by `charsToBytes`, matches `i` better)
+macro `[]`*(t: tuple; i: static int): untyped = nnkBracketExpr.newTree(t, newLit(i))
+  ## Nim's own `t[i]` (and `t[i] = v`, below): in a generic proc's body,
+  ## where it is a call of the `[]`s in scope, a Python object's would
+  ## match it, by the converter to `PyTuple`.
+macro `[]=`*(t: var tuple; i: static int; v: untyped): untyped =
+  nnkAsgn.newTree(nnkBracketExpr.newTree(t, newLit(i)), v)
 # C's pointer arithmetic: typed as C types it, and no more checked than C
 # checks it (a pointer does not say how much it points at).
 proc `+`*[T](p: ptr T; n: SomeInteger): ptr T = discard

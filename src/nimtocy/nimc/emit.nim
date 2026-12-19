@@ -117,6 +117,11 @@ type
     cpdefs: HashSet[int]   ## methods Python calls too: a cpdef one's overrides
     deps: Table[string, seq[string]]   ## the run's modules each one imports
     methodProcs: seq[PSym]              ## their procs that may be methods
+    instArgs*: Table[int, seq[PType]]
+      ## a generic proc's instance's type arguments, by its symbol's id
+    shared: HashSet[int]
+      ## the procs and variables, not exported, that another module's
+      ## instance of their module's generic proc uses: exported all the same
 
   Emitter* = object
     run: Run
@@ -130,6 +135,12 @@ type
     importedModules: OrderedTable[string, string]
       ## another of the run's modules, by Python name: its C variable
     symbols, procs, starts: seq[PSym]   ## (see `prepare`)
+    instances: seq[PSym]
+      ## the instances of the run's generic procs that it uses, its own
+      ## static functions (see `findInstances`)
+    instanceIds: HashSet[int]   ## (theirs, by symbol id)
+    instanceErrors: seq[(PNode, string)]
+      ## the uses of instances that nimc writes no C of, and why
     headers: seq[string]
     protos, bodies: seq[string]
     exports: seq[(string, string)]   ## (each name, and its row of the table)
@@ -197,6 +208,8 @@ proc srcLine(e: Emitter; info: TLineInfo): int =
 proc homeFile(e: Emitter; s: PSym): string =
   ## The source file (an absolute path) that `s` is declared in: of the
   ## checker's copy, whose module may be an import cycle's (see `checkFiles`).
+  ## (An instance of a generic proc is the module's that uses it.)
+  if s.id in e.instanceIds: return e.ownFile
   let path = toFullPath(e.conf, s.info.fileIndex)
   let line = s.info.line.int
   if path in e.lines and line in 1 .. e.lines[path].len:
@@ -786,12 +799,51 @@ proc constSet(e: var Emitter; n: PNode): string =
 # ---------------------------------------------------------------------------
 # names
 
+proc typeTag(conf: ConfigRef; t: PType): string =
+  ## A short C identifier of a type argument (`u16`, `pu8`, `a4_f64`, an
+  ## object's name), which names an instance of a generic proc.
+  if t == nil: return "v"
+  if t.kind == tyStatic and t.n != nil:
+    return "s" & mangle(renderTree(t.n)).replace("_2D", "m")
+  let s = t.skipTypes({tyGenericInst, tyAlias, tySink, tyTypeDesc, tyOwned})
+  case s.kind
+  of tyBool: "b"
+  of tyChar: "c"
+  of tyInt: "int"
+  of tyInt8 .. tyInt64: "i" & $(8 shl (s.kind.ord - tyInt8.ord))
+  of tyUInt: "uint"
+  of tyUInt8 .. tyUInt64: "u" & $(8 shl (s.kind.ord - tyUInt8.ord))
+  of tyFloat, tyFloat64: "f64"
+  of tyFloat32: "f32"
+  of tyPointer: "pv"
+  of tyCstring: "cs"
+  of tyPtr: "p" & typeTag(conf, s.elementType)
+  of tyVar: "v" & typeTag(conf, s.elementType)
+  of tyUncheckedArray: "ua" & typeTag(conf, s.elementType)
+  of tyArray: "a" & $toInt64(lengthOrd(conf, s)) & "_" & typeTag(conf, s.elementType)
+  of tyRange:
+    if s.n != nil and s.n.len == 2 and s.n[0].kind in nkIntLit .. nkUInt64Lit and
+        s.n[1].kind in nkIntLit .. nkUInt64Lit:
+      ("r" & $s.n[0].intVal & "_" & $s.n[1].intVal).replace("-", "m")
+    else: typeTag(conf, s.elementType)
+  of tyTuple:
+    var items: seq[string]
+    for i in 0 ..< s.kidsLen: items.add typeTag(conf, s[i])
+    "t" & $items.len & "_" & items.join("_")
+  else:
+    if s.sym != nil: mangle(s.sym.name.s) else: mangle(typeToString(s))
+
 proc procName(e: var Emitter; s: PSym): string =
   if sfImportc in s.flags:
     e.addHeader(s)   # (C's, which its header declares)
     return s.loc.snippet
   if s.id in e.procNames: return e.procNames[s.id]
   result = "__ntc_f_" & mangle(e.modName) & "_" & mangle(s.name.s)
+  if s.id in e.instanceIds:
+    # (an instance of a generic proc: its type arguments too)
+    var args: seq[string]
+    for t in e.run.instArgs.getOrDefault(s.id): args.add typeTag(e.conf, t)
+    result.add "__" & args.join("_")
   var k = 1
   let base = result
   while result in e.procNameSet:
@@ -4158,7 +4210,7 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
     e.chk(r & " < 0", n)
     return r
   if sfImportc notin s.flags and home != e.ownFile and home in e.run.modules and
-      sfExported notin s.flags and s.name.s in e.pyImports:
+      sfExported notin s.flags and s.id notin e.run.shared and s.name.s in e.pyImports:
     # (one it does not export, imported as Python's, `from py/m import f`:
     # Python's call)
     var args: seq[DynArg]
@@ -6864,6 +6916,9 @@ proc stmt0(e: var Emitter; n: PNode) =
       # (system's of floats, and an integer's `*=`, which are no magic)
       var dst = n[1]
       if dst.kind == nkHiddenAddr: dst = dst[0]
+      elif dst.typ != nil and dst.typ.kind == tyVar:
+        # (a `var` variable itself, `mitems`' `x`: what it points at)
+        dst = newTreeIT(nkHiddenDeref, dst.info, dst.typ.elementType, dst)
       if n[2].kind == nkHiddenCallConv and n[2].len == 2 and isPy(n[2][1].typ):
         # (of an object Nim converts: Python's, as the translator's)
         let f = case n[0].sym.name.s
@@ -7358,7 +7413,8 @@ proc emitProc(e: var Emitter; s: PSym) =
   e.bodies.add e.envDefines(s, false) & "static " & sig & " {\n" &
     (head & pruneDead(e.fn.lines)).join("\n") & "\n}" & (let u = e.envDefines(s, true);
       if u.len > 0: "\n" & u.strip else: "")
-  if sfExported in s.flags or s.kind == skMethod:   # (a method: for `C.m(self)`)
+  if (sfExported in s.flags or s.kind == skMethod or s.id in e.run.shared) and
+      s.id notin e.instanceIds:   # (a method: for `C.m(self)`)
     e.exports.add (exportKey(s), "  {" & cstr(exportKey(s)) & ", (void *)" & name & ", " &
       cstr(e.signature(s, "", names = false)) & "},")
 
@@ -7878,7 +7934,7 @@ proc emitGlobal(e: var Emitter; s: PSym) =
   if isCSeq(s.typ) and not isNStr(s.typ): e.fail(s.ast, "a module's seq is not done yet")
     # (a string's is the module's as long as it is loaded)
   e.globals.add "static " & e.decl(s.typ, name, s.ast) & ";"
-  if sfExported in s.flags:
+  if sfExported in s.flags or s.id in e.run.shared:
     # (its address, for the run's other modules)
     e.exports.add ("var " & s.name.s, "  {" & cstr("var " & s.name.s) & ", (void *)&" &
       name & ", " & cstr(e.cType(s.typ, s.ast)) & "},")
@@ -7918,6 +7974,120 @@ proc topLevel*(conf: ConfigRef; n: PNode; inWhen = false): PNode =
         let r = topLevel(conf, b[^1], true)
         if r != nil: return r
   elif inWhen and n.kind notin topLevelDeclarations: return n
+
+proc genericOf(s: PSym): PSym =
+  ## The generic proc that `s` is an instance of, or nil.
+  if s.kind in {skProc, skFunc} and sfFromGeneric in s.flags:
+    result = s.instantiatedFrom
+
+proc cValueArg(t: PType): bool =
+  ## Whether a type argument is C's value: a number, a bool, a character,
+  ## an enum, a pointer, or an array, tuple or object of those.
+  if t == nil or isPy(t): return false
+  let s = t.skipTypes(abstractRange + {tyGenericInst, tyAlias, tyStatic})
+  case s.kind
+  of tyBool, tyChar, tyInt .. tyUInt64, tyEnum,
+     tyPointer, tyCstring, tyPtr, tyUncheckedArray:
+    true
+  of tyArray: cValueArg(s.elementType)
+  of tyTuple:
+    for i in 0 ..< s.kidsLen:
+      if not cValueArg(s[i]): return false
+    true
+  of tyObject:
+    proc fields(n: PNode): bool =
+      if n == nil: return true
+      if n.kind == nkSym: return cValueArg(n.sym.typ)
+      for i in 0 ..< n.safeLen:
+        if n.kind == nkRecCase and i == 0:
+          if not fields(n[0]): return false
+        elif n[i].kind in {nkOfBranch, nkElse}:
+          if not fields(n[i][^1]): return false
+        elif not fields(n[i]): return false
+      true
+    (s.baseClass == nil or cValueArg(s.baseClass)) and fields(s.n)
+  else: false
+
+proc holdsPy(t: PType): bool =
+  ## Whether a type argument is, or holds, Python's object (or Nim's
+  ## string, Python's str to nimc).
+  if t == nil: return false
+  if isPyItem(t): return true
+  let s = t.skipTypes(abstractRange + {tyGenericInst, tyAlias, tyStatic})
+  case s.kind
+  of tyArray, tySequence, tyPtr, tyUncheckedArray, tyOpenArray, tyVar:
+    holdsPy(s.elementType)
+  of tyTuple:
+    for i in 0 ..< s.kidsLen:
+      if holdsPy(s[i]): return true
+    false
+  of tyObject:
+    proc fields(n: PNode): bool =
+      if n == nil: return false
+      if n.kind == nkSym: return holdsPy(n.sym.typ)
+      for i in 0 ..< n.safeLen:
+        if fields(n[i]): return true
+      false
+    fields(s.n)
+  else: false
+
+proc findInstances(e: var Emitter; roots: seq[PNode]) =
+  ## The instances of the run's generic procs that the module uses, in
+  ## code of its own and in those instances, each a static function of its
+  ## own here (as Nim makes them for each module): `instances`. What one of
+  ## another module's uses there that the module does not export, it
+  ## exports for it (see `shared`).
+  var work: seq[(PNode, bool)]   # (and whether it is an instance's)
+  for n in roots: work.add (n, false)
+  var seen: HashSet[int]
+  var at = 0   # (in the order they are found)
+  proc walk(e: var Emitter; n: PNode; inst: bool; work: var seq[(PNode, bool)];
+            seen: var HashSet[int]) =
+    if n == nil: return
+    case n.kind
+    of nkSym:
+      let s = n.sym
+      let g = genericOf(s)
+      if g != nil and s.id notin seen and not fromCy(g) and
+          e.homeFile(g) in e.run.modules and stubOf(e.homeFile(g)).len == 0 and
+          not (g.name.s == "contains" and g.typ.n.len == 3 and
+               g.typ.n[1].sym.name.s == "a" and g.typ.n[2].sym.name.s == "b" and
+               isPy(g.typ.n[1].typ)):
+        # (not the checker's `contains` of a class, which Python's `in`
+        # asks, of no body: see `callProc`)
+        seen.incl s.id
+        # (not of a `def` or `cpdef` one, an error of its module's: see
+        # `checkGenerics`; nor of Python's objects, an error of this one's)
+        if g.hasPragma(["def", "py", "cpdef"]): return
+        var bad = ""
+        var py = holdsPy(s.typ.returnType)
+        for i in 1 ..< s.typ.n.len: py = py or holdsPy(s.typ.n[i].typ)
+        for t in e.run.instArgs.getOrDefault(s.id):
+          py = py or holdsPy(t)
+          if bad.len == 0 and not cValueArg(t):
+            bad = "a generic proc of `" & typeToString(t) &
+              "`, not a C value, is not done yet"
+        if py: bad = "a generic proc of Python objects is not done yet"
+        if bad.len > 0:
+          e.instanceErrors.add (n, bad)
+          return
+        e.instances.add s
+        e.instanceIds.incl s.id
+        if s.ast != nil and s.ast.len > bodyPos: work.add (s.ast[bodyPos], true)
+      elif inst and s.kind in {skProc, skFunc, skVar, skLet} and g == nil and
+          sfExported notin s.flags and sfImportc notin s.flags and
+          (s.kind in {skProc, skFunc} or sfGlobal in s.flags) and
+          not fromCy(s) and e.homeFile(s) != e.ownFile and
+          e.homeFile(s) in e.run.modules:
+        e.run.shared.incl s.id   # (another module's, which an instance uses)
+    of nkTemplateDef, nkMacroDef: discard
+    of nkProcDef, nkFuncDef, nkIteratorDef, nkMethodDef, nkConverterDef:
+      if n[genericParamsPos].kind == nkEmpty: e.walk(n[bodyPos], inst, work, seen)
+    else:
+      for i in 0 ..< n.safeLen: e.walk(n[i], inst, work, seen)
+  while at < work.len:
+    inc at
+    e.walk(work[at - 1][0], work[at - 1][1], work, seen)
 
 proc prepare*(run: Run; conf: ConfigRef; module: PSym; symbols: seq[PSym];
               modName, ownFile: string;
@@ -7975,9 +8145,19 @@ proc prepare*(run: Run; conf: ConfigRef; module: PSym; symbols: seq[PSym];
       for t in symbols:
         if t.kind == skProc and t.name.s == s.name.s and e.srcLine(t.info) == e.srcLine(s.info):
           e.twinOf[t.id] = s
+  var roots: seq[PNode]
+  for s in procs & starts:
+    if s.kind in {skVar, skLet}: roots.add s.ast
+    elif s.ast != nil and s.ast.len > bodyPos: roots.add s.ast[bodyPos]
+  for s in symbols:
+    if s.kind == skIterator and s.ast != nil and s.ast.len > bodyPos and
+        s.ast[genericParamsPos].kind == nkEmpty:
+      roots.add s.ast[bodyPos]
+  e.findInstances(roots)
   e.procs = procs
   e.starts = starts
   run.methodProcs.add procs
+  e.procs.add e.instances   # (after: no instance is a method)
 
 proc analyze*(e: var Emitter) =
   ## What follows from the run's classes, once `linkClasses` has linked
@@ -8085,6 +8265,10 @@ proc finish*(e: var Emitter): string =
     elif s.hasPragma(["def", "py", "cpdef"]) or e.run.isCpdef(s): e.emitWrapper(s)
     elif s.name.s in ["=cinit", "=init"] and e.methodClass(s) != nil:
       e.emitWrapper(s, register = false)   # (what the type's slots call)
+  for s in e.instances:
+    # (the instances of generic procs it uses: see `findInstances`)
+    e.emitProc(s)
+    for n in e.nested.getOrDefault(s.id): e.emitProc(n)
   for c in e.classes: e.emitClass(c)
   # (the other modules' classes it uses, each after its base)
   # (and those that their structs use in turn)

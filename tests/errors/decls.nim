@@ -1,7 +1,7 @@
 ## Declarations nimc can't compile, or that Python would read otherwise.
 
-proc ident[T](x: T): T = x
-proc twice*(a: cint): cint {.def.} = ident(a) * 2
+proc ident*[T](x: T): T {.def.} = x
+proc twice*(a: cint): cint {.def.} = a * 2
 
 type Holder* = ref object of RootObj
   x*: cint
