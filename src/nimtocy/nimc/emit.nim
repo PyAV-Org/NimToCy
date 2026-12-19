@@ -7626,19 +7626,54 @@ proc itemDefault(e: var Emitter; t: PType; n: PNode): string =
   if isNStr(t): e.konst('s', "") else: e.localDefault(t, n)
 
 proc assignsFirst(body: PNode; sym: PSym): bool =
-  ## Whether a body's first statement gives `sym` its value.
-  var b = body
-  while b.kind in {nkStmtList, nkStmtListExpr} and b.len > 0:
-    var i = 0
-    while i < b.len - 1 and b[i].kind in {nkEmpty, nkCommentStmt}: inc i
-    b = b[i]
-  proc returns(n: PNode): bool =
-    if n.kind == nkReturnStmt: return true
+  ## Whether a body gives `sym` its value on each path before anything
+  ## reads it or returns: of an `if` or `case` with an `else`, each branch
+  ## (a raise leaves to where errors are handled, which needs none).
+  proc isSet(n: PNode): bool =
+    n.kind in {nkAsgn, nkFastAsgn, nkSinkAsgn} and n[0].kind == nkSym and n[0].sym.id == sym.id
+  proc touches(n: PNode): bool =
+    # (reads `sym`, or returns without giving it a value, or leaves a
+    # block; giving it one is no read, as Nim's `return nil` does)
+    if n == nil: return false
+    if n.kind == nkReturnStmt: return n.len == 0 or not isSet(n[0]) or touches(n[0][1])
+    if n.kind == nkBreakStmt: return true
+    if isSet(n): return touches(n[1])
+    if n.kind == nkSym and n.sym.id == sym.id: return true
+    if n.kind in {nkProcDef, nkFuncDef, nkLambda, nkIteratorDef}: return false
     for i in 0 ..< n.safeLen:
-      if returns(n[i]): return true
-  # (not of a value that may return first, as `result = (...; return; x)`)
-  b.kind in {nkAsgn, nkFastAsgn} and b[0].kind == nkSym and b[0].sym.id == sym.id and
-    not returns(b[1])
+      if touches(n[i]): return true
+  proc assigns(n: PNode): bool =
+    case n.kind
+    of nkStmtList, nkStmtListExpr:
+      for c in n:
+        if assigns(c): return true
+        if touches(c): return false
+      false
+    of nkAsgn, nkFastAsgn, nkSinkAsgn:
+      # (not of a value that may return first, as `result = (...; return; x)`)
+      isSet(n) and not touches(n[1])
+    of nkReturnStmt: n.len > 0 and not touches(n)
+    of nkIfStmt, nkIfExpr:
+      if n.len == 0 or n[^1].kind notin {nkElse, nkElseExpr}: return false
+      for b in n:
+        if b.kind in {nkElifBranch, nkElifExpr} and touches(b[0]): return false
+        if not assigns(b[^1]): return false
+      true
+    of nkCaseStmt:
+      if touches(n[0]) or n[^1].kind notin {nkElse, nkElseExpr}: return false
+      for i in 1 ..< n.len:
+        if not assigns(n[i][^1]): return false
+      true
+    of nkBlockStmt, nkBlockExpr:
+      proc breaks(n: PNode): bool =
+        if n == nil: return false
+        if n.kind == nkBreakStmt: return true
+        for i in 0 ..< n.safeLen:
+          if breaks(n[i]): return true
+      not breaks(n[1]) and assigns(n[1])
+    of nkPragmaBlock: assigns(n[1])
+    else: false
+  assigns(body)
 
 proc pruneOnce(lines: seq[string]): seq[string] =
   ## `pruneDead`'s one pass.
