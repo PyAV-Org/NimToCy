@@ -2262,6 +2262,34 @@ static int __ntc_seq_slice(__ntc_seq *dst, __ntc_seq s, Py_ssize_t a, Py_ssize_t
   __ntc_seq_move(dst, &r);
   return 0;
 }
+/* ---- Nim's openArray of C values: a pointer to the first item and their
+   number, a view of an array's, a seq's or a string's (see emit.nim) ---- */
+
+/* A seq's items, as an openArray points at them (NULL of none). */
+#define __NTC_OAP(s) ((s).p ? (void *)__NTC_ITEMS(char, s) : NULL)
+/* Nim's check of `toOpenArray(x, a, b)` of `n` items: 0, or -1 (an
+   IndexError), unless it is empty (`b == a - 1`). */
+static int __ntc_oa_check(Py_ssize_t a, Py_ssize_t b, Py_ssize_t n) {
+  if (__ntc_likely(b - a == -1 || ((size_t)a < (size_t)n && (size_t)b < (size_t)n))) return 0;
+  PyErr_Format(PyExc_IndexError, "index out of bounds: %zd .. %zd not in 0 .. %zd", a, b, n - 1);
+  return -1;
+}
+/* A seq of items `a ..< b` of the `n` at `p`, a copy (empty where `b` is
+   before `a`, as a seq's slice is). */
+static int __ntc_seq_of(__ntc_seq *dst, const void *p, Py_ssize_t n, Py_ssize_t a,
+                        Py_ssize_t b, size_t isz) {
+  __ntc_seq r = {0};
+  if (b < a) b = a;
+  if (a < 0 || b > n) {
+    PyErr_Format(PyExc_IndexError, "index %zd not in 0 .. %zd", a < 0 ? a : b - 1, n - 1);
+    return -1;
+  }
+  if (__ntc_seq_new(&r, b - a, isz) < 0) return -1;
+  if (b > a) memcpy(__NTC_ITEMS(char, r), (const char *)p + (size_t)a * isz, (size_t)(b - a) * isz);
+  __ntc_seq_move(dst, &r);
+  return 0;
+}
+
 /* `i`, an index of `n` items, or -1 (an IndexError, as Nim's). */
 static Py_ssize_t __ntc_ix(Py_ssize_t i, Py_ssize_t n) {
   if (__ntc_likely((size_t)i < (size_t)n)) return i;

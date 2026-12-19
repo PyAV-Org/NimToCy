@@ -144,6 +144,7 @@ type
     procNames: Table[int, string]   ## a proc's C name, by symbol id
     typeNames: Table[int, string]   ## a struct's C name, by type id
     tupleNames: Table[string, string]  ## a tuple's C struct, by its items'
+    oaNames: HashSet[string]   ## the item types of the openArray structs made
     helpers: HashSet[string]        ## the converters made so far
     typeDefs: seq[string]           ## the structs, each after its fields'
     globals: seq[string]            ## the module's variables
@@ -491,6 +492,13 @@ proc isLentSeq(t: PType): bool =
 proc seqItem(t: PType): PType =
   t.skipTypes({tyGenericInst, tyAlias, tySink, tyVar, tyLent, tyDistinct}).elementType
 
+proc isOpenArray(t: PType): bool =
+  ## Whether `t` is Nim's `openArray` (or `varargs`) of C values, or a `var`
+  ## one: a `__ntc_oa_*` (see `oaName`). (One of Python objects is `isPy`.)
+  if t == nil or isPy(t): return false
+  let s = t.skipTypes({tyGenericInst, tyAlias, tySink, tyVar, tyLent})
+  s.kind in {tyOpenArray, tyVarargs} and s.elementType.kind != tyEmpty
+
 proc isClass(t: PType): bool =
   ## A class of the program's (`ref object`), whose procs are its methods,
   ## not one of Python's that cy.nim declares.
@@ -562,10 +570,12 @@ const classValues = {"PyObject": "PyBaseObject_Type", "PyInt": "PyLong_Type",
   ## Python's classes that are values (`isinstance(x, int)`), not types
   ## checked exactly (see `builtinOf`)
 
+proc oaName(e: var Emitter; t: PType; n: PNode): string
 proc cType(e: var Emitter; t: PType; n: PNode = nil): string =
   ## The C type of `t` (an array's is its item's: see `decl`).
   if t == nil: return "void"
   if isPy(t): return "PyObject *"
+  if isOpenArray(t): return e.oaName(t, n)   # (a `var` one too: see `oaOf`)
   if t.sym != nil and t.sym.name.s in cNames and
       t.kind notin {tyGenericInst, tyGenericBody}:
     return cNames[t.sym.name.s]
@@ -647,6 +657,21 @@ proc decl(e: var Emitter; t: PType; name: string; n: PNode = nil): string =
   else:
     let c = e.cType(t, n)
     if c.endsWith("*"): c & name else: c & " " & name
+
+proc oaName(e: var Emitter; t: PType; n: PNode): string =
+  ## The C struct of an openArray of `t`'s items, as Nim passes one: a
+  ## pointer to the first, and their number. One for each item type, of a
+  ## name that another module's is the same as (its procs' signatures
+  ## match).
+  let item = t.skipTypes({tyGenericInst, tyAlias, tySink, tyVar, tyLent}).elementType
+  let key = e.decl(item, "", n).strip
+  result = "__ntc_oa_" & mangle(key)
+  if key in e.oaNames: return
+  e.oaNames.incl key
+  let p = if item.skipTypes({tyGenericInst, tyAlias}).kind == tyArray: e.decl(item, "(*p)", n)
+          else: e.decl(item, "*p", n)
+  e.typeDefs.add "typedef struct " & result & " {\n  " & p & ";\n  Py_ssize_t len;\n} " &
+    result & ";"
 
 proc isVoid(t: PType): bool = t == nil or t.kind == tyVoid
 
@@ -1694,6 +1719,149 @@ proc seqIndex(e: var Emitter; s: string; key: PNode): string =
   if isBackwards(key): "(" & s & ".len - (Py_ssize_t)(" & e.expr(backwardsOf(key)) & "))"
   else: "(Py_ssize_t)(" & e.expr(key) & ")"
 
+# Nim's openArray of C values: a view of the items of an array, a seq or a
+# string (or of a run of them), passed by value as Nim passes it, a pointer
+# to the first and their number (a `__ntc_oa_*`: see `oaName`). Nothing is
+# copied: a `var` one writes into the caller's items. As in Nim, it is a
+# parameter's type only.
+
+proc oaArg(n: PNode): PNode =
+  ## What `n` (an openArray, or what one is made of) reads: past Nim's
+  ## conversions to it, and the address and dereference of a `var` one.
+  result = n
+  while true:
+    if result.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and result.len == 2:
+      result = result[1]
+    elif result.kind in {nkHiddenAddr, nkHiddenDeref} and result.len == 1:
+      result = result[0]
+    else: break
+
+proc isOaSlice(n: PNode): bool =
+  ## `toOpenArray(x, a, b)` (or `toOpenArrayByte`).
+  n.kind in nkCallKinds and n[0].kind == nkSym and n[0].sym.magic == mSlice and n.len == 4
+
+proc oaSlice(e: var Emitter; n: PNode): string
+proc oaOf(e: var Emitter; n: PNode): string
+
+proc oaFill(e: var Emitter; dst: string; x: PNode; t: PType; n: PNode) =
+  ## `dst`, a struct of the openArray type `t`, made the view of `x`'s
+  ## items: another openArray's, a literal's (in an array of the
+  ## function's), a seq's or a string's, or an array's.
+  let item = t.skipTypes({tyGenericInst, tyAlias, tySink, tyVar, tyLent}).elementType
+  let lit = if x.kind == nkBracket: x else: constItems(x)
+  if lit == nil and (isOpenArray(x.typ) or isOaSlice(x)):
+    # (of another item type's struct: `toOpenArrayByte` of a string's)
+    let o = e.oaOf(x)
+    e.ln dst & ".p = (void *)" & o & ".p; " & dst & ".len = " & o & ".len;"
+  elif lit != nil:
+    if lit.len == 0:
+      e.ln dst & ".p = NULL; " & dst & ".len = 0;"
+      return
+    inc e.fn.tmps
+    let a = "__ntc_l" & $e.fn.tmps
+    e.fn.decls.add e.decl(item, a & "[" & $lit.len & "]", n) & ";"
+    for i, it in lit:
+      if item.skipTypes({tyGenericInst, tyAlias}).kind == tyArray:
+        e.ln "memcpy(" & a & "[" & $i & "], " & e.expr(it) & ", sizeof(" & a & "[0]));"
+      else: e.ln a & "[" & $i & "] = " & e.expr(it) & ";"
+    e.ln dst & ".p = " & a & "; " & dst & ".len = " & $lit.len & ";"
+  elif isCSeq(x.typ):
+    let sv = e.seqLv(x)
+    e.ln dst & ".p = __NTC_OAP(" & sv & "); " & dst & ".len = " & sv & ".len;"
+  elif x.typ.skipTypes(abstractVar + {tyGenericInst, tyAlias}).kind == tyArray:
+    let (lo, hi) = e.arrayBounds(x)
+    e.ln dst & ".p = " & e.expr(x) & "; " & dst & ".len = " & $(hi - lo + 1) & ";"
+  else: e.fail(n, "an openArray of a `" & typeToString(x.typ) & "` is not done yet")
+
+proc oaOf(e: var Emitter; n: PNode): string =
+  ## The openArray, a C struct, that `n` passes: of a parameter passed on,
+  ## the parameter itself; else one made here.
+  let x = oaArg(n)
+  if isOaSlice(x): return e.oaSlice(x)
+  let t = if isOpenArray(n.typ): n.typ else: x.typ
+  if not isOpenArray(t): e.fail(n, "no openArray of a `" & typeToString(t) & "`")
+  if isOpenArray(x.typ) and x.kind != nkBracket and e.cType(x.typ, n) == e.cType(t, n):
+    return e.expr(x)
+  result = e.cVar(e.cType(t, n))
+  e.oaFill(result, x, t, n)
+
+proc oaSlice(e: var Emitter; n: PNode): string =
+  ## `toOpenArray(x, a, b)`: a view of `x`'s items `a .. b`, checked as
+  ## Nim's are (an IndexError, unless it is empty, `b == a - 1`); of a C
+  ## pointer or a `cstring`, which has no length, unchecked.
+  let src = oaArg(n[1])
+  let st = src.typ.skipTypes(abstractVar + {tyGenericInst, tyAlias})
+  let base = e.cVar(e.cType(n.typ, n))
+  let unchecked = st.kind in {tyPtr, tyCstring, tyUncheckedArray}
+  if unchecked: e.ln base & ".p = (void *)" & e.expr(src) & ";"
+  else: e.oaFill(base, src, n.typ, n)
+  # (an array's indexes from its first, which C's are from 0)
+  let first = if st.kind == tyArray: toInt64(firstOrd(e.conf, st.indexType)) else: 0'i64
+  let (a, b) = (e.cVar("Py_ssize_t"), e.cVar("Py_ssize_t"))
+  e.ln a & " = (Py_ssize_t)(" & e.expr(n[2]) & ")" & (if first != 0: " - " & $first else: "") &
+    "; " & b & " = (Py_ssize_t)(" & e.expr(n[3]) & ")" &
+    (if first != 0: " - " & $first else: "") & ";"
+  if not unchecked: e.chk("__ntc_oa_check(" & a & ", " & b & ", " & base & ".len) < 0", n)
+  result = e.cVar(e.cType(n.typ, n))
+  e.ln result & ".p = " & base & ".p + " & a & "; " & result & ".len = " & b & " - " & a & " + 1;"
+
+proc oaAt(e: var Emitter; o, i: string; n: PNode): string =
+  ## Item `i` of the openArray `o`, checked against its length as Nim's
+  ## `[]` is (an IndexError): C's location of it.
+  let k = e.cVar("Py_ssize_t")
+  e.ln k & " = __ntc_ix(" & i & ", " & o & ".len);"
+  e.chk(k & " < 0", n)
+  o & ".p[" & k & "]"
+
+proc oaCopy(e: var Emitter; o, a, b: string; n: PNode): string =
+  ## A seq of the openArray `o`'s items `a ..< b`, a copy (empty where `b`
+  ## is before `a`; an IndexError of an item it does not have).
+  result = e.seqVar
+  e.chk("__ntc_seq_of(&" & result & ", " & o & ".p, " & o & ".len, " & a & ", " & b &
+    ", sizeof(*" & o & ".p)) < 0", n)
+
+proc oaCall(e: var Emitter; n: PNode; s: PSym): (bool, string) =
+  ## A call of system's procs of an openArray of C values: `xs[^k]` and its
+  ## `[]=`, and a slice, `xs[a .. b]` (a seq, a copy, as Nim's).
+  if n.len notin 3..4 or not isOpenArray(oaArg(n[1]).typ) or
+      s.name.s notin ["[]", "[]="]:
+    return (false, "")
+  let o = e.oaOf(n[1])
+  var key = unwrapArg(n[2])
+  while key.kind == nkStmtListExpr and key.len > 0: key = key[^1]   # (`..<`'s)
+  if s.name.s == "[]" and key.kind in nkCallKinds and key[0].kind == nkSym and
+      key[0].sym.name.s in ["..", "..<", "..^", "..<^"]:
+    let op = key[0].sym.name.s
+    let a = e.seqIndex(o, key[1])
+    var b = e.seqIndex(o, key[2])
+    if op in ["..", "..^"]: b = "(" & b & " + 1)"
+    if op in ["..^", "..<^"]: b = "(" & o & ".len - (Py_ssize_t)(" & e.expr(key[2]) & "))" &
+      (if op == "..^": " + 1" else: "")
+    return (true, e.oaCopy(o, a, b, n))
+  if isBackwards(key) or key.typ != nil and
+      key.typ.skipTypes(abstractRange).kind in {tyInt .. tyUInt64}:
+    let at = e.oaAt(o, e.seqIndex(o, key), n)
+    if s.name.s == "[]=":
+      e.ln at & " = " & e.expr(n[3]) & ";"
+      return (true, "")
+    return (true, if n.typ != nil and n.typ.kind == tyVar: "(&" & at & ")" else: at)
+  (false, "")
+
+proc noOpenArrays(e: var Emitter; s: PSym) =
+  ## An openArray parameter where nimc has none: of a `def` or `cpdef`
+  ## proc's, which Python calls (Nim's is a view of its caller's items, a
+  ## parameter's type only), or of Python objects.
+  if s.typ == nil or s.typ.n == nil: return
+  for i in 1 ..< s.typ.n.len:
+    if s.typ.n[i].kind != nkSym: continue
+    let pt = s.typ.n[i].sym.typ.skipTypes({tyGenericInst, tyAlias, tySink, tyVar})
+    if pt.kind != tyOpenArray: continue
+    if s.hasPragma(["def", "cpdef"]):
+      e.fail(s.typ.n[i], "an `openArray` parameter of a `def` or `cpdef` proc, which " &
+        "Python calls: take a `seq`")
+    if isPy(pt):
+      e.fail(s.typ.n[i], "an openArray of Python objects is not done yet")
+
 # Nim's string is a seq of its UTF-8 bytes (`char`s), with a NUL after the
 # last (see runtime.h): what a seq has, it has. Python's str of it, and it
 # of a str, are of UTF-8 and "surrogateescape", both ways (`box`, `unbox`).
@@ -1995,6 +2163,17 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
         ", " & (if b != nil: e.obj(b) else: e.obj(n[2])) & ", " & op & ");"
       e.chk(r & " < 0", n)
       return r
+  if m == mSlice and isOpenArray(n.typ): return e.oaOf(n)
+  if n.len > 1 and (isOpenArray(oaArg(n[1]).typ) or isOaSlice(oaArg(n[1]))):
+    case m
+    of mLengthOpenArray: return "(" & e.oaOf(n[1]) & ".len)"
+    of mHigh: return "(" & e.oaOf(n[1]) & ".len - 1)"
+    of mLow: return "((Py_ssize_t)0)"
+    else: discard
+  if m == mOpenArrayToSeq and n.len == 2 and isCSeq(n.typ):
+    # (`@xs`: a seq of a copy of its items)
+    let o = e.oaOf(n[1])
+    return e.oaCopy(o, "0", o & ".len", n)
   block:
     let r = e.strMagic(n, m)
     if r.done: return r.code
@@ -3988,6 +4167,9 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
   if sfImportc notin s.flags and m != nil and home != e.ownFile:
     # (Nim's library: what Python has of it)
     block:
+      let (done, code) = e.oaCall(n, s)
+      if done: return code
+    block:
       let (done, code) = e.seqCall(n, s)
       if done: return code
     if s.name.s == "$" and n.len == 2 and isNStr(n.typ) and not e.objMade(n):
@@ -4526,6 +4708,7 @@ proc exprRaw(e: var Emitter; n: PNode): string =
       return e.unboxed(n.typ, r, n)   # (`b.find(x)`, Nim's `int`)
     e.callProc(n, s)
   of nkConv, nkHiddenStdConv, nkHiddenSubConv, nkCast:
+    if isOpenArray(n.typ) and n.kind != nkCast: return e.oaOf(n)   # (a view of `n[1]`'s items)
     let src = n[1]
     let src0 = src.typ.skipTypes({tyGenericInst, tyAlias, tySink, tyRange})
     let to = n.typ.skipTypes({tyGenericInst, tyAlias, tySink, tyRange})
@@ -4572,11 +4755,13 @@ proc exprRaw(e: var Emitter; n: PNode): string =
       e.fail(n, "a string that a tuple or an object holds, passed to a `var` " &
         "parameter or taken by its address, is not done yet: use a variable")
     if n.kind == nkHiddenAddr and isPy(n[0].typ): e.expr(n[0])
+    elif n.kind == nkHiddenAddr and isOpenArray(n.typ): e.oaOf(n)   # (a `var` one: the same)
     else: "(&" & e.expr(n[0]) & ")"
   of nkHiddenDeref, nkDerefExpr:
     # (an object's `lent` or `var` is the object: a `PyObject *`)
     if n.kind == nkHiddenDeref and isPy(n.typ) and isPy(n[0].typ): e.expr(n[0])
     elif isLentSeq(n[0].typ): e.expr(n[0])   # (a view: the seq itself)
+    elif n.kind == nkHiddenDeref and isOpenArray(n[0].typ): e.expr(n[0])   # (a `var` one's)
     elif n.typ != nil and n.typ.skipTypes(abstractVar + {tyGenericInst, tyAlias}).kind ==
         tyUncheckedArray:
       e.expr(n[0])   # (`p[]` of a `ptr UncheckedArray[T]`, C's `T *`: the pointer)
@@ -4591,6 +4776,7 @@ proc exprRaw(e: var Emitter; n: PNode): string =
       items.add c
     "((" & e.cType(n.typ, n) & "){" & (if items.len == 0: "0" else: items.join(", ")) & "})"
   of nkBracket:
+    if isOpenArray(n.typ): return e.oaOf(n)   # (`varargs`' items)
     let a = n.typ.skipTypes({tyGenericInst, tyAlias})
     if a.elementType.kind == tyEmpty or isPyItem(a.elementType):
       # (a `def` proc's `*args`: Python's tuple of them)
@@ -4623,6 +4809,9 @@ proc exprRaw(e: var Emitter; n: PNode): string =
     if isCSeq(n[0].typ) and constItems(n[0]) == nil:
       let sv = e.seqLv(n[0])
       return e.seqAt(sv, "(Py_ssize_t)(" & e.expr(n[1]) & ")", n[0].typ, n)
+    if isOpenArray(oaArg(n[0]).typ) or isOaSlice(oaArg(n[0])):
+      let o = e.oaOf(n[0])
+      return e.oaAt(o, "(Py_ssize_t)(" & e.expr(n[1]) & ")", n)
     if a.kind in {tyArray, tyPtr, tyUncheckedArray} or
         a.kind == tySequence and constItems(n[0]) != nil:
       var idx = e.expr(n[1])
@@ -5574,6 +5763,31 @@ proc seqLoop(e: var Emitter; src: PNode; iv, xv: PSym; body, n: PNode) =
   dec e.fn.ind
   e.ln "}"
 
+proc oaLoop(e: var Emitter; src: PNode; iv, xv: PSym; body, n: PNode) =
+  ## `for x in xs` or `for i, x in xs` (and `mitems`, `mpairs`, whose `x` is
+  ## the item itself) of an openArray: each of its items.
+  let o = e.oaOf(src)
+  let item = oaArg(src).typ.skipTypes({tyGenericInst, tyAlias, tySink, tyVar, tyLent}).elementType
+  let k = e.tmp
+  e.ln "for (" & e.forInit("Py_ssize_t", [(k, "0")]) & "; " & k & " < " & o & ".len; " &
+    k & "++) {"
+  inc e.fn.ind
+  if iv != nil:
+    e.ln e.hoist(e.decl(iv.typ, e.localName(iv), n), e.castTo(iv.typ, k, n))
+  let name = e.localName(xv)
+  if xv.typ.kind in {tyVar, tyLent}:
+    let p = if item.skipTypes({tyGenericInst, tyAlias}).kind == tyArray: e.decl(item, "(*" & name & ")", n)
+            else: e.decl(item, "*" & name, n)
+    e.ln e.hoist(p, "&" & o & ".p[" & k & "]")
+  elif item.skipTypes({tyGenericInst, tyAlias}).kind == tyArray:
+    e.ln e.hoist(e.decl(item, name, n), "")
+    e.ln "memcpy(" & name & ", " & o & ".p[" & k & "], sizeof(" & name & "));"
+  else:
+    e.ln e.hoist(e.decl(item, name, n), o & ".p[" & k & "]")
+  dec e.fn.ind
+  e.body(body)
+  e.ln "}"
+
 proc itemPtr(e: var Emitter; item: PType; name: string; n: PNode): string =
   ## A pointer to an array's item, declared: `T *p`, or of an item that is
   ## an array itself, `T (*p)[n]`.
@@ -5594,6 +5808,9 @@ proc pairsLoop(e: var Emitter; n: PNode) =
     return
   if isCSeq(seqArg(call[1]).typ) and constItems(seqArg(call[1])) == nil:
     e.seqLoop(call[1], n[0].sym, n[1].sym, n[3], n)
+    return
+  if isOpenArray(oaArg(call[1]).typ) or isOaSlice(oaArg(call[1])):
+    e.oaLoop(call[1], n[0].sym, n[1].sym, n[3], n)
     return
   let a = call[1].typ.skipTypes(abstractVar + {tyGenericInst, tyAlias})
   let (first, last) = e.arrayBounds(call[1])
@@ -5769,6 +5986,9 @@ proc forStmt(e: var Emitter; n: PNode) =
       return
     if isCSeq(seqArg(call[1]).typ) and constItems(seqArg(call[1])) == nil:
       e.seqLoop(call[1], nil, v, n[2], n)
+      return
+    if isOpenArray(oaArg(call[1]).typ) or isOaSlice(oaArg(call[1])):
+      e.oaLoop(call[1], nil, v, n[2], n)
       return
     let a = call[1].typ.skipTypes(abstractVar + {tyGenericInst, tyAlias})
     let (lo, hi) = e.arrayBounds(call[1])
@@ -6672,6 +6892,7 @@ proc signature(e: var Emitter; s: PSym; name: string; names = true): string =
   ## (`int (char *, int)`).
   var params: seq[string]
   let t = s.typ
+  e.noOpenArrays(s)
   for i in 1 ..< t.n.len:
     let p = t.n[i].sym
     if isMarker(p.typ): continue
@@ -6715,6 +6936,11 @@ proc touchesPython(n: PNode): bool =
       n.kind == nkSym and n.sym.kind in {skParam, skVar, skLet, skResult,
         skForVar, skTemp} and isCSeq(n.sym.typ):
     return true   # (a seq of C values: its memory, its index, may fail)
+  if n.kind == nkBracketExpr and n.len == 2 and isOpenArray(oaArg(n[0]).typ) or
+      isOaSlice(n) or n.kind in nkCallKinds and n.len > 1 and n[0].kind == nkSym and
+        (n[0].sym.magic == mOpenArrayToSeq or n[0].sym.name.s in ["[]", "[]="] and
+         isOpenArray(oaArg(n[1]).typ)):
+    return true   # (an openArray's index, a slice's bounds, a copy's memory)
   for i in 0 ..< n.safeLen:
     if touchesPython(n[i]): return true
 
@@ -7142,6 +7368,7 @@ proc emitGenerator(e: var Emitter; s: PSym; qual: string; pyclass = false;
   let name = e.procName(s)
   let stem = name[8 .. ^1]
   let t = s.typ
+  e.noOpenArrays(s)
   var params, takes: seq[string]
   for i in 1 ..< t.n.len:
     let p = t.n[i].sym

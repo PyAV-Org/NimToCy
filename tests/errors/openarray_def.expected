@@ -1,0 +1,1 @@
+openarray_def.nim(4, 12) Error: nimc: an `openArray` parameter of a `def` or `cpdef` proc, which Python calls: take a `seq`
