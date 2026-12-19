@@ -250,3 +250,83 @@ proc movedPoints*(): seq[int] {.def.} =
   var ps = @[MPt(x: 1, y: 2), MPt(x: 3, y: 4)]
   for p in ps.mitems: p.x = p.x + p.y
   for p in ps: result.add p.x
+
+# A seq in an object, a tuple or an array of them: its own, copied with
+# it, freed with it (a class's field of such an object too)
+type
+  Bag = object
+    items: seq[int]
+    name: PyStr
+    n: int
+  Shelf = object
+    bag: Bag
+    tags: seq[float]
+  Keeper = ref object
+    bag: Bag
+
+proc mkBag(k: int): Bag =
+  result.n = k
+  for i in 0 ..< k: result.items.add i * 10
+
+proc bagCopy*(): seq[int] {.def.} =
+  var a = Bag(items: @[1, 2], name: "a")
+  var b = a
+  b.items.add 3
+  a.items[0] = 9
+  result = a.items & b.items
+
+proc bagResults*(k: int): int {.def.} =
+  var total = 0
+  for i in 0 ..< k:
+    let b = mkBag(i)
+    total += b.items.len + b.n
+  total
+
+proc shelfCopy*(): seq[float] {.def.} =
+  var s = Shelf(bag: mkBag(2), tags: @[1.5])
+  var t = s
+  t.tags.add 2.5
+  t.bag.items.add 7
+  result = s.tags & t.tags
+  result.add float(s.bag.items.len * 10 + t.bag.items.len)
+
+proc bagArray*(): seq[int] {.def.} =
+  var arr: array[2, Bag]
+  arr[0] = mkBag(3)
+  arr[1] = arr[0]
+  arr[1].items.add 99
+  var other = arr
+  other[0].items.setLen 1
+  result = arr[0].items & arr[1].items & other[0].items
+
+proc bagKeeper*(): seq[int] {.def.} =
+  let k = Keeper()
+  k.bag = mkBag(2)
+  k.bag.items.add 5
+  let copy = k.bag
+  k.bag.items.setLen 0
+  result = copy.items
+  result.add k.bag.items.len
+
+proc tupleSeq*(): (int, int) {.def.} =
+  var t: (seq[int], int)
+  t[0].add 4
+  var u = t
+  u[0].add 5
+  (t[0].len, u[0].len)
+
+proc bagReset*(): int {.def.} =
+  var b: Bag
+  b.items.add 1
+  b = Bag()
+  b.items.len
+
+proc bagMitems*(): seq[int] {.def.} =
+  var b = mkBag(3)
+  for x in b.items.mitems: x += 1
+  b.items
+
+var modBag: Bag
+proc bagModule*(): int {.def.} =
+  modBag = mkBag(4)
+  modBag.items.len

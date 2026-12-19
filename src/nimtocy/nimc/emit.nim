@@ -395,8 +395,6 @@ proc tupleName(e: var Emitter; t: PType; n: PNode): string =
   e.tupleNames[key] = result
   var fields: seq[string]
   for i in 0 ..< t.kidsLen:
-    if t[i].skipTypes({tyGenericInst, tyAlias}).kind == tySequence and not isPy(t[i]):
-      e.fail(n, "a seq in a tuple is not done yet")
     fields.add "  " & e.itemDecl(t[i], "f" & $i, n) & ";"
   # (`()`: C has no struct of no member, as MSVC says, though GCC and Clang
   # let it be)
@@ -430,9 +428,6 @@ proc structName(e: var Emitter; t: PType; n: PNode): string =
   var fields: seq[string]
   for f in t.n:
     if f.kind != nkSym: e.fail(n, "an object's case is not done yet")
-    if f.sym.typ.skipTypes({tyGenericInst, tyAlias}).kind == tySequence and
-        not isPy(f.sym.typ):
-      e.fail(n, "a seq in an object is not done yet")
     fields.add "  " & e.itemDecl(f.sym.typ, fieldName(f.sym), n) & ";"
   if fields.len == 0: fields.add "  char __ntc_empty;"
   e.typeDefs.add "struct " & name & " {\n" & fields.join("\n") & "\n};"
@@ -485,16 +480,17 @@ proc foreignStruct(e: var Emitter; t: PType): bool =
   t.sym != nil and (sfImportc in t.sym.flags or e.pushedHeader(t.sym).len > 0 or
     stubOf(e.homeFile(t.sym)).len > 0)
 
+proc isCSeq(t: PType): bool
 proc pyItemTypes(e: var Emitter; t: PType; at = ""): seq[(string, PType)] =
-  ## The objects of a C tuple, object or array of type `t`, by their paths
-  ## in it (`.f0`, `.f1.f0`, `.name`, `[1].f0`), with their types. A
-  ## variable that holds one owns them; one that an expression gives (a
+  ## The objects and the seqs of C values of a C tuple, object or array of
+  ## type `t`, by their paths in it (`.f0`, `.f1.f0`, `.name`, `[1].f0`),
+  ## with their types. A variable that holds one owns them; one that an expression gives (a
   ## call's, an object's converted) is held until the statement ends; a
   ## literal lends its items.
   if t == nil or isPy(t): return
   let tt = t.skipTypes(abstractRange + {tyGenericInst, tyAlias})
   proc add(e: var Emitter; r: var seq[(string, PType)]; p: string; it: PType) =
-    if isPyItem(it): r.add (p, it)
+    if isPyItem(it) or isCSeq(it): r.add (p, it)
     else: r.add e.pyItemTypes(it, p)
   case tt.kind
   of tyTuple:
@@ -510,15 +506,32 @@ proc pyItemTypes(e: var Emitter; t: PType; at = ""): seq[(string, PType)] =
     e.fields(tt.n, at, result)
   of tyArray:
     let each = e.pyItemTypes(tt.elementType)
-    if each.len == 0 and not isPyItem(tt.elementType): return
+    if each.len == 0 and not isPyItem(tt.elementType) and not isCSeq(tt.elementType):
+      return
     # (more than `arrayItemsMax` is an error: see `decl`)
     for i in 0 ..< min(lengthOrd(nil, tt).toInt, arrayItemsMax):
       e.add(result, at & "[" & $i & "]", tt.elementType)
   else: discard
 
+proc isSeqItem(t: PType): bool =
+  ## Whether an item `pyItemTypes` gives is a seq of C values (one of a
+  ## Nim string is Python's str: see `isPyItem`).
+  isCSeq(t) and not isPyItem(t)
+
 proc pyItems(e: var Emitter; t: PType; at = ""): seq[string] =
-  ## The paths of `pyItemTypes`.
-  for (p, _) in e.pyItemTypes(t, at): result.add p
+  ## The paths of `pyItemTypes`' objects.
+  for (p, it) in e.pyItemTypes(t, at):
+    if not isSeqItem(it): result.add p
+
+proc seqItems(e: var Emitter; t: PType): seq[(string, PType)] =
+  ## The paths of `pyItemTypes`' seqs, and their types.
+  for (p, it) in e.pyItemTypes(t):
+    if isSeqItem(it): result.add (p, it)
+
+proc ownsItems(e: var Emitter; t: PType): bool =
+  ## Whether a tuple, an object or an array holds objects or seqs of its
+  ## own, which a variable of it owns (see `pyItemTypes`).
+  e.pyItemTypes(t).len > 0
 
 proc isCSeq(t: PType): bool =
   ## Whether `t` is Nim's `seq` of C values (past `var`): a `__ntc_seq`.
@@ -620,9 +633,9 @@ proc seqOfArrays(e: var Emitter; t: PType; n: PNode) =
   if isCSeq(t) and not isNStr(t) and
       seqItem(t).skipTypes({tyGenericInst, tyAlias, tyDistinct}).kind == tyArray:
     e.fail(n, "a seq of arrays is not done yet")
-  if isCSeq(t) and not isNStr(t) and e.pyItems(seqItem(t)).len > 0:
+  if isCSeq(t) and not isNStr(t) and e.ownsItems(seqItem(t)):
     e.fail(n, "a seq of `" & typeToString(seqItem(t)) &
-      "`, which holds Python objects, is not done yet")
+      "`, which holds Python objects or seqs, is not done yet")
 
 proc cType(e: var Emitter; t: PType; n: PNode = nil): string =
   ## The C type of `t` (an array's is its item's: see `decl`).
@@ -739,9 +752,9 @@ proc decl(e: var Emitter; t: PType; name: string; n: PNode = nil): string =
     let ce = e.cEnumLen(s, n)
     if ce.len > 0: return e.decl(s.elementType, name & "[" & ce & "]", n)
     let len = toInt64(lengthOrd(e.conf, s))
-    if len > arrayItemsMax and e.pyItems(s).len > 0:
+    if len > arrayItemsMax and e.ownsItems(s):
       e.fail(n, "an array of more than " & $arrayItemsMax &
-        " items that hold Python objects is not done yet")
+        " items that hold Python objects or seqs is not done yet")
     e.decl(s.elementType, name & "[" & $len & "]", n)
   elif s.kind == tyPtr and s.elementType.skipTypes({tyGenericInst,
       tyAlias}).kind == tyArray:
@@ -1090,6 +1103,10 @@ proc tupleTmp(e: var Emitter; t: PType; code: string; n: PNode): string =
   inc e.fn.tmps
   result = "__ntc_tt" & $e.fn.tmps
   e.fn.decls.add e.cType(t, n) & " " & result & " = {0};"
+  for (p, _) in e.seqItems(t):
+    # (its seqs: freed as the function ends; a loop's last ones first)
+    e.fn.seqVars.add result & p
+    if code.len > 0: e.ln "__ntc_seq_free(&" & result & p & ");"
   if code.len > 0: e.ln result & " = " & code & ";"
   for p in e.pyItems(t):
     e.fn.objVars.add result & p   # (and as the function ends, if it raised)
@@ -1100,40 +1117,51 @@ proc tupleLocal(e: var Emitter; name: string; t: PType; n: PNode; owns = true) =
   ## A variable of a tuple of objects, declared first, zeroed: it owns them,
   ## and gives them back as the function ends (but the result, which its
   ## caller takes).
-  if name & e.pyItems(t)[0] in e.fn.objVars: return
+  if name & "#owned" in e.fn.seqDecl: return
   if name notin e.fn.seqDecl:
     e.fn.seqDecl.incl name
     e.fn.decls.add e.decl(t, name, n) & " = {0};"
   if owns:
+    e.fn.seqDecl.incl name & "#owned"
     for p in e.pyItems(t): e.fn.objVars.add name & p
+    for (p, _) in e.seqItems(t): e.fn.seqVars.add name & p
 
+proc itemSize(e: var Emitter; t: PType; n: PNode): string
 proc copyTuple(e: var Emitter; dst, src: string; t: PType; n: PNode) =
-  ## `dst = src`, of a tuple of objects: `dst` takes references of its own,
-  ## then gives back its old ones. A tuple the statement holds (see
-  ## `tupleTmp`) is taken over instead.
+  ## `dst = src`, of a tuple, object or array that holds objects or seqs:
+  ## `dst` takes references and copies of its own, then gives back its old
+  ## ones. One the statement holds (see `tupleTmp`) is taken over instead.
   let ps = e.pyItems(t)
-  if t.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind == tyArray:
-    # (an array's: C copies it with `memcpy`, the old objects kept aside)
-    e.ln "{ PyObject *__ntc_to[" & $ps.len & "] = {" &
-      ps.mapIt(dst & it).join(", ") & "};"
-    for p in ps: e.ln "  Py_XINCREF(" & src & p & ");"
-    e.ln "  memmove(" & dst & ", " & src & ", sizeof(" & dst & "));"
-    for i in 0 ..< ps.len: e.ln "  Py_XDECREF(__ntc_to[" & $i & "]);"
-    e.ln "}"
-    return
-  let ct = e.cType(t, n)
-  var held = true
+  let ss = e.seqItems(t)
+  let arr = t.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind == tyArray
+  var held = not arr and src.startsWith("__ntc_tt") and src != dst
   for p in ps:
     if e.fn.scopes[^1].find(src & p) < 0: held = false
-  e.ln "{ " & ct & " __ntc_tn = " & src & ", __ntc_to = " & dst & ";"
-  if held and src != dst:
+  # (the new value, its seqs copied first: if that fails, `dst` is as it was)
+  let tn = if arr: src else: "__ntc_tn"
+  e.ln "{"
+  if not arr: e.ln "  " & e.cType(t, n) & " __ntc_tn = " & src & ";"
+  if ss.len > 0 and not held:
+    e.ln "  __ntc_seq __ntc_ns[" & $ss.len & "];"
+    e.ln "  memset(__ntc_ns, 0, sizeof(__ntc_ns));"
+    for i, (p, it) in ss:
+      e.chk("__ntc_seq_assign(&__ntc_ns[" & $i & "], " & src & p & ", " &
+        e.itemSize(it, n) & ") < 0", n)
+  if ps.len > 0: e.ln "  PyObject *__ntc_to[" & $ps.len & "] = {" & ps.mapIt(dst & it).join(", ") & "};"
+  if ss.len > 0: e.ln "  __ntc_seq __ntc_ts[" & $ss.len & "] = {" & ss.mapIt(dst & it[0]).join(", ") & "};"
+  if held:
     for p in ps:
       e.fn.scopes[^1].delete e.fn.scopes[^1].find(src & p)
       e.ln "  " & src & p & " = NULL;"
+    for (p, _) in ss: e.ln "  " & src & p & " = (__ntc_seq){0};"
   else:
-    for p in ps: e.ln "  Py_XINCREF(__ntc_tn" & p & ");"
-  e.ln "  " & dst & " = __ntc_tn;"
-  for p in ps: e.ln "  Py_XDECREF(__ntc_to" & p & ");"
+    for p in ps: e.ln "  Py_XINCREF(" & tn & p & ");"
+  if arr: e.ln "  memmove(" & dst & ", " & src & ", sizeof(" & dst & "));"
+  else: e.ln "  " & dst & " = __ntc_tn;"
+  if not held:
+    for i, (p, _) in ss: e.ln "  " & dst & p & " = __ntc_ns[" & $i & "];"
+  for i in 0 ..< ps.len: e.ln "  Py_XDECREF(__ntc_to[" & $i & "]);"
+  for i in 0 ..< ss.len: e.ln "  __ntc_seq_free(&__ntc_ts[" & $i & "]);"
   e.ln "}"
 
 proc unboxTuple(e: var Emitter; t: PType; o, dst, fail: string; n: PNode): string
@@ -1142,14 +1170,21 @@ proc clearTuple(e: var Emitter; dst: string; t: PType; n: PNode) =
   ## `dst`, a tuple, object or array of objects, made Nim's default: its
   ## C values zeroed, its objects as a variable's start (see
   ## `itemDefault`), its old ones given back.
-  let its = e.pyItemTypes(t)
+  var its: seq[(string, PType)]
+  for (p, it) in e.pyItemTypes(t):
+    if not isSeqItem(it): its.add (p, it)
+  let ss = e.seqItems(t)
   var defaults: seq[string]
   for (_, it) in its: defaults.add e.itemDefault(it, n)
-  e.ln "{ PyObject *__ntc_to[" & $its.len & "] = {" &
-    its.mapIt(dst & it[0]).join(", ") & "};"
+  e.ln "{"
+  if its.len > 0:
+    e.ln "  PyObject *__ntc_to[" & $its.len & "] = {" & its.mapIt(dst & it[0]).join(", ") & "};"
+  if ss.len > 0:
+    e.ln "  __ntc_seq __ntc_ts[" & $ss.len & "] = {" & ss.mapIt(dst & it[0]).join(", ") & "};"
   e.ln "  memset(&" & dst & ", 0, sizeof(" & dst & "));"
   for i, (p, _) in its: e.ln "  " & dst & p & " = Py_NewRef(" & defaults[i] & ");"
   for i in 0 ..< its.len: e.ln "  Py_XDECREF(__ntc_to[" & $i & "]);"
+  for i in 0 ..< ss.len: e.ln "  __ntc_seq_free(&__ntc_ts[" & $i & "]);"
   e.ln "}"
 
 proc capture(e: var Emitter; body: proc (e: var Emitter): string):
@@ -1165,7 +1200,6 @@ proc expr(e: var Emitter; n: PNode): string
 proc exprRaw(e: var Emitter; n: PNode): string
 proc stmt(e: var Emitter; n: PNode)
 proc seqVar(e: var Emitter): string
-proc itemSize(e: var Emitter; t: PType; n: PNode): string
 proc strLit(e: var Emitter; text: string): string
 proc strOf(e: var Emitter; o: string; n: PNode): string
 proc objMade(e: Emitter; n: PNode): bool
@@ -4490,7 +4524,7 @@ proc resultOf(e: var Emitter; call: string; s: PSym; n: PNode): string =
     # (a C function's object: a new reference, NULL when it raised, as
     # Cython's `object` result; a `{.borrowed.}` one, the caller's own too)
     return e.objTmp((if s.hasPragma(["borrowed"]): "Py_XNewRef(" & call & ")" else: call), n)
-  if e.pyItems(ret).len > 0:
+  if e.ownsItems(ret):
     # (a tuple of objects, which its caller holds until the statement ends)
     let r = e.tupleTmp(ret, call, n)
     if s.id in e.fallible: e.chk("PyErr_Occurred()", n)
@@ -5012,7 +5046,8 @@ proc exprRaw(e: var Emitter; n: PNode): string =
       var k = p.find({'.', '['}, 1)
       if k < 0: k = p.len
       let top = p[0 ..< k]
-      if top notin given: fields.add p & " = " & e.itemDefault(it, n)
+      if top notin given and not isSeqItem(it):
+        fields.add p & " = " & e.itemDefault(it, n)
     "((" & name & "){" & (if fields.len == 0: "0" else: fields.join(", ")) & "})"
   of nkDotExpr:
     if n[1].kind != nkSym or n[1].sym.kind != skField:
@@ -5171,7 +5206,7 @@ proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
     # (`let (a, b) = obj`, which Nim reads from a tuple: Python's unpacking,
     # of exactly as many items, each held by the tuple to the end)
     let k = t.kidsLen
-    if e.pyItems(t).len > 0: e.tupleLocal(name, s.typ, n)
+    if e.ownsItems(t): e.tupleLocal(name, s.typ, n)
     elif name notin e.fn.seqDecl:
       e.fn.seqDecl.incl name
       e.fn.decls.add e.cType(t, n) & " " & name & " = {0};"
@@ -5238,7 +5273,7 @@ proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
   if s.kind == skLet and t.kind == tyTuple and value != nil:
     let k = e.constTuple(value)
     if k.len > 0: e.fn.constTuples[s.id] = k
-  if e.pyItems(t).len > 0 and s.id notin e.fn.constTuples:
+  if e.ownsItems(t) and s.id notin e.fn.constTuples:
     # (a tuple of objects: they are its own; but a `let` of literals', the
     # module's constants, lent)
     if s.id in e.envField:
@@ -5497,7 +5532,7 @@ proc assignValue(e: var Emitter; dst: string; t: PType; src: PNode) =
       nkContinueStmt, nkDiscardStmt, nkAsgn, nkFastAsgn}:
     e.stmt(src)   # (a branch that leaves, or is no value)
   elif t.skipTypes({tyGenericInst, tyAlias, tySink}).kind == tyArray and
-      e.pyItems(t).len == 0:
+      not e.ownsItems(t):
     e.ln "memcpy(" & dst & ", " & e.expr(src) & ", sizeof(" & dst & "));"
   elif isLentSeq(t):
     # (a view: the seq, its items borrowed)
@@ -5506,7 +5541,7 @@ proc assignValue(e: var Emitter; dst: string; t: PType; src: PNode) =
     e.ln dst & " = " & e.seqLv(v) & ";"
   elif isCSeq(t):
     e.seqAssign(dst, t, src)
-  elif e.pyItems(t).len > 0:
+  elif e.ownsItems(t):
     e.copyTuple(dst, e.expr(src), t, src)
   elif isPy(t):
     let c = if isPy(src.typ) or src.typ == nil or
@@ -5858,7 +5893,7 @@ proc assignPattern(e: var Emitter; o: string; pats: seq[PNode]; n: PNode) =
       let h = e.ownedLocal(v)
       e.ln "__NTC_SET(" & h & ", " & o & ");"
       e.checked(h, v.typ, n)
-    elif e.pyItems(v.typ).len > 0:
+    elif e.ownsItems(v.typ):
       # (a tuple of objects: references of its own, as `o` goes)
       e.tupleLocal(e.localName(v), v.typ, n)
       e.ln "{ int __r = 0; " & e.unboxTuple(v.typ, o, e.localName(v), "__r = -1", n) &
@@ -6840,7 +6875,7 @@ proc stmt0(e: var Emitter; n: PNode) =
             e.ln "Py_DECREF(" & u & "[" & $i & "]);"
           elif isPy(v.typ):
             e.ln "__NTC_SET(" & e.ownedLocal(v) & ", " & u & "[" & $i & "]);"
-          elif e.pyItems(v.typ).len > 0:
+          elif e.ownsItems(v.typ):
             e.tupleLocal(e.localName(v), v.typ, d)
             e.ln "{ int __r = 0; " & e.unboxTuple(v.typ, u & "[" & $i & "]", e.localName(v),
               "__r = -1", d) & " Py_DECREF(" & u & "[" & $i & "]); if (__r < 0) " &
@@ -6868,7 +6903,7 @@ proc stmt0(e: var Emitter; n: PNode) =
           if isPy(v.typ):
             # (the value's item, lent: the variable's own reference)
             e.ln "__NTC_SET(" & e.ownedLocal(v) & ", Py_XNewRef(" & t & ".f" & $i & "));"
-          elif e.pyItems(v.typ).len > 0:
+          elif e.ownsItems(v.typ):
             e.tupleLocal(e.localName(v), v.typ, d)
             e.copyTuple(e.localName(v), t & ".f" & $i, v.typ, d)
           else: e.ln e.hoist(e.decl(v.typ, e.localName(v), d), t & ".f" & $i)
@@ -7774,6 +7809,8 @@ proc box(e: var Emitter; t: PType; c: string; n: PNode): string =
 proc unboxTuple(e: var Emitter; t: PType; o, dst, fail: string; n: PNode): string =
   ## `o` converted into `dst`, a variable that owns a tuple's objects (see
   ## `tupleLocal`): references of its own, its old ones given back.
+  if e.seqItems(t).len > 0:
+    e.fail(n, "a `" & typeToString(t) & "` that holds a seq, from Python, is not done yet")
   if e.pyItems(t).len == 0: return e.unbox(t, o, dst, fail, n)
   let ct = e.cType(t, n)
   var s = "{ " & ct & " __ntc_tn, __ntc_to = " & dst & "; " &
@@ -8027,6 +8064,7 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
     # (a tuple of objects: its references, the proc's result's, given back)
     var drop = ""
     for p in e.pyItems(ret): drop.add " Py_XDECREF(__ntc_r" & p & ");"
+    for (p, _) in e.seqItems(ret): drop.add " __ntc_seq_free(&__ntc_r" & p & ");"
     if fallible:
       body.add "    if (" & (case kindOf(ret)
         of kInt, kFloat: "__ntc_r == " & e.castTo(ret, "-1", s.ast) & " && PyErr_Occurred()"

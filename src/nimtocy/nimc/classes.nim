@@ -848,7 +848,11 @@ proc held(e: var Emitter; f: PSym): seq[(string, PType)] =
   ## of a tuple, an object or an array (see `pyItemTypes`).
   if f.holds: @[("", f.typ)]
   elif f.isWeakref: @[]
-  else: e.pyItemTypes(f.typ)
+  else: e.pyItemTypes(f.typ).filterIt(not isSeqItem(it[1]))
+
+proc heldSeqs(e: var Emitter; f: PSym): seq[string] =
+  ## The seqs of a tuple, an object or an array that the field holds.
+  if f.holds or f.isWeakref: @[] else: e.seqItems(f.typ).mapIt(it[0])
 
 proc needsGc(e: var Emitter; c: ClassInfo): bool =
   ## Whether the class, or a base, holds objects: only such a class is the
@@ -1102,8 +1106,9 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
     L.add "    Py_SET_REFCNT(o, Py_REFCNT(o) - 1);"
     L.add "    PyErr_SetRaisedException(exc); }"
   for f in c.fields:
-    if e.held(f).len > 0:
+    if e.held(f).len > 0 or e.heldSeqs(f).len > 0:
       for (q, _) in e.held(f): L.add "  Py_CLEAR(" & p & "->" & fieldName(f) & q & ");"
+      for q in e.heldSeqs(f): L.add "  __ntc_seq_free(&" & p & "->" & fieldName(f) & q & ");"
     elif isCSeq(f.typ): L.add "  __ntc_seq_free(&" & p & "->" & fieldName(f) & ");"
       # (a string's or a seq's: the object's own)
   if c.base == nil:

@@ -65,3 +65,12 @@ assert m.unsignedText() == "@[1, 255] @[65535] @[4294967295]", m.unsignedText()
 assert m.bumped(1) == [102, 103, 104]
 assert m.paired() == [10, 21, 32]
 assert m.movedPoints() == [3, 7]
+assert m.bagCopy() == [9, 2, 1, 2, 3], m.bagCopy()
+assert m.bagResults(5) == 20, m.bagResults(5)
+assert m.shelfCopy() == [1.5, 1.5, 2.5, 23.0], m.shelfCopy()
+assert m.bagArray() == [0, 10, 20, 0, 10, 20, 99, 0], m.bagArray()
+assert m.bagKeeper() == [0, 10, 5, 0], m.bagKeeper()
+assert m.tupleSeq() == (1, 2), m.tupleSeq()
+assert m.bagReset() == 0
+assert m.bagMitems() == [1, 11, 21], m.bagMitems()
+assert m.bagModule() == 4

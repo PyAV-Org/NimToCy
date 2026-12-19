@@ -1,1 +1,1 @@
-array_held.nim(4, 7) Error: nimc: an array of more than 16 items that hold Python objects is not done yet
+array_held.nim(4, 7) Error: nimc: an array of more than 16 items that hold Python objects or seqs is not done yet
