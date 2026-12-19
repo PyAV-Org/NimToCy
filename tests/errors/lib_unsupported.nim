@@ -3,5 +3,5 @@
 
 import std/times
 
-proc durText*(): string {.def.} =
-  $initDuration(seconds = 3)
+proc shown*(): string {.def.} =
+  $getTime()

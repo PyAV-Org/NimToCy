@@ -72,3 +72,8 @@ proc sealedSub*(): SealedSub {.def.} =
   result.n = 2
 
 proc sealedCalled*(): Sealed {.def.} = Sealed()
+
+# A proc whose result is an array, which another module calls: C returns
+# it in a struct, one of the same name in each
+proc corners*(w, h: int): array[4, int] =
+  [0, w, h, w * h]

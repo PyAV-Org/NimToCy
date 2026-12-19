@@ -6,7 +6,7 @@
 
 import std/[strutils, sequtils]
 
-const libModules* = ["monotimes", "times"]
+const libModules* = ["monotimes", "times", "winlean"]
   ## Modules of Nim's library whose procs, generic or not, nimc compiles
   ## from their Nim, as the module's own, where it uses them (see emit.nim's
   ## `libProc`). Each tests the system: a module that imports one is each

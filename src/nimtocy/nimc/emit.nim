@@ -973,6 +973,26 @@ proc typeTag(conf: ConfigRef; t: PType): string =
   else:
     if s.sym != nil: mangle(s.sym.name.s) else: mangle(typeToString(s))
 
+proc isArrayResult(t: PType): bool =
+  ## Whether a proc's result of `t` is an array: C returns it in a struct
+  ## of it (see `arrayRet`).
+  t != nil and t.skipTypes({tyGenericInst, tyAlias, tyDistinct}).kind == tyArray
+
+proc arrayRet(e: var Emitter; t: PType; n: PNode): string =
+  ## The struct a proc's array result of type `t` is returned in, its one
+  ## member `a` (C returns no array): one of each C type of array.
+  let d = e.decl(t, "a", n).strip
+  # (named by its items' type and its lengths: `__ntc_ret_double_3`)
+  result = "__ntc_ret_" & mangle(d.replace(" a[", "_").replace("][", "_").replace("]", ""))
+  if "ret " & result notin e.helpers:
+    e.helpers.incl "ret " & result
+    e.typeDefs.add "typedef struct " & result & " { " & d & "; } " & result & ";"
+
+proc retExpr(e: var Emitter; t: PType; r: string; n: PNode): string =
+  ## What a function returns of its result `r`: of an array, the struct of
+  ## it (whose type C lets read the array's items, its member's).
+  if isArrayResult(t): "(*(" & e.arrayRet(t, n) & " *)" & r & ")" else: r
+
 proc signature(e: var Emitter; s: PSym; name: string; names = true): string
 proc procName(e: var Emitter; s: PSym): string =
   if sfImportc in s.flags:
@@ -2229,6 +2249,16 @@ proc objMade(e: Emitter; n: PNode): bool =
     return n[0].typ != nil and n[0].typ.skipTypes({tyGenericInst, tyAlias}).kind in
       {tyVar, tyLent, tyPtr} and e.objMade(n[0])
   else: return false
+
+proc nimvmElse(n: PNode): PNode =
+  ## Of `when nimvm: ... else: b`, which Nim leaves to the code it makes,
+  ## `b`, what runs; else nil.
+  let c = if n.kind == nkWhenStmt and n.len == 2 and n[0].kind == nkElifBranch: n[0][0]
+          else: nil
+  if c != nil and (c.kind == nkIdent and c.ident.s == "nimvm" or
+      c.kind == nkSym and c.sym.name.s == "nimvm") and n[1].kind == nkElse:
+    n[1][0]
+  else: nil
 
 proc seqDepth(t: PType): int =
   ## How many seqs deep `t` is: a string's 1, a `seq[string]`'s 2.
@@ -4707,6 +4737,12 @@ proc resultOf(e: var Emitter; call: string; s: PSym; n: PNode): string =
     if s.id in e.fallible: e.chk("PyErr_Occurred()", n)
     return r
   let ret = s.typ.returnType
+  if isArrayResult(ret) and sfImportc notin s.flags:
+    # (in the struct C returns it in: its array)
+    let r = e.cVar(e.arrayRet(ret, n))
+    e.ln r & " = " & call & ";"
+    if s.id in e.fallible: e.chk("PyErr_Occurred()", n)
+    return r & ".a"
   if sfImportc in s.flags and isPy(ret):
     # (a C function's object: a new reference, NULL when it raised, as
     # Cython's `object` result; a `{.borrowed.}` one, the caller's own too)
@@ -7158,10 +7194,17 @@ proc stmt0(e: var Emitter; n: PNode) =
     if e.fn.full:
       e.ln "goto __ntc_Lend;"
     else:
-      e.ln(if e.fn.ret.isVoid: "return;" else: "return " & e.localName(e.fn.resultSym) & ";")
+      e.ln(if e.fn.ret.isVoid: "return;"
+           else: "return " & e.retExpr(e.fn.ret, e.localName(e.fn.resultSym), n) & ";")
   of nkIfStmt, nkCaseStmt, nkIfExpr:
     e.branches(n, proc (e: var Emitter; b: PNode) = e.stmt(b))
   of nkPragmaBlock: e.stmt(n[1])   # (`{.cast(raises: []).}:`: its body)
+  of nkWhenStmt:
+    # (`when nimvm:`, which Nim leaves to the code it makes: run, not at
+    # compile time, its `else`)
+    let b = nimvmElse(n)
+    if b != nil: e.stmt(b)
+    else: e.fail(n, "a `when` that Nim left is not done yet")
   of nkForStmt:
     inc e.fn.loops
     e.fn.loopScopes.add e.fn.scopes.len
@@ -7302,10 +7345,8 @@ proc signature(e: var Emitter; s: PSym; name: string; names = true): string =
   var params: seq[string]
   let t = s.typ
   e.noOpenArrays(s)
-  if t.returnType != nil and
-      t.returnType.skipTypes({tyGenericInst, tyAlias, tyDistinct}).kind == tyArray:
-    # (C returns no array: Nim's C passes it the caller's)
-    e.fail(s.ast, "a proc's `array` result is not done yet")
+  if isArrayResult(t.returnType) and e.ownsItems(t.returnType):
+    e.fail(s.ast, "a proc's `array` result of Python objects or seqs is not done yet")
   for i in 1 ..< t.n.len:
     let p = t.n[i].sym
     if isMarker(p.typ): continue
@@ -7327,8 +7368,9 @@ proc signature(e: var Emitter; s: PSym; name: string; names = true): string =
     # (a proc of no result that may raise: 0, or -1 when it did)
     return "int " & name & "(" &
       (if params.len == 0: "void" else: params.join(", ")) & ")"
-  (if ret.isVoid: "void " else: e.cType(ret, s.ast) &
-    (if e.cType(ret, s.ast).endsWith("*"): "" else: " ")) & name & "(" &
+  let rt = if ret.isVoid: "void" elif isArrayResult(ret): e.arrayRet(ret, s.ast)
+           else: e.cType(ret, s.ast)
+  rt & (if rt.endsWith("*"): "" else: " ") & name & "(" &
     (if params.len == 0: "void" else: params.join(", ")) & ")"
 
 proc touchesPython(n: PNode): bool =
@@ -7767,10 +7809,10 @@ proc emitProc(e: var Emitter; s: PSym) =
         if isCSeq(e.fn.ret): errValue = "__ntc_seq_free(&" & r & ");"
       else: discard   # (the caller asks Python whether it raised)
     e.epilogue(fallible, e.sourceName(pyMethodName(s)), errValue,
-      if e.fn.ret.isVoid: (if fallible: "__ntc_st" else: "") else: r)
+      if e.fn.ret.isVoid: (if fallible: "__ntc_st" else: "") else: e.retExpr(e.fn.ret, r, s.ast))
   elif not e.fn.ret.isVoid and (e.fn.lines.len == 0 or
       not e.fn.lines[^1].strip.startsWith("return ")):
-    e.ln "return " & e.localName(e.fn.resultSym) & ";"
+    e.ln "return " & e.retExpr(e.fn.ret, e.localName(e.fn.resultSym), s.ast) & ";"
   var head: seq[string]
   for d in e.fn.decls: head.add "  " & d
   e.bodies.add e.envDefines(s, false) & "static " & sig & " {\n" &
@@ -8254,6 +8296,25 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
     body.add "  __ntc_res = Py_NewRef(Py_None);"
   elif isPy(ret) or s.kind == skIterator:
     body.add "  __ntc_res = " & call & ";"   # (a generator's maker: its object)
+  elif isArrayResult(ret):
+    # (the struct C returns it in: of numbers, a list of them, as Cython's;
+    # of chars, the str of its C string)
+    let tt = ret.skipTypes(abstractRange + {tyGenericInst, tyAlias})
+    let item = tt.elementType.skipTypes(abstractRange + {tyGenericInst, tyAlias})
+    body.add "  { " & e.arrayRet(ret, s.ast) & " __ntc_rs = " & call & ";"
+    if fallible: body.add "    if (PyErr_Occurred()) goto __ntc_Ldone;"
+    if item.kind == tyChar:
+      body.add "    __ntc_res = PyUnicode_FromString((const char *)__ntc_rs.a); }"
+    elif kindOf(item) in {kInt, kFloat, kBool}:
+      let len = e.arrayLen(tt, s.ast)
+      body.add "    Py_ssize_t __i;"
+      body.add "    __ntc_res = PyList_New(" & $len & ");"
+      body.add "    for (__i = 0; __ntc_res && __i < " & $len & "; __i++) {"
+      body.add "      PyObject *__it = " & e.box(item, "__ntc_rs.a[__i]", s.ast) & ";"
+      body.add "      if (!__it || PyList_SetItem(__ntc_res, __i, __it) < 0) Py_CLEAR(__ntc_res);"
+      body.add "    } }"
+    else: e.fail(s.ast, "a `def` proc's `array` result of `" & typeToString(item) &
+      "` is not done yet")
   else:
     body.add "  { " & e.decl(ret, "__ntc_r", s.ast) & " = " & call & ";"
     # (a tuple of objects: its references, the proc's result's, given back)
@@ -8400,7 +8461,7 @@ proc holdsPy(t: PType): bool =
   else: false
 
 const libGenerics = ["sum", "prod", "cumsummed", "max", "min", "find",
-                     "count", "reversed", "deduplicate"]
+                     "count", "reversed", "deduplicate", "floorDiv", "floorMod"]
   ## Generic procs of Nim's library that nimc compiles from their own Nim,
   ## as instances of the module's: `sum(s)` of a seq of C values. (Others
   ## of the library are Python's, or C that nimc writes itself.)
@@ -8494,6 +8555,11 @@ proc findInstances(e: var Emitter; roots: seq[PNode]) =
     of nkTemplateDef, nkMacroDef: discard
     of nkProcDef, nkFuncDef, nkIteratorDef, nkMethodDef, nkConverterDef:
       if n[genericParamsPos].kind == nkEmpty: e.walk(n[bodyPos], inst, work, seen, lib)
+    of nkWhenStmt:
+      let b = nimvmElse(n)   # (not what runs when compiling)
+      if b != nil: e.walk(b, inst, work, seen, lib)
+      else:
+        for i in 0 ..< n.safeLen: e.walk(n[i], inst, work, seen, lib)
     else:
       for i in 0 ..< n.safeLen: e.walk(n[i], inst, work, seen, lib)
   while at < work.len:

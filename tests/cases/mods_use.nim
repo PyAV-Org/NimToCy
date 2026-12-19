@@ -1,6 +1,6 @@
 ## Another module's procs, called as C functions, and its classes: their
 ## fields and methods, and a subclass of one here.
-from mods_base import Counter, twice, label, mustBePositive, reset, limit, registry, Sealed, history, Span, span, widened
+from mods_base import Counter, twice, label, mustBePositive, reset, limit, registry, Sealed, history, Span, span, widened, corners
 
 type Stepper* = ref object of Counter
   step*: cint
@@ -80,3 +80,5 @@ type SealedHere* = ref object of Sealed
 proc sealedSubHere*(): SealedHere {.def.} =
   result = new(SealedHere)
   result.m = 3
+
+proc area*(w, h: int): int {.def.} = corners(w, h)[3] + corners(w, h)[1]

@@ -28,3 +28,7 @@ proc shifted*(): bool {.def.} =
   let b = a + initDuration(milliseconds = 5)
   b - a == initDuration(milliseconds = 5) and b - initDuration(milliseconds = 5) == a and
     (b - a).inMicroseconds == 5000
+
+proc durText*(s, ms: int): string {.def.} = $initDuration(seconds = s, milliseconds = ms)
+
+proc unixNow*(): int64 {.def.} = getTime().toUnix

@@ -1,6 +1,7 @@
-## A proc whose result is an array: C returns none.
+## A proc whose result is an array of Python objects: their references
+## aren't passed back yet.
 
-proc arr(x: int): array[3, int] =
+proc objs(x: PyObject): array[2, PyObject] =
   result[0] = x
 
-proc use*(x: int): int {.def.} = arr(x)[0]
+proc use*(x: PyObject): PyObject {.def.} = objs(x)[0]

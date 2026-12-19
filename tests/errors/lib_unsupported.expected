@@ -1,1 +1,1 @@
-lib_unsupported.nim(7, 3) Error: nimc: Nim's `$` (of times) can't be compiled yet: a proc's `array` result is not done yet (at times.nim(766, 1))
+lib_unsupported.nim(7, 3) Error: nimc: Nim's `$` (of times) can't be compiled yet: an object that inherits is not done yet (at times.nim(2355, 8))

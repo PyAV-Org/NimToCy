@@ -50,4 +50,5 @@ try:
     raise AssertionError("made")
 except TypeError:
     pass
+assert mods_use.area(3, 4) == 15
 print("mods_use: all checks passed")
