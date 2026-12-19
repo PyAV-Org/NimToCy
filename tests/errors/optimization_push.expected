@@ -1,0 +1,1 @@
+optimization_push.nim(4, 20) Error: nimc: a pushed `optimization`, which Nim ignores: write `{.optimization: speed.}` as a statement of the module, whose C file it raises (`-O2`)
