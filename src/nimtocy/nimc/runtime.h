@@ -3009,7 +3009,24 @@ __NTC_SHARED PyObject *__ntc_base_new(PyTypeObject *base, PyTypeObject *t, PyObj
    empty tuple), which makes the object and runs no `=cinit` (see
    `classDef`) */
 static PyObject *__ntc_nim_new(PyObject *t) {
-  return ((newfunc)PyType_GetSlot((PyTypeObject *)t, Py_tp_new))((PyTypeObject *)t, NULL, NULL);
+  newfunc f = (newfunc)PyType_GetSlot((PyTypeObject *)t, Py_tp_new);
+  if (!f) {
+    /* (`{.noPythonNew.}`'s, which Python leaves out of the type: its
+       module's, which it exports as `new C`) */
+    PyObject *m = PyType_GetModule((PyTypeObject *)t), *name;
+    const char *s;
+    char key[256];
+    if (!m) return NULL;
+    name = PyObject_GetAttrString(t, "__name__");
+    if (!name) return NULL;
+    s = PyUnicode_AsUTF8AndSize(name, NULL);
+    if (!s) { Py_DECREF(name); return NULL; }
+    PyOS_snprintf(key, sizeof key, "new %s", s);
+    Py_DECREF(name);
+    f = (newfunc)__ntc_import_c(m, key, "newfunc");
+    if (!f) return NULL;
+  }
+  return f((PyTypeObject *)t, NULL, NULL);
 }
 
 __NTC_SHARED void __ntc_base_dealloc(PyTypeObject *base, PyObject *o) {

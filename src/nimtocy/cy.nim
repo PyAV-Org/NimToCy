@@ -114,6 +114,9 @@ template classmethod*() {.pragma.}
   ## it, a first parameter `typedesc[C]` makes a static method.)
 template pyclass*() {.pragma.}       ## a plain Python class
 template noGcClear*() {.pragma.}     ## `@cython.no_gc_clear`: see the README
+template noPythonNew*() {.pragma.}
+  ## A class that Python cannot make (`C()` raises TypeError), and its
+  ## subclasses: its module makes one by `new(C)`
 template bases*(b: untyped) {.pragma.}         ## Python class bases
 template annotation*(doc: string) {.pragma.}   ## class attribute annotation
 template decorator*(d: untyped) {.pragma.}     ## any other `@decorator`

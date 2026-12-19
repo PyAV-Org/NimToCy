@@ -37,3 +37,20 @@ proc tagged*(o: var PyObject; tag: PyStr): int =
   ## (a `var` parameter of a Python type: called as `mb.tagged(x, "t")` too)
   o = tag & ":" & $o
   len(tag)
+
+# a class Python cannot make (`{.noPythonNew.}`), nor its subclass: this
+# module makes them, and another module, by `new(C)`
+type Sealed* {.noPythonNew.} = ref object of RootObj
+  n* {.readonly.}: int
+
+type SealedSub* = ref object of Sealed
+
+proc sealed*(n: int): Sealed {.def.} =
+  result = new(Sealed)
+  result.n = n
+
+proc sealedSub*(): SealedSub {.def.} =
+  result = new(SealedSub)
+  result.n = 2
+
+proc sealedCalled*(): Sealed {.def.} = Sealed()

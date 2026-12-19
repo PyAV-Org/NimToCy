@@ -382,6 +382,7 @@ proc findClasses(e: var Emitter; symbols: seq[PSym]; source: PNode) =
     c.tyVar = "__ntc_T_" & c.mang
     c.final = "final" in pragmas.getOrDefault(s.name.s)
     c.noGcClear = "noGcClear" in pragmas.getOrDefault(s.name.s)
+    c.noPythonNew = "noPythonNew" in pragmas.getOrDefault(s.name.s)
     if obj.n != nil:
       for f in obj.n:
         if f.kind == nkSym:
@@ -894,8 +895,19 @@ proc vecNew(e: Emitter; c: ClassInfo): bool =
   var b = c
   while b != nil:
     if b.home != e.modName or (b.cinit != nil and kwargsCinit(b.cinit)): return false
+    # (nor one that Python cannot make, whose call is type's, which says so)
+    if b.noPythonNew: return false
     b = b.base
   true
+
+proc pythonCannotMake(c: ClassInfo): bool =
+  ## Whether Python cannot make the class: `{.noPythonNew.}`, of it or of
+  ## a base.
+  var b = c
+  while b != nil:
+    if b.noPythonNew: return true
+    b = b.base
+  false
 
 proc emitClass(e: var Emitter; c: ClassInfo) =
   ## The type's slots and spec (see `classInit` for its making).
@@ -978,6 +990,11 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
     L.add "  return o;"
     L.add "}"
   slots.add "{Py_tp_new, __ntc_new_" & m & "}"
+  if c.pythonCannotMake:
+    # (which Python then leaves out of the type: for `new(C)` of another
+    # module, the module exports it; see `__ntc_nim_new`)
+    e.exports.add ("new " & c.name, "  {" & cstr("new " & c.name) &
+      ", (void *)__ntc_new_" & m & ", \"newfunc\"},")
   if c.init != nil:
     let w = e.procName(c.init).replace("__ntc_f_", "__ntc_w_")
     L.add "static int __ntc_init_" & m & "(PyObject *o, PyObject *a, PyObject *k) {"
@@ -1197,6 +1214,7 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
   L.add "static PyType_Spec __ntc_spec_" & m & " = {" &
     cstr(e.modName & "." & c.name) & ", -(int)sizeof(struct __ntc_o_" & m &
     "), 0, Py_TPFLAGS_DEFAULT" & (if c.final: "" else: " | Py_TPFLAGS_BASETYPE") &
+    (if c.pythonCannotMake: " | Py_TPFLAGS_DISALLOW_INSTANTIATION" else: "") &
     " | Py_TPFLAGS_IMMUTABLETYPE" &
     (if gc: " | Py_TPFLAGS_HAVE_GC" else: "") & ", __ntc_slots_" & m & "};"
   e.bodies.add L.join("\n")

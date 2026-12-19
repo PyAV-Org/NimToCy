@@ -39,4 +39,6 @@ class HasLabel:
 assert mods_use.labeled(HasLabel()) == "<h>"
 assert mods_use.labeled(3) == "<3>"
 assert mods_use.retagged(7) == (1, "bb:a:7")
+_s = mods_use.sealedHere(4)
+assert type(_s).__name__ == "Sealed" and _s.n == 5
 print("mods_use: all checks passed")

@@ -86,6 +86,7 @@ type
     props: seq[tuple[name: string; get, set: PSym]]   ## its properties
     specials: Table[string, PSym]   ## its special methods, by Python's name
     final, noGcClear: bool      ## `{.final.}`, `{.noGcClear.}`
+    noPythonNew: bool           ## `{.noPythonNew.}`, its own or a base's
 
   PyClassInfo = ref object
     ## One of the module's Python classes, `{.pyclass.}` (see classes.nim).
@@ -2478,6 +2479,14 @@ proc floatOf(e: var Emitter; n: PNode): string =
 proc capiCall(e: var Emitter; n: PNode; s: PSym; pattern: string): string =
   ## A call of one of cy.nim's procs that says its C (`{.capi: ...}`).
   var pattern = pattern
+  if pattern == "__ntc_nim_new(#1)" and n.len == 2:
+    # (`new(C)` of a class of this module's: its tp_new, called at once)
+    let c = e.classValue(n[1].typ)
+    if c != nil and c.home == e.modName:
+      pattern = "__ntc_new_" & c.mang & "((PyTypeObject *)#1, NULL, NULL)"
+      let proto = "static PyObject *__ntc_new_" & c.mang &
+        "(PyTypeObject *, PyObject *, PyObject *);"
+      if proto notin e.protos: e.protos.add proto
   if s.name.s == "contains" and n.len == 3:
     # (`k in d` of a dict or set: its own, with no look at its type, as
     # Cython's of a typed one)

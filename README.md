@@ -88,7 +88,7 @@ A module of declarations, [`src/nimtocy/cy.nim`](src/nimtocy/cy.nim), is importe
 - **Python's types:** `PyObject` (any object), `PyDict`, `PyList`, `PySet`, `PyTuple`, `PyBytes`, `PyInt`, `PyFloat`, `PyBool`, and typed forms (`PyListOf[T]`, `PyDictOf[K, V]`, `OrNone[T]`, `PyUnion[A, B]`, `(A, B)`), `MemoryView[T]`, `Iterator[T]`, `PyKwargs`.
 - **Python's names for a proc:** `{.def.}` is a Python function or method, `{.cpdef.}` both a C function and a Python one, and a plain `proc` a C function, which Python can't call.
 - **Python's special methods** are spelled `` `=name` ``: `` `=init` `` is `__init__`, `` `=repr` `` `__repr__`; `$`, `len`, `` `[]` `` and `contains` are `__str__`, `__len__`, `__getitem__` and `__contains__`.
-- **Class and field pragmas:** `{.public.}`, `{.readonly.}`, `{.property.}`, `{.pyclass.}`, `{.final.}`, `{.noGcClear.}`, `{.exceptval: v.}` and others.
+- **Class and field pragmas:** `{.public.}`, `{.readonly.}`, `{.property.}`, `{.pyclass.}`, `{.final.}`, `{.noGcClear.}`, `{.noPythonNew.}`, `{.exceptval: v.}` and others.
 - **C's `const`:** Nim has no `const` qualifier, so it is a type: `ptr Const[T]` is `const T *`.
 - **The GIL:** `{.nogil.}`, `{.withGil.}`, and `releaseGil:` and `acquireGil:` blocks.
 - **Python's imports:** `import py/numpy as np` and `from py/os import fspath` are Python's `import`s. `import m` and `from m import X` of a Nim module are declarations only, and `from libav as lib import X` reads `X` as `lib.X`.
@@ -183,7 +183,8 @@ Not supported yet: `mitems` and `mpairs` of a `seq`, a `seq` field or a module's
 | `proc x(self: C): T {.def, property.}` with a doc comment | The docstring ends with `:type: T`, as Python sees `T` (`int`, `float`, `bool`, `str \| None`, a class name), unless the comment has its own `:type:` line or `T` is `auto`, `PyObject` or a pointer. A hand-written `:type:` may be more specific, but it is an error for it to disagree with `T` about `None`. |
 | ``proc `=init`(self: C, ...)``, ``proc `=cinit`(self: C, ...)`` | `__init__`, and the C-level constructor that runs when the object is made, before `__init__` (neither is a Nim hook, but they are named like one). `` super().`=init`(args) `` calls the base's `__init__`. |
 | `C(x)` | Nim's conversion when `x` is of a class related to `C`, the object itself. Otherwise Python's call, which makes a new `C` of `x`, even when `x` is a `PyObject` that is a `C` already; `cast[C](x)` or a parameter typed `C` takes it as one. |
-| `new(C)` | Nim's `new`: the object with its fields zero (`nil`, `0`, `None`), running no `=cinit` (its own or its bases') and no `=init`. A class whose `=cinit` raises can be made this way by its module, and not from Python. |
+| `new(C)` | Nim's `new`: the object with its fields zero (`nil`, `0`, `None`), running no `=cinit` (its own or its bases') and no `=init`. |
+| `type C {.noPythonNew.} = ref object ...` | A class Python can't make: `C()` raises `TypeError: cannot create 'm.C' instances`, as do its subclasses' calls, Python's own subclasses included (`Py_TPFLAGS_DISALLOW_INSTANTIATION`). Nim code makes one with `new(C)`, in any module. Use it instead of a `=cinit` that raises. |
 | ``proc `=destroy`(self: C)`` | The class's destructor; see [Destructors and the GC](#destructors-and-the-gc) |
 | ``proc `=del`(self: C)`` | An error on a class (a `ref object`): free resources in `=destroy` instead. On a `{.pyclass.}` it is `__del__`; with a key, `` `=del`(self, key) `` is `__delitem__`. |
 | `result` | Declared with Nim's zero value (`0`, `NULL`, an empty list/dict/set/string, else `None`) and returned at the end. |

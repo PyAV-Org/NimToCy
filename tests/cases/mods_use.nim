@@ -1,6 +1,6 @@
 ## Another module's procs, called as C functions, and its classes: their
 ## fields and methods, and a subclass of one here.
-from mods_base import Counter, twice, label, mustBePositive, reset, limit, registry
+from mods_base import Counter, twice, label, mustBePositive, reset, limit, registry, Sealed
 
 type Stepper* = ref object of Counter
   step*: cint
@@ -56,3 +56,9 @@ proc retagged*(o: PyObject): PyTuple {.def.} =
   let n = mb.tagged(x, "a")
   discard mb.tagged(x, "bb")
   (n, x)
+
+proc sealedHere*(n: int): Sealed {.def.} =
+  ## (another module's `{.noPythonNew.}` class, made by `new`: its module
+  ## exports its tp_new, which Python leaves out of the type)
+  result = new(Sealed)
+  result.n = n + 1
