@@ -83,3 +83,6 @@ proc lists*(y: PyObject): PyObject {.def.} =
   let b = Box()
   b.n = 2
   (oneList(y), boxList(b).len, boxSeq(b).len, counted([y, y]), toPy(a))
+
+# `PyDunderAll` (or `` `=all` ``): the module's `__all__`, of any type
+let PyDunderAll: seq[string] = @["squares", "lists"]

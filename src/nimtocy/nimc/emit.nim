@@ -8938,9 +8938,11 @@ proc emitGlobal(e: var Emitter; s: PSym) =
   elif isPy(s.typ): e.setObj(name, e.localDefault(s.typ, s.ast))
     # (Nim's default, as a local's: a `seq[string]`'s, a list, empty)
   e.pop
-  if s.ast != nil and s.ast.kind == nkIdentDefs and s.ast[^2].kind == nkEmpty:
+  if s.ast != nil and s.ast.kind == nkIdentDefs and
+      (s.ast[^2].kind == nkEmpty or s.name.s in ["PyDunderAll", "=all"]):
     # (one of no type the translator writes as Python's global, the
-    # module's attribute: its C storage too, each value given to both)
+    # module's attribute: its C storage too, each value given to both;
+    # and `__all__`, of any type)
     e.pyGlobals.incl s.id
     e.mirrorGlobal(s, s.ast)
 
@@ -8949,7 +8951,8 @@ proc mirrorGlobal(e: var Emitter; s: PSym; n: PNode) =
   let name = e.globalName(s)
   e.push
   let v = if isPy(s.typ): name else: e.objTmp(e.box(s.typ, name, n), n)
-  e.chk("PyDict_SetItem(__ntc_d, " & e.konst('n', e.sourceName(s.name.s)) & ", " & v & ") < 0", n)
+  let py = if s.name.s in ["PyDunderAll", "=all"]: "__all__" else: e.sourceName(s.name.s)
+  e.chk("PyDict_SetItem(__ntc_d, " & e.konst('n', py) & ", " & v & ") < 0", n)
   e.pop
 
 proc topLevel*(conf: ConfigRef; n: PNode; inWhen = false): PNode =

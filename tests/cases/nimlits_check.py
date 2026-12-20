@@ -22,3 +22,5 @@ for f in (m.squares, m.toNatural):
 print("nimlits: newPyList checked")
 assert m.lists("y") == (["y", "y"], 2, 3, 2, [None, "y", None]), m.lists("y")
 print("nimlits: lists checked")
+assert m.__all__ == ["squares", "lists"] and not hasattr(m, "PyDunderAll")
+print("nimlits: __all__ checked")
