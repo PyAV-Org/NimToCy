@@ -11,7 +11,9 @@ for f, i in ((m.deleted, 2), (m.deleted, -1), (m.inserted, 2), (m.inserted, -1))
     try:
         f(i)
     except IndexError:
-        pass
+        assert i >= 0
+    except ValueError:
+        assert i < 0   # (out of `Natural`'s range, as Nim's RangeDefect)
     else:
         raise AssertionError((f, i))
 

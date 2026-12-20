@@ -434,15 +434,18 @@ proc fromSystem(s: PSym): bool
 proc isByteArray(t: PType): bool
 proc byteArrayOf(n: PNode): PNode
 proc isNStr(t: PType): bool
+proc isCSeq(t: PType): bool
 proc itemDecl(e: var Emitter; t: PType; name: string; n: PNode): string =
-  ## A tuple's or an object's item: a Nim string in one is Python's str of
-  ## it, an object (see `isPyItem`).
-  if isNStr(t): "PyObject *" & name else: e.decl(t, name, n)
+  ## A tuple's or an object's item: a Nim string in one is Nim's, its own.
+  e.decl(t, name, n)
 
 proc tupleName(e: var Emitter; t: PType; n: PNode): string =
   ## The C struct of a tuple type: one for each list of item types.
   var items: seq[string]
-  for it in t.kids: items.add e.itemDecl(it, "", n).strip
+  for it in t.kids:
+    items.add e.itemDecl(it, "", n).strip
+    # (a string and a seq are each a `__ntc_seq`, boxed unalike)
+    if isCSeq(it): items[^1].add " " & typeToString(it.skipTypes(abstractRange + {tyGenericInst, tyAlias}))
   let key = items.join(", ")
   if key in e.tupleNames: return e.tupleNames[key]
   result = "__ntc_tuple" & $e.tupleNames.len & "_" & mangle(e.modName)
@@ -547,7 +550,6 @@ proc foreignStruct(e: var Emitter; t: PType): bool =
   t.sym != nil and (sfImportc in t.sym.flags or e.pushedHeader(t.sym).len > 0 or
     stubOf(e.homeFile(t.sym)).len > 0)
 
-proc isCSeq(t: PType): bool
 proc pyItemTypes(e: var Emitter; t: PType; at = ""): seq[(string, PType)] =
   ## The objects and the seqs of C values of a C tuple, object or array of
   ## type `t`, by their paths in it (`.f0`, `.f1.f0`, `.name`, `[1].f0`),
@@ -582,9 +584,9 @@ proc pyItemTypes(e: var Emitter; t: PType; at = ""): seq[(string, PType)] =
 
 proc isSeqItem(p: string; t: PType): bool =
   ## Whether an item `pyItemTypes` gives, at the path `p`, is a seq of C
-  ## values: a Nim string in a tuple or an object is Python's str (see
-  ## `isPyItem`), but an array's own items are Nim's, as a seq's are.
-  isCSeq(t) and (not isPyItem(t) or p.endsWith("]"))
+  ## values (a Nim string too: a tuple's, an object's and an array's are
+  ## Nim's own, as a seq's are).
+  isCSeq(t)
 
 proc pyItems(e: var Emitter; t: PType; at = ""): seq[string] =
   ## The paths of `pyItemTypes`' objects.
@@ -1707,6 +1709,18 @@ proc unboxed(e: var Emitter; t: PType; o: string; n: PNode): string =
   result = if isCSeq(t): e.seqVar else: e.cVar(e.cType(t, n))
   e.ln e.unbox(t, o, result, e.failGoto(n), n)
 
+proc rangeChecked(n: PNode): bool =
+  ## Whether `n`, a conversion into an integer range, is checked: where
+  ## the value's own type may be past it, as Nim checks it.
+  if n.kind notin {nkConv, nkHiddenStdConv} or n.len != 2 or n.typ == nil or
+      n[1].typ == nil or n[1].kind in {nkCharLit .. nkUInt64Lit}: return false
+  let rt = n.typ.skipTypes({tyGenericInst, tyAlias, tySink})
+  let st = n[1].typ.skipTypes({tyGenericInst, tyAlias, tySink, tyVar})
+  const ints = {tyInt .. tyInt64, tyUInt8 .. tyUInt32}
+  rt.kind == tyRange and rt.skipTypes({tyRange}).kind in ints and
+    st.skipTypes({tyRange}).kind in ints and
+    (firstOrd(nil, st) < firstOrd(nil, rt) or lastOrd(nil, st) > lastOrd(nil, rt))
+
 proc castTo(e: var Emitter; t: PType; c: string; n: PNode): string =
   # (a struct, a tuple's: C has no cast of one, as MSVC holds, but Nim's
   # conversions of one are to its own type)
@@ -2354,13 +2368,7 @@ proc objMade(e: Emitter; n: PNode): bool =
            n[1].typ.skipTypes(abstractVarRange + {tyGenericInst, tyAlias}).kind in
              {tyInt .. tyInt64, tyUInt .. tyUInt64, tyChar, tyBool, tyString, tyCstring})
   of nkBracketExpr:
-    let a = n[0].typ.skipTypes(abstractVar + {tyGenericInst, tyAlias})
-    return a.kind == tyTuple or isPy(n[0].typ)
-  of nkDotExpr:
-    if n[1].kind != nkSym or n[1].sym.kind != skField: return false
-    if e.fieldClass(n[0].typ, n[1].sym) != nil: return false
-    let a = n[0].typ.skipTypes(abstractVar + {tyGenericInst, tyAlias, tyPtr, tyRef})
-    return a.kind in {tyTuple, tyObject}
+    return isPy(n[0].typ)
   of nkHiddenDeref, nkDerefExpr:
     return n[0].typ != nil and n[0].typ.skipTypes({tyGenericInst, tyAlias}).kind in
       {tyVar, tyLent, tyPtr} and e.objMade(n[0])
@@ -4637,6 +4645,15 @@ proc convert(e: var Emitter; src: PNode; to: PType; n: PNode): string =
           {tyChar, tyInt8, tyUInt8}):
       # (a C string as bytes: its bytes, as Cython's `b: bytes = p`)
       e.objTmp("PyBytes_FromString((const char *)" & e.expr(src) & ")", n)
+    elif (let k = src.skipConv; k.kind == nkBracket and st.kind == tyArray and
+          isPy(st.elementType)):
+      # (`var x: PyList = [y]`: a list of the literal's items)
+      var vals: seq[string]
+      for it in k: vals.add e.obj(it)
+      let r = e.objTmp("PyList_New(" & $vals.len & ")", n)
+      for i, v in vals:
+        e.chk("PyList_SetItem(" & r & ", " & $i & ", Py_NewRef(" & v & ")) < 0", n)
+      r
     else: e.obj(src)
   elif fromPy:
     let toKind = to.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind
@@ -5395,6 +5412,20 @@ proc exprRaw(e: var Emitter; n: PNode): string =
     let src = n[1]
     let src0 = src.typ.skipTypes({tyGenericInst, tyAlias, tySink, tyRange})
     let to = n.typ.skipTypes({tyGenericInst, tyAlias, tySink, tyRange})
+    if rangeChecked(n):
+      # (into a range, `Natural` say: checked as Nim checks it, a
+      # `RangeDefect`)
+      let rt = n.typ.skipTypes({tyGenericInst, tyAlias, tySink})
+      let st = src.typ.skipTypes({tyGenericInst, tyAlias, tySink, tyVar})
+      let (lo, hi) = (firstOrd(e.conf, rt), lastOrd(e.conf, rt))
+      var tests: seq[string]
+      let v = e.cVar("long long")
+      e.ln v & " = (long long)(" & e.expr(src) & ");"
+      if firstOrd(e.conf, st) < lo: tests.add v & " < " & $toInt64(lo) & "LL"
+      if lastOrd(e.conf, st) > hi: tests.add v & " > " & $toInt64(hi) & "LL"
+      e.chk("(" & tests.join(" || ") & ") && __ntc_range_err(" & v & ", " &
+        $toInt64(lo) & "LL, " & $toInt64(hi) & "LL)", n)
+      return e.castTo(n.typ, v, n)
     if isPy(src.typ) and isPy(n.typ):
       if n.kind == nkConv and e.typeTest(n.typ) != e.typeTest(src.typ):
         # (`B(a)` of a class: the object itself, checked as a `B` when `B`
@@ -5453,7 +5484,7 @@ proc exprRaw(e: var Emitter; n: PNode): string =
     var items: seq[string]
     for it in n:
       let v = if it.kind == nkExprColonExpr: it[1] else: it
-      let c = if isPy(v.typ): e.stored(v, nil) elif isNStr(v.typ): e.obj(v) else: e.expr(v)
+      let c = if isPy(v.typ): e.stored(v, nil) else: e.expr(v)
       # (lent: a variable that holds the tuple takes references of its own;
       # a seq read into it is copied, as Nim's is)
       items.add c
@@ -5537,7 +5568,7 @@ proc exprRaw(e: var Emitter; n: PNode): string =
         e.fail(f, "an object's field given by no name")
       let v = f[1]
       # (lent, as a tuple's literal's: see `nkTupleConstr`)
-      let c = if isPy(v.typ): e.stored(v, nil) elif isNStr(v.typ): e.obj(v) else: e.expr(v)
+      let c = if isPy(v.typ): e.stored(v, nil) else: e.expr(v)
       fields.add "." & memberName(n.typ, f[0].sym) & " = " & c
     # (a field not given: Nim's default, and so its objects' too)
     var given: seq[string]
@@ -5745,7 +5776,7 @@ proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
     e.pop
     for i in 0 ..< k:
       let f = name & ".f" & $i
-      if isPyItem(t[i]): e.ln "__NTC_SET(" & f & ", " & u & "[" & $i & "]);"
+      if isPy(t[i]): e.ln "__NTC_SET(" & f & ", " & u & "[" & $i & "]);"
       else:
         # (a C item: converted, its object given back)
         e.ln "{ int __r = 0; " & e.unboxTuple(t[i], u & "[" & $i & "]", f, "__r = -1", n) &
@@ -7854,9 +7885,10 @@ proc touchesPython(n: PNode): bool =
     let t = t.skipTypes(abstractRange + {tyGenericInst, tyAlias})
     if t.kind != tyTuple or isPy(t): return false
     for i in 0 ..< t.kidsLen:
-      if isPyItem(t[i]) or tupleOfPy(t[i]): return true
+      if isPyItem(t[i]) or isCSeq(t[i]) or tupleOfPy(t[i]): return true
   if n.typ != nil and n.kind != nkType and tupleOfPy(n.typ):
     return true   # (a tuple of objects)
+  if rangeChecked(n): return true   # (a value out of a range)
   if n.typ != nil and isCSeq(n.typ) and n.kind != nkType or
       n.kind == nkSym and n.sym.kind in {skParam, skVar, skLet, skResult,
         skForVar, skTemp} and isCSeq(n.sym.typ):
@@ -8448,7 +8480,7 @@ proc tupleHelpers(e: var Emitter; t: PType; n: PNode): string =
   if k == 0: b.add "  (void)v; (void)it;"
   for i in 0 ..< k:
     # (an object item: the tuple's own reference, None if unset)
-    let item = if isPyItem(tt[i]): "Py_NewRef(v.f" & $i & " ? v.f" & $i & " : __ntc_none)"
+    let item = if isPy(tt[i]): "Py_NewRef(v.f" & $i & " ? v.f" & $i & " : __ntc_none)"
                else: e.box(tt[i], "v.f" & $i, n)
     b.add "  if (!(it[" & $i & "] = " & item & ")) goto done;"
   b.add "  r = PyTuple_Pack(" & $k & (if k > 0: ", " else: "") &
@@ -8459,7 +8491,7 @@ proc tupleHelpers(e: var Emitter; t: PType; n: PNode): string =
   var u = @["static int __ntc_unbox_" & result & "(PyObject *o, " & result & " *out) {",
     "  if (__ntc_ctuple_check(o, " & $k & ") < 0) return -1;"]
   for i in 0 ..< k:
-    if isPyItem(tt[i]):
+    if isPy(tt[i]):
       u.add "  out->f" & $i & " = PyTuple_GetItem(o, " & $i & ");   /* (lent by o) */"
     else:
       u.add "  " & e.unbox(tt[i], "PyTuple_GetItem(o, " & $i & ")", "out->f" & $i,
@@ -8550,6 +8582,18 @@ proc box(e: var Emitter; t: PType; c: string; n: PNode): string =
         e.ln "  PyObject *__it = " & e.box(item, a & "[" & i & "]", n) & ";"
         e.ln "  if (!__it || PyList_SetItem(" & r & ", " & i & ", __it) < 0) Py_CLEAR(" & r & ");"
         e.ln "}"
+        return r
+      if isPy(item):
+        # (`var x: PyList = [y]`: a list of the array's objects, None for
+        # one not set)
+        let len = e.arrayLen(tt, n)
+        let a = e.cVar("PyObject **")
+        e.ln a & " = " & c & ";"
+        let r = e.cVar("PyObject *")
+        e.ln r & " = PyList_New(" & $len & ");"
+        e.ln "for (Py_ssize_t __i = 0; " & r & " && __i < " & $len & "; __i++)"
+        e.ln "  if (PyList_SetItem(" & r & ", __i, Py_NewRef(" & a & "[__i] ? " & a &
+          "[__i] : __ntc_none)) < 0) Py_CLEAR(" & r & ");"
         return r
     if tt.kind == tyCstring or tt.kind == tyPtr and
         tt.elementType.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind in
@@ -8659,6 +8703,11 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
       # (made of the argument, freed as the call ends)
       L.add "  __ntc_seq " & v & " = {0};"
       seqFrees.add "  __ntc_seq_free(&" & v & ");"
+    elif (let ss = e.seqItems(p.typ); ss.len > 0):
+      # (a tuple's or an object's seqs and strings: made of the argument,
+      # freed as the call ends; its objects are the argument's)
+      L.add "  " & e.decl(p.typ, v, t.n[i]) & " = {0};"
+      for (q, _) in ss: seqFrees.add "  __ntc_seq_free(&" & v & q & ");"
     else: L.add "  " & e.decl(p.typ, v, t.n[i]) & ";"
     args.add v
     let pt = p.typ.skipTypes({tyGenericInst, tyAlias})

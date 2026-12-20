@@ -21,3 +21,65 @@ proc pyLiterals(): PyObject {.def.} =
 
 let top = ["m", "n"]
 proc topLit(): seq[string] {.def.} = top
+
+# A Nim tuple's and a plain object's strings are Nim's own: changed in
+# place, copied with it, and a str only where they leave for Python
+type Named = object
+  name: string
+  n: int
+
+proc tupleStrings*(s: string): (string, int, string) {.def.} =
+  var t: (string, int, string) = (s, s.len, "x")
+  let u = t
+  t[0].add '!'
+  t[2] = t[0] & u[2]
+  (u[0] & t[2], t[1], t[0])
+
+proc objectStrings*(s: string): (string, int) {.def.} =
+  var o = Named(name: s, n: 1)
+  let p = o
+  o.name.add "?"
+  o.n = p.name.len
+  (p.name & o.name, o.n)
+
+proc roundTrip*(t: (string, int)): (string, int) {.def.} =
+  var t = t
+  t[0].add "+"
+  t
+
+# `newPyList(n)` and `newPyListOf[C](n)`: of `n` Nones, as `newSeq`'s
+# default items; a negative `n` is out of `Natural`'s range, as in Nim
+type Box* = ref object of RootObj
+  n {.public.}: int
+
+proc plainSquares(k: int): PyList =
+  result = newPyList(k)
+  for i in 0 ..< k: result[i] = i * i
+
+proc squares*(k: int): PyList {.def.} = plainSquares(k)
+proc boxes*(k: int): PyListOf[Box] {.def.} =
+  result = newPyListOf[Box](k)
+  let b = Box()
+  b.n = 7
+  result[0] = b
+
+proc natural(x: Natural): int = x + 1
+proc toNatural*(k: int): int {.def.} = natural(k)
+
+# `[a, b]` and `@[a, b]` of objects where a list is expected: a list of
+# them (to Nim, an array or seq converted)
+proc oneList(y: PyObject): PyList =
+  var x: PyList = [y]
+  x.append y
+  x
+
+proc boxList(b: Box): PyListOf[Box] = [b, nil]
+proc boxSeq(b: Box): PyListOf[Box] = @[b, b, b]
+proc counted(l: PyList): int = l.len
+
+proc lists*(y: PyObject): PyObject {.def.} =
+  var a: array[3, PyObject]
+  a[1] = y
+  let b = Box()
+  b.n = 2
+  (oneList(y), boxList(b).len, boxSeq(b).len, counted([y, y]), toPy(a))

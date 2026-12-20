@@ -2410,6 +2410,11 @@ static int __ntc_seq_of(__ntc_seq *dst, const void *p, Py_ssize_t n, Py_ssize_t 
 }
 
 /* `i`, an index of `n` items, or -1 (an IndexError, as Nim's). */
+/* A value converted into a range it is not in: Nim's `RangeDefect`. */
+static int __ntc_range_err(long long v, long long lo, long long hi) {
+  PyErr_Format(PyExc_ValueError, "value out of range: %lld notin %lld .. %lld", v, lo, hi);
+  return 1;
+}
 static Py_ssize_t __ntc_ix(Py_ssize_t i, Py_ssize_t n) {
   if (__ntc_likely((size_t)i < (size_t)n)) return i;
   if (n == 0) PyErr_SetString(PyExc_IndexError, "index out of bounds, the container is empty");

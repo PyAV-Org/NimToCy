@@ -287,6 +287,10 @@ converter argsObject*(x: varargs[PyObject]): PyObject = discard
 converter toPy*(x: string): PyObject = discard
 converter toPy*(x: bool): PyObject = discard
 converter toPy*(x: seq[PyObject]): PyList = discard
+converter toPy*[I](x: array[I, PyObject]): PyList = discard
+  ## (`var x: PyList = [y]`: Nim's array, where a list is expected)
+converter toPyListOf*[T: ref](x: seq[T]): PyListOf[T] = discard
+converter toPyListOf*[I; T: ref](x: array[I, T]): PyListOf[T] = discard
 proc toPy*[T](x: T): PyObject = discard
   ## Explicit boxing, e.g. to mix types in `@[...]`; translates to `x`.
 
@@ -535,6 +539,10 @@ proc pyComprehension*[T](made: T): T = discard
 
 proc pyNones*(k: int): PyDyn {.capi: "__ntc_nones($1)".} = discard
   ## `[nil, ...]`, of `k` Nones: a list of nothing yet
+proc newPyList*(len: Natural): PyList {.capi: "__ntc_nones($1)".} = discard
+  ## A list of `len` Nones, as `newSeq` makes a seq of `len` default items
+proc newPyListOf*[T](len: Natural): PyListOf[T] {.capi: "__ntc_nones($1)".} = discard
+  ## A list of `len` Nones, each a `T` that is not there yet (`nil`)
 
 proc pyLitMade(made, items: NimNode): NimNode =
   ## (`pyLit(made(), items)`: a literal that is no comprehension)
