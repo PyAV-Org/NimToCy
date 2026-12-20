@@ -536,63 +536,86 @@ proc pyComprehension*[T](made: T): T = discard
 proc pyNones*(k: int): PyDyn {.capi: "__ntc_nones($1)".} = discard
   ## `[nil, ...]`, of `k` Nones: a list of nothing yet
 
+proc pyLitMade(made, items: NimNode): NimNode =
+  ## (`pyLit(made(), items)`: a literal that is no comprehension)
+  let maker = newNimNode(nnkCall)
+  maker.add made
+  result = newNimNode(nnkCall)
+  result.add(bindSym"pyLit", maker, items)
+
 macro `@~`*(lit: untyped): untyped =
   ## A Python literal. The checker writes `@~` before each `[...]`, `{...}`
   ## and comprehension: `[for x in xs: e]`, `{for k, v in d: {k: v}}`,
   ## `(for x in xs: e)`. A list of like C values stays Nim's own array, and
   ## of like Python values it is a `PyListOf` them; of unlike values it is
   ## a `PyList`. A set that is not Nim's own is a `PySet`.
-  let comp = lit.len == 1 and lit[0].kind == nnkForStmt
-  if lit.kind == nnkBracket and lit.len > 0:
+  # (Written for Nim's VM to run few steps. A node that is made here is
+  # said to be where the node whose kind was last asked is: the order of
+  # those questions is part of what this makes.)
+  let count = lit.len
+  let comp = count == 1 and lit[0].kind == nnkForStmt
+  let kind = lit.kind
+  var none, plain = count > 0
+  var indexed = false
+  var i = 0
+  while i < count:
+    let k = lit[i].kind
+    if k != nnkNilLit: none = false
+    if k < nnkIntLit or k > nnkFloat64Lit: plain = false
+    if k == nnkExprColonExpr: indexed = true
+    inc i
+  if kind == nnkBracket:
     # `[nil]`: a list of nothing yet, which goes where any list is expected
-    var none = true
-    for it in lit:
-      if it.kind != nnkNilLit: none = false
-    if none: return newCall(bindSym"pyNones", newLit(lit.len))
-  for it in lit:
+    if none: return newCall(bindSym"pyNones", newLit(count))
     # (`[Red: 1, Green: 2]`: Nim's array by its indices)
-    if lit.kind == nnkBracket and it.kind == nnkExprColonExpr: return lit
+    if indexed: return lit
+  if plain: return lit   # (numbers take the type that is expected of them)
   let made =
     if lit.kind == nnkBracket: bindSym"PyList"
-    elif lit.kind == nnkTableConstr: bindSym"PyDict"
-    elif lit.kind != nnkCurly: bindSym"PyObject"
+    elif kind == nnkTableConstr: bindSym"PyDict"
+    elif kind != nnkCurly: bindSym"PyObject"
     elif comp and isTable(lit[0]): bindSym"PyDict"
     else: bindSym"PySet"
-  let read = newStmtList()
+  var python: NimNode
   # (a literal's items, each with its type, for a back end: see `pyLit`)
-  let items = nnkBracket.newTree()
-  proc item(x: NimNode): NimNode =
-    newCall(bindSym"pyArg", if x.kind == nnkNilLit:
-      newCall(bindSym"PyObject", x) else: x)
-  if lit.kind == nnkTableConstr:
-    read.add comprehended(lit)
-    for pair in lit:
-      items.add item(pair[0])
-      items.add item(pair[1])
-  elif comp:
+  let items = newNimNode(nnkBracket)
+  if comp:
+    # (a comprehension: what it reads, and then what it makes)
+    let read = newStmtList()
     read.add comprehended(lit[0])
+    python = quote do:
+      block:
+        `read`
+        pyComprehension(`made`())
   else:
-    var plain = lit.len > 0
-    for it in lit:
-      if it.kind notin {nnkIntLit .. nnkFloat64Lit}: plain = false
-      read.add nnkDiscardStmt.newTree(it)
-      items.add item(it)
-    if plain: return lit   # (numbers take the type that is expected of them)
-  proc literal(made: NimNode): NimNode =
-    if comp:
-      # (a comprehension: what it reads, and then what it makes)
-      quote do:
-        block:
-          `read`
-          pyComprehension(`made`())
-    else: newCall(bindSym"pyLit", newCall(made), items)
-  let python = literal(made)
-  if comp or lit.len == 0 or lit.kind == nnkTableConstr:
+    i = 0
+    while i < count:
+      var x = lit[i]
+      var more = false
+      if kind == nnkTableConstr:   # (a key, and then its value)
+        more = true
+        x = x[0]
+      while true:
+        let isNil = x.kind == nnkNilLit   # (asked before `arg` is made)
+        let arg = newNimNode(nnkCall)
+        if isNil:
+          let obj = newNimNode(nnkCall)
+          obj.add(bindSym"PyObject", x)
+          arg.add(bindSym"pyArg", obj)
+        else:
+          arg.add(bindSym"pyArg", x)
+        items.add arg
+        if not more: break
+        more = false
+        x = lit[i][1]
+      inc i
+    python = pyLitMade(made, items)
+  if comp or count == 0 or lit.kind == nnkTableConstr:
     result = python
   elif lit.kind == nnkBracket:
     let first = lit[0]
-    let listOf = literal(nnkBracketExpr.newTree(bindSym"PyListOf",
-      newCall(bindSym"pyItemOf", first)))
+    let listOf = pyLitMade(nnkBracketExpr.newTree(bindSym"PyListOf",
+      newCall(bindSym"pyItemOf", first)), items)
     result = quote do:
       when not compiles(`lit`): `python`
       elif typeof(`first`) is (ref | string | tuple):
@@ -602,8 +625,8 @@ macro `@~`*(lit: untyped): untyped =
     let first = lit[0]
     let asList = nnkBracket.newTree()
     for it in lit: asList.add it
-    let setOf = literal(nnkBracketExpr.newTree(bindSym"PySetOf",
-      newCall(bindSym"pyItemOf", first)))
+    let setOf = pyLitMade(nnkBracketExpr.newTree(bindSym"PySetOf",
+      newCall(bindSym"pyItemOf", first)), items)
     result = quote do:
       # (Nim's own set is of a small type: flags, chars)
       when compiles(`lit`) and typeof(`first`) is
@@ -1140,6 +1163,17 @@ template pyNarrowIn*(x, cls, value: untyped): untyped =
     var x {.used, inject.} = pyNarrowed(x, cls)
     value
 type PyNoType* = object   ## the type of a branch that has none
+
+# The tests that `pyIfDyn` writes, as templates: one is filled in by Nim
+# itself, which is far less for its VM to run than a tree made node by
+# node. (Only tests: a `when` leaves nothing of its test behind.)
+template pyOrDyn(sofar, T: untyped): untyped = sofar or T is PyDyn
+template pyClassAndDyn(T, anyDyn: untyped): untyped =
+  (T is ref and T isnot PyDyn and not (PyObject is T) and
+    T isnot typeof(nil)) and (anyDyn)
+template pyDynFitted(T: untyped): untyped =
+  when T is PyDyn: discard else: discard
+
 macro pyIfDyn*(e: untyped): untyped =
   ## `(if c: obj.method() else: self)`, which the checker writes as
   ## `pyIfDyn(if ...)`: where a branch is an unchecked Python value and
@@ -1152,41 +1186,82 @@ macro pyIfDyn*(e: untyped): untyped =
   if cond.kind notin {nnkIfExpr, nnkIfStmt} or cond.len < 2 or
       cond[^1].kind notin {nnkElse, nnkElseExpr}:
     return
+  let count = cond.len
   # Each branch's type, read in a block of its own and from a copy: a
   # branch may declare a name, and Nim reads a tree once.
-  proc typed(v: NimNode): NimNode =
-    newCall(ident"typeof", nnkPar.newTree(newBlockStmt(v.copyNimTree)))
+  # (Nim's VM runs this for each such `if`: what is made once for the
+  # first branch is copied for the others, with their parts put in, which
+  # is fewer steps than making it again.)
   result = nnkStmtListExpr.newTree()
   var types: seq[NimNode]
   var anyDyn = newLit(false)
-  for branch in cond:
+  var section: NimNode
+  var k = 0
+  while k < count:
+    let branch = cond[k]
+    let value = branch[branch.len - 1]
     let T = genSym(nskType, "branch")
-    let known = nnkWhenStmt.newTree(
-      nnkElifBranch.newTree(newCall(ident"compiles", typed(branch[^1])),
-        typed(branch[^1])),
-      nnkElse.newTree(bindSym"PyNoType"))
-    result.add nnkTypeSection.newTree(
-      nnkTypeDef.newTree(T, newEmptyNode(), known))
+    if k == 0:
+      let blk = newNimNode(nnkBlockStmt)
+      blk.add(newNimNode(nnkEmpty), value.copyNimTree)
+      let par = newNimNode(nnkPar)
+      par.add blk
+      let typed = newNimNode(nnkCall)
+      typed.add(ident"typeof", par)
+      let test = newNimNode(nnkCall)
+      test.add(ident"compiles", typed)
+      let known = newNimNode(nnkElifBranch)
+      known.add(test, typed.copyNimTree)
+      let unknown = newNimNode(nnkElse)
+      unknown.add bindSym"PyNoType"
+      let which = newNimNode(nnkWhenStmt)
+      which.add(known, unknown)
+      let def = newNimNode(nnkTypeDef)
+      def.add(T, newNimNode(nnkEmpty), which)
+      section = newNimNode(nnkTypeSection)
+      section.add def
+    else:
+      # `type T = when compiles(typeof((block: value))): typeof(...) ...`
+      section = section.copyNimTree
+      let def = section[0]
+      def[0] = T
+      let known = def[2][0]
+      known[0][1][1][0][1] = value.copyNimTree
+      known[1][1][0][1] = value.copyNimTree
+    result.add section
     types.add T
-    anyDyn = infix(anyDyn, "or", infix(T, "is", bindSym"PyDyn"))
+    anyDyn = getAst(pyOrDyn(anyDyn, T))
+    inc k
   let arms = nnkWhenStmt.newTree()
-  for i, T in types:
-    let fitted = cond.copyNimTree
-    for k, other in fitted:
-      let v = nnkWhenStmt.newTree(
-        nnkElifBranch.newTree(infix(types[k], "is", bindSym"PyDyn"),
-          newCall(ident"pyAs", T, other[^1].copyNimTree)),   # (its value, as a `T`)
-        nnkElse.newTree(other[^1]))
-      v.copyLineInfo(other[^1])
-      other[^1] = v
-    var isClass = infix(T, "is", nnkRefTy.newTree())
-    isClass = infix(isClass, "and", infix(T, "isnot", bindSym"PyDyn"))
-    isClass = infix(isClass, "and",
-      prefix(nnkPar.newTree(infix(bindSym"PyObject", "is", T)), "not"))
-    isClass = infix(isClass, "and",
-      infix(T, "isnot", newCall(ident"typeof", newNilLit())))
-    arms.add nnkElifBranch.newTree(
-      infix(nnkPar.newTree(isClass), "and", nnkPar.newTree(anyDyn)), fitted)
+  var fitted: NimNode
+  var i = 0
+  while i < count:
+    let T = types[i]
+    k = 0
+    if i == 0:
+      fitted = cond.copyNimTree
+      while k < count:
+        let other = fitted[k]
+        let at = other.len - 1
+        let value = other[at]
+        let asT = newNimNode(nnkCall)   # (its value, as a `T`)
+        asT.add(ident"pyAs", T, value.copyNimTree)
+        let v = getAst(pyDynFitted(types[k]))
+        v[0][1] = asT
+        v[1][0] = value
+        v.copyLineInfo(value)
+        other[at] = v
+        inc k
+    else:
+      fitted = fitted.copyNimTree
+      while k < count:   # (`when ...: pyAs(T, value) else: value`)
+        let other = fitted[k]
+        other[other.len - 1][0][1][1] = T
+        inc k
+    let arm = newNimNode(nnkElifBranch)
+    arm.add(getAst(pyClassAndDyn(T, anyDyn)), fitted)
+    arms.add arm
+    inc i
   arms.add nnkElse.newTree(cond.copyNimTree)
   result.add arms
 
@@ -1689,63 +1764,84 @@ template pyNames*(names: varargs[untyped]) = discard
   ## The names inside a proc's f-strings, which the checker writes at its
   ## start: Nim puts declarations in order by the names that each has.
 
-proc setInfo(n, at: NimNode) =
+proc fstringPart(n, at: NimNode) =
+  ## An expression of an f-string, as it is read: each node is where the
+  ## string is, and one of Python's own classes that is called
+  ## (`{PyDict(self)!r}`) is the class as a value (as the checker writes
+  ## it outside one: see `PyClassOf`).
   n.copyLineInfo(at)
-  for child in n: setInfo(child, at)
-
-proc classCalls(n: NimNode) =
-  ## `{PyDict(self)!r}`: one of Python's own classes, called inside an
-  ## f-string, is the class as a value (as the checker writes it outside
-  ## one: see `PyClassOf`).
-  if n.kind == nnkCall and n[0].kind == nnkIdent and
-      n[0].strVal in ["PyObject", "PyDict", "PyList", "PyTuple", "PySet",
-        "PyBytes", "PyInt", "PyFloat", "PyBool", "PyStr"]:
-    n[0] = ident(n[0].strVal & "PyClass")
-  for child in n: classCalls(child)
+  let count = n.len
+  if count == 0: return
+  if n.kind == nnkCall:
+    let head = n[0]
+    if head.kind == nnkIdent:
+      case head.strVal
+      of "PyObject", "PyDict", "PyList", "PyTuple", "PySet", "PyBytes",
+          "PyInt", "PyFloat", "PyBool", "PyStr":
+        n[0] = ident(head.strVal & "PyClass")
+      else: discard
+  var i = 0
+  while i < count:
+    fstringPart(n[i], at)
+    inc i
 
 proc fstring(lit: NimNode): NimNode =
   ## The expressions of a Python f-string, for the checker: `{x}`,
   ## `{x!r}`, `{x:>8}` and `{x:{width}}` (`{{` is a brace).
+  # (Nim's VM runs this for each f-string, a character at a time: it is
+  # written for few steps, not to be short.)
   let s = lit.strVal
   result = newCall(bindSym"pyFormat", newLit(s))
+  let n = s.len
   var i = 0
-  while i < s.len:
+  while i < n:
     if s[i] != '{':
       inc i
-    elif i + 1 < s.len and s[i + 1] == '{':
+    elif i + 1 < n and s[i + 1] == '{':
       i += 2
     else:
       var depth = 0
       var stop, close = -1   # where the expression ends; the closing brace
-      var quote = '\0'
+      var text = ""          # what is between the braces
       var k = i + 1
-      while k < s.len:
+      while k < n:
         let c = s[k]
-        if quote != '\0':
-          if c == quote: quote = '\0'
-        elif c in {'\'', '"'}: quote = c
-        elif c in {'(', '[', '{'}: inc depth
-        elif c in {')', ']'}: dec depth
-        elif c == '}':
+        case c
+        of '\'', '"':
+          # (what is quoted is not looked at: to the quote that closes it)
+          text.add c
+          inc k
+          while k < n and s[k] != c:
+            text.add s[k]
+            inc k
+          if k >= n: break
+        of '(', '[', '{': inc depth
+        of ')', ']': dec depth
+        of '}':
           if depth == 0:
             close = k
             break
           dec depth
-        elif depth == 0 and stop < 0 and (c == ':' or (c == '!' and
-            k + 2 < s.len and s[k + 1] in {'r', 's', 'a'} and
-            s[k + 2] in {'}', ':'})):
-          stop = k
+        of ':':
+          if depth == 0 and stop < 0: stop = k
+        of '!':
+          if depth == 0 and stop < 0 and k + 2 < n:
+            let (conv, next) = (s[k + 1], s[k + 2])
+            if (conv == 'r' or conv == 's' or conv == 'a') and
+                (next == '}' or next == ':'):
+              stop = k
+        else: discard
+        text.add c
         inc k
       if close < 0:
         error("unmatched '{' in the format string", lit)
-      let text = s[i + 1 ..< (if stop >= 0: stop else: close)]
+      if stop >= 0: text.setLen(stop - i - 1)
       var e: NimNode
       try:
         e = parseExpr(text)
       except ValueError:
         error("not an expression in the format string: " & text, lit)
-      classCalls(e)
-      setInfo(e, lit)
+      fstringPart(e, lit)
       result.add e
       i = close + 1
 
