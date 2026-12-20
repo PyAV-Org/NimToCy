@@ -12,6 +12,10 @@ const libModules* = ["monotimes", "times", "winlean"]
   ## `libProc`). Each tests the system: a module that imports one is each
   ## system's.
 
+const plainLibModules* = ["strutils", "parseutils", "strimpl"]
+  ## Modules of Nim's library whose procs nimc compiles from their Nim too,
+  ## as `libModules`', but whose C is every system's.
+
 const targets* = ["windows", "macosx", "linux"]
   ## The systems, as Nim's `--os` names them: Linux's C is every other
   ## Unix's too.

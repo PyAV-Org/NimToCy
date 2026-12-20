@@ -77,3 +77,21 @@ proc kinds*(fail: bool): PyTuple {.def.} =
   var z: PyObject = 0
   discard ev(z, fail)
   (x, y, z)
+
+# A `var` array of C values: the caller's, through a pointer to it
+proc fillSquares(a: var array[4, int]) =
+  for i in 0 ..< a.len: a[i] = i * i
+
+proc bumpAll(a: var array[4, int]) =
+  for x in a.mitems: inc x
+
+proc copyIn(a: var array[4, int]; b: array[4, int]) = a = b
+
+proc squares*(): seq[int] {.def.} =
+  var a: array[4, int]
+  fillSquares(a)
+  bumpAll(a)
+  result = @a
+  var c: array[4, int]
+  copyIn(c, [9, 8, 7, 6])
+  result.add c[3]

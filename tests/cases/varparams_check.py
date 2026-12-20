@@ -10,4 +10,5 @@ except ValueError as e:
     assert str(e) == "failed"
 else:
     raise AssertionError("no ValueError")
+assert m.squares() == [1, 2, 5, 10, 6], m.squares()
 print("varparams: all checks passed")

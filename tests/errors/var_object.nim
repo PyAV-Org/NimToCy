@@ -20,8 +20,8 @@ iterator each(acc: var PyObject): int =
   acc = 1
   yield 1
 
-proc arr(a: var array[3, cint]) =
-  a[1] = 5
+proc arr(a: var array[3, PyObject]) =
+  a[1] = nil
 
 # fine: a module's proc's, an inline or {.exceptval.} one's, and a method's
 # of a C type

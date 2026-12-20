@@ -848,7 +848,7 @@ proc held(e: var Emitter; f: PSym): seq[(string, PType)] =
   ## of a tuple, an object or an array (see `pyItemTypes`).
   if f.holds: @[("", f.typ)]
   elif f.isWeakref: @[]
-  else: e.pyItemTypes(f.typ).filterIt(not isSeqItem(it[1]))
+  else: e.pyItemTypes(f.typ).filterIt(not isSeqItem(it[0], it[1]))
 
 proc heldSeqs(e: var Emitter; f: PSym): seq[string] =
   ## The seqs of a tuple, an object or an array that the field holds.

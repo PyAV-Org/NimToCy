@@ -243,6 +243,34 @@ static __inline int __ntc_popcount(unsigned long long x) {
 #endif
 #endif
 
+/* bitops' `fastLog2`: the index of the highest bit set, -1 of none. */
+static __inline int __ntc_log2(unsigned long long x) {
+  int r = -1;
+  for (; x; x >>= 1) r++;
+  return r;
+}
+/* A set too big for an integer (a `set[char]`), as Nim's C has one: its
+   bytes, the first value's bit the first byte's lowest. */
+#define __NTC_BSET_HAS(b, i) ((((b)[(i) >> 3]) >> ((i) & 7)) & 1)
+static __inline Py_ssize_t __ntc_bset_card(const uint8_t *b, Py_ssize_t n) {
+  Py_ssize_t r = 0, i;
+  for (i = 0; i < n; i++) r += __ntc_popcount(b[i]);
+  return r;
+}
+static __inline int __ntc_bset_le(const uint8_t *a, const uint8_t *b, Py_ssize_t n) {
+  Py_ssize_t i;
+  for (i = 0; i < n; i++)
+    if (a[i] & ~b[i]) return 0;
+  return 1;
+}
+/* `a + b` (0), `a * b` (1) or `a - b` (2) of two sets of `n` bytes. */
+static __inline void __ntc_bset_op(uint8_t *r, const uint8_t *a, const uint8_t *b,
+                                   Py_ssize_t n, int op) {
+  Py_ssize_t i;
+  for (i = 0; i < n; i++)
+    r[i] = (uint8_t)(op == 0 ? a[i] | b[i] : op == 1 ? a[i] & b[i] : a[i] & ~b[i]);
+}
+
 static PyObject *__ntc_m;          /* the module */
 static PyObject *__ntc_d;          /* its dict */
 __NTC_SHARED PyObject *__ntc_builtins;   /* the builtins module */
@@ -2683,52 +2711,203 @@ static int __ntc_nstr_adds(__ntc_seq *s, const char *p, Py_ssize_t n) {
   __NTC_ITEMS(char, *s)[s->len] = 0;
   return 0;
 }
-/* strutils' `join(a, sep)` of the `n` strings at `a`: `*dst` their bytes,
-   `sep`'s between each two. */
-static int __ntc_nstr_join(__ntc_seq *dst, const __ntc_seq *a, Py_ssize_t n, __ntc_seq sep) {
-  __ntc_seq r = {0};
-  Py_ssize_t i, total = 0;
-  for (i = 0; i < n; i++) {
-    Py_ssize_t k = a[i].len + (i ? sep.len : 0);
-    if (k > PY_SSIZE_T_MAX - 1 - total) { PyErr_NoMemory(); return -1; }
-    total += k;
-  }
-  if (total && __ntc_seq_reserve(&r, total, 1) < 0) return -1;
-  for (i = 0; i < n; i++) {
-    if (i) __ntc_nstr_adds(&r, __NTC_CSTR(sep), sep.len);   /* (room reserved) */
-    __ntc_nstr_adds(&r, __NTC_CSTR(a[i]), a[i].len);
-  }
-  __ntc_seq_move(dst, &r);
-  return 0;
+/* system's `substr(s, first, last)`: `s[first .. last]`, of `first` no
+   less than 0 and `last` no more than `s`'s last index (none past them). */
+static int __ntc_nstr_sub(__ntc_seq *out, __ntc_seq s, Py_ssize_t first, Py_ssize_t last) {
+  if (first < 0) first = 0;
+  if (last > s.len - 1) last = s.len - 1;
+  return __ntc_nstr_of(out, __NTC_CSTR(s) + (last >= first ? first : 0),
+                       last >= first ? last - first + 1 : 0);
 }
-/* strutils' `split(s, sep, maxsplit)`: `*dst` the strings between each two
-   separators, of `mask` a byte in it (of a char, or a set of them), else
-   `sep`'s bytes (an empty one none: `s` unsplit), at most `maxsplit` of
-   them unless it is negative. */
-static int __ntc_nstr_split(__ntc_seq *dst, __ntc_seq s, __ntc_seq sep,
-                            const unsigned char *mask, Py_ssize_t maxsplit) {
-  __ntc_seq r = {0};
-  const char *p = __NTC_CSTR(s), *q = __NTC_CSTR(sep);
-  Py_ssize_t last = 0, first, splits = maxsplit;
-  Py_ssize_t seplen = mask ? 1 : (sep.len ? sep.len : 1);
-  while (last <= s.len) {
-    first = last;
-    while (last < s.len && !(mask ? mask[(unsigned char)p[last]] :
-             sep.len && s.len - last >= sep.len && !memcmp(p + last, q, (size_t)sep.len)))
-      last++;
-    if (splits == 0) last = s.len;
-    if (__ntc_seq_reserve(&r, r.len + 1, __NTC_SEQS) < 0 ||
-        __ntc_nstr_of(&__NTC_ITEMS(__ntc_seq, r)[r.len], p + first, last - first) < 0) {
-      __ntc_seq_free(&r);
-      return -1;
-    }
-    r.len++;
-    if (splits == 0) break;
-    splits--;
-    last += seplen;
+/* system's `parseBiggestFloat(s, number)` (Nim's `nimParseBiggestFloat`,
+   step for step): how many of the `n` bytes at `s` the float takes, 0 of
+   none, and `*out` its value. */
+static Py_ssize_t __ntc_parse_float(const char *s, Py_ssize_t n, double *out) {
+  static const double powtens[] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9,
+    1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+#define __NTC_ID(c) (((c) >= 'a' && (c) <= 'z') || ((c) >= 'A' && (c) <= 'Z') || \
+                     ((c) >= '0' && (c) <= '9') || (c) == '_')
+#define __NTC_DIG(c) ((c) >= '0' && (c) <= '9')
+  Py_ssize_t i = 0, kdigits = 0, fdigits = 0, exponent = 0, fracExponent = 0;
+  Py_ssize_t expSign = 1, firstDigit = -1, realExponent, absExponent, digits, endPos;
+  Py_ssize_t ti = 0, maxlen, dropped = 0;
+  double sign = 1.0;
+  uint64_t integer = 0;
+  int hasSign = 0, expNegative;
+  char t[500];
+  if (i < n && (s[i] == '+' || s[i] == '-')) {
+    hasSign = 1;
+    if (s[i] == '-') sign = -1.0;
+    i++;
   }
-  __ntc_seq_move(dst, &r);
-  return 0;
+  if (i + 2 < n && (s[i] == 'N' || s[i] == 'n')) {
+    if ((s[i + 1] == 'A' || s[i + 1] == 'a') && (s[i + 2] == 'N' || s[i + 2] == 'n') &&
+        (i + 3 >= n || !__NTC_ID(s[i + 3]))) {
+      *out = sign < 0 ? -NAN : NAN;
+      return i + 3;
+    }
+    return 0;
+  }
+  if (i + 2 < n && (s[i] == 'I' || s[i] == 'i')) {
+    if ((s[i + 1] == 'N' || s[i + 1] == 'n') && (s[i + 2] == 'F' || s[i + 2] == 'f') &&
+        (i + 3 >= n || !__NTC_ID(s[i + 3]))) {
+      *out = INFINITY * sign;
+      return i + 3;
+    }
+    return 0;
+  }
+  if (i < n && __NTC_DIG(s[i])) firstDigit = s[i] - '0';
+  while (i < n && __NTC_DIG(s[i])) {
+    kdigits++;
+    integer = integer * 10u + (uint64_t)(s[i] - '0');
+    i++;
+    while (i < n && s[i] == '_') i++;
+  }
+  if (i < n && s[i] == '.') {
+    i++;
+    if (kdigits <= 0)
+      while (i < n && s[i] == '0') {
+        fracExponent++;
+        i++;
+        while (i < n && s[i] == '_') i++;
+      }
+    if (firstDigit == -1 && i < n && __NTC_DIG(s[i])) firstDigit = s[i] - '0';
+    while (i < n && __NTC_DIG(s[i])) {
+      fdigits++;
+      fracExponent++;
+      integer = integer * 10u + (uint64_t)(s[i] - '0');
+      i++;
+      while (i < n && s[i] == '_') i++;
+    }
+  }
+  if (kdigits + fdigits <= 0 && (i == 0 || (i == 1 && hasSign))) return 0;
+  if (i + 1 < n && (s[i] == 'e' || s[i] == 'E')) {
+    i++;
+    if (s[i] == '+' || s[i] == '-') {
+      if (s[i] == '-') expSign = -1;
+      i++;
+    }
+    if (i >= n || !__NTC_DIG(s[i])) return 0;
+    while (i < n && __NTC_DIG(s[i])) {
+      if (exponent < 100000000) exponent = exponent * 10 + (s[i] - '0');
+      i++;
+      while (i < n && s[i] == '_') i++;
+    }
+  }
+  realExponent = expSign * exponent - fracExponent;
+  expNegative = realExponent < 0;
+  absExponent = realExponent < 0 ? -realExponent : realExponent;
+  if (absExponent > 999 && kdigits + fdigits <= 19) {
+    if (integer == 0) *out = 0.0;
+    else if (expNegative) *out = 0.0 * sign;
+    else *out = INFINITY * sign;
+    return i;
+  }
+  digits = kdigits + fdigits;
+  if (digits <= 15 || (digits <= 16 && firstDigit <= 8)) {
+    Py_ssize_t slop;
+    if (absExponent <= 22) {
+      *out = expNegative ? sign * (double)integer / powtens[absExponent]
+                         : sign * (double)integer * powtens[absExponent];
+      return i;
+    }
+    slop = 15 - kdigits - fdigits;
+    if (absExponent <= 22 + slop && !expNegative) {
+      *out = sign * (double)integer * powtens[slop] * powtens[absExponent - slop];
+      return i;
+    }
+  }
+  maxlen = (Py_ssize_t)sizeof t - 1 - 5;
+  endPos = i;
+  i = 0;
+  if (i < endPos && s[i] == '.') i++;
+  while (i < endPos && (__NTC_DIG(s[i]) || s[i] == '+' || s[i] == '-')) {
+    if (s[i] == '0' && ti == hasSign + 1 && t[hasSign] == '0') {}
+    else if (ti < maxlen) t[ti++] = s[i];
+    else dropped++;
+    i++;
+    while (i < endPos && (s[i] == '.' || s[i] == '_')) i++;
+  }
+  realExponent += dropped;
+  if (realExponent < -999) realExponent = -999;
+  if (realExponent > 999) realExponent = 999;
+  absExponent = realExponent < 0 ? -realExponent : realExponent;
+  t[ti++] = 'E';
+  t[ti] = realExponent < 0 ? '-' : '+';
+  ti += 4;
+  t[ti - 1] = (char)('0' + absExponent % 10); absExponent /= 10;
+  t[ti - 2] = (char)('0' + absExponent % 10); absExponent /= 10;
+  t[ti - 3] = (char)('0' + absExponent % 10);
+  t[ti] = 0;
+  *out = strtod(t, NULL);
+  return endPos;
+#undef __NTC_ID
+#undef __NTC_DIG
+}
+/* C's `memmem` (strutils' `find`), which Windows has not. */
+static void *__ntc_memmem(const void *h, size_t hn, const void *nd, size_t nn) {
+  const char *p = (const char *)h, *q = (const char *)nd;
+  size_t i;
+  if (!nn) return (void *)p;
+  for (i = 0; i + nn <= hn; i++)
+    if (p[i] == q[0] && memcmp(p + i, q, nn) == 0) return (void *)(p + i);
+  return NULL;
+}
+/* system's `s[a .. b]` of a string, as Nim's: its `b - a + 1` bytes
+   from `a` (a ValueError of fewer than 0, an IndexError of one outside). */
+static int __ntc_nstr_slice(__ntc_seq *out, __ntc_seq s, Py_ssize_t a, Py_ssize_t b) {
+  Py_ssize_t L = b - a + 1;
+  if (L < 0) return __ntc_seq_new(out, L, 1);
+  if (L > 0 && (__ntc_ix(a, s.len) < 0 ||
+                __ntc_ix(a + L - 1 < s.len ? a + L - 1 : s.len, s.len) < 0))
+    return -1;
+  return __ntc_nstr_of(out, __NTC_CSTR(s) + (L ? a : 0), L);
+}
+/* system's `s[a .. b] = r` of a string, as Nim's: `r`'s bytes over those,
+   the rest moved where the lengths differ (a splice), each index checked
+   as Nim's loops check it. */
+static int __ntc_nstr_splice(__ntc_seq *s, Py_ssize_t a, Py_ssize_t b, __ntc_seq r) {
+  Py_ssize_t L = b - a + 1, i, shift, n;
+  __ntc_seq c = {0};
+  char *p;
+  int ret = -1;
+  if (r.len && r.p == s->p) {   /* (`s[a .. b] = s`: a copy of it) */
+    if (__ntc_nstr_of(&c, __NTC_CSTR(r), r.len) < 0) return -1;
+    r = c;
+  }
+  if (L == r.len) {
+    for (i = 0; i < L; i++) {
+      if (__ntc_ix(i + a, s->len) < 0) goto done;
+      __NTC_ITEMS(char, *s)[i + a] = __NTC_ITEMS(char, r)[i];
+    }
+    ret = 0;
+    goto done;
+  }
+  shift = r.len - (L > 0 ? L : 0);
+  n = s->len + shift;
+  if (shift > 0) {
+    if (__ntc_seq_setlen(s, n, 1) < 0) goto done;
+    p = __NTC_ITEMS(char, *s);
+    for (i = n - 1; i >= a + r.len; i--) {
+      if (__ntc_ix(i, s->len) < 0 || __ntc_ix(i - shift, s->len) < 0) goto done;
+      p[i] = p[i - shift];
+    }
+  } else {
+    p = __NTC_CSTR(*s);
+    for (i = a + r.len; i < n; i++) {
+      if (__ntc_ix(i, s->len) < 0 || __ntc_ix(i - shift, s->len) < 0) goto done;
+      p[i] = p[i - shift];
+    }
+    if (__ntc_seq_setlen(s, n, 1) < 0) goto done;
+  }
+  for (i = 0; i < r.len; i++) {
+    if (__ntc_ix(a + i, s->len) < 0) goto done;
+    __NTC_ITEMS(char, *s)[a + i] = __NTC_ITEMS(char, r)[i];
+  }
+  ret = 0;
+done:
+  __ntc_seq_free(&c);
+  return ret;
 }
 /* strutils' `toUpperAscii` and `toLowerAscii` of a string: a copy, of
    only its ASCII letters changed. */
@@ -2756,17 +2935,6 @@ static int __ntc_nstr_eq(__ntc_seq a, __ntc_seq b) {
 }
 static int __ntc_nstr_eqc(__ntc_seq a, const char *p, Py_ssize_t n) {
   return a.len == n && (!n || memcmp(__NTC_ITEMS(char, a), p, (size_t)n) == 0);
-}
-/* Where `sub` is in `s`, from `start`, or -1 (strutils' `find`). */
-static Py_ssize_t __ntc_nstr_find(__ntc_seq s, __ntc_seq sub, Py_ssize_t start) {
-  Py_ssize_t i;
-  if (start < 0) start = 0;
-  if (sub.len == 0) return start <= s.len ? start : -1;
-  for (i = start; i + sub.len <= s.len; i++)
-    if (__NTC_ITEMS(char, s)[i] == __NTC_ITEMS(char, sub)[0] &&
-        memcmp(__NTC_ITEMS(char, s) + i, __NTC_ITEMS(char, sub), (size_t)sub.len) == 0)
-      return i;
-  return -1;
 }
 static int __ntc_nstr_hasc(__ntc_seq s, char c) {
   return s.len && memchr(__NTC_ITEMS(char, s), c, (size_t)s.len) != NULL;

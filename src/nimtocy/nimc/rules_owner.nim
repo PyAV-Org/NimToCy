@@ -289,7 +289,8 @@ proc ownCheckVarParams(e: var Emitter) =
   ## A `var` parameter is the caller's variable, by reference: of a Python
   ## type, a `PyObject **`. Python can't pass a variable, so a def proc's
   ## is an error; nor are a method's (through its vtable) and an iterator's
-  ## of a Python type done, nor a C array's.
+  ## of a Python type done, nor an array's of objects. A C array's is its
+  ## first item's pointer, as C passes one.
   var procs = e.procs
   for s in e.symbols:
     if s.kind == skIterator and s.ast != nil and s.ast.len > bodyPos and
@@ -316,9 +317,9 @@ proc ownCheckVarParams(e: var Emitter) =
       elif fromPython:
         e.report(at, "a `var` parameter needs a cdef proc: Python callers " &
           "cannot pass a variable by reference")
-      elif et.skipTypes({tyGenericInst, tyAlias}).kind == tyArray:
-        e.report(at, "`var " & typeToString(et) & "`: only a C type or a " &
-          "Python object can be passed by reference")
+      elif et.skipTypes({tyGenericInst, tyAlias}).kind == tyArray and e.ownsItems(et):
+        e.report(at, "`var " & typeToString(et) & "`: an array of Python " &
+          "objects or seqs passed by reference is not done yet")
 
 proc checkOwnerRules(e: var Emitter) =
   e.ownCheckGc()

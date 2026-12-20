@@ -3,4 +3,4 @@ var_object.nim(7, 18) Error: a `var` parameter needs a cdef proc: Python callers
 var_object.nim(10, 16) Error: `var PyList`: a `var` parameter of a Python type needs a cdef proc: Python callers cannot pass a variable
 var_object.nim(16, 23) Error: a `var` parameter of a Python type is a module's proc's (not a method's or an iterator's)
 var_object.nim(19, 15) Error: a `var` parameter of a Python type is a module's proc's (not a method's or an iterator's)
-var_object.nim(23, 10) Error: `var array[0..2, cint]`: only a C type or a Python object can be passed by reference
+var_object.nim(23, 10) Error: `var array[0..2, PyObject]`: an array of Python objects or seqs passed by reference is not done yet
