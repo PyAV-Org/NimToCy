@@ -1,0 +1,27 @@
+name: Nightly tag
+
+on:
+  schedule:
+    - cron: "0 0 * * *" # midnight UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Tag master with today's UTC date, unless already tagged
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/" \
+            --jq '.[] | select(.object.sha == env.GITHUB_SHA) | .ref')
+          if [ -n "$existing" ]; then
+            echo "$GITHUB_SHA is already tagged ($existing); skipping."
+            exit 0
+          fi
+          tag=$(date -u +%Y-%m-%d)
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA"
