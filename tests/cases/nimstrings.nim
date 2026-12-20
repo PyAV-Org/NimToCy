@@ -133,7 +133,7 @@ proc inDict(): PyDict {.def.} =
 proc keyed(d: PyDict; key: string): PyObject {.def.} = d[key]
 
 proc inTuple(s: string): (string, int, string) {.def.} =
-  var t = (s, s.len, "x")
+  var t: (string, int, string) = (s, s.len, "x")
   t[0].add '!'
   t[2] = t[0] & t[2]
   t

@@ -86,7 +86,7 @@ proc bagged*(): (int, seq[string]) {.def.} =
   (a.tags.len, b.tags & a.tags)
 
 proc tupled*(): (seq[string], int) {.def.} =
-  var t = (@["p"], 1)
+  var t: (seq[string], int) = (@["p"], 1)
   let u = t
   t[0].add "q"
   (u[0] & t[0], t[1])

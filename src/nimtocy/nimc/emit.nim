@@ -3707,6 +3707,7 @@ proc literal(e: var Emitter; n: PNode): string =
   of "set":
     result = e.objTmp("PySet_New(NULL)", n)
     for v in vals: e.chk("PySet_Add(" & result & ", " & v & ") < 0", n)
+  of "tuple": result = e.packTuple(vals, n)
   of "dict":
     result = e.objTmp("PyDict_New()", n)
     for i in countup(0, vals.high - 1, 2):

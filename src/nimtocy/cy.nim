@@ -546,7 +546,8 @@ proc pyLitMade(made, items: NimNode): NimNode =
 macro `@~`*(lit: untyped): untyped =
   ## A Python literal. The checker writes `@~` before each `[...]`, `{...}`
   ## and comprehension: `[for x in xs: e]`, `{for k, v in d: {k: v}}`,
-  ## `(for x in xs: e)`. A list of like C values stays Nim's own array, and
+  ## `(for x in xs: e)`, and before a `{.def.}` proc's `let t = (a, b)`,
+  ## a `PyTuple`. A list of like C values stays Nim's own array, and
   ## of like Python values it is a `PyListOf` them; of unlike values it is
   ## a `PyList`. A set that is not Nim's own is a `PySet`.
   # (Written for Nim's VM to run few steps. A node that is made here is
@@ -569,10 +570,12 @@ macro `@~`*(lit: untyped): untyped =
     if none: return newCall(bindSym"pyNones", newLit(count))
     # (`[Red: 1, Green: 2]`: Nim's array by its indices)
     if indexed: return lit
-  if plain: return lit   # (numbers take the type that is expected of them)
+  if plain and kind != nnkTupleConstr:
+    return lit   # (numbers take the type that is expected of them)
   let made =
     if lit.kind == nnkBracket: bindSym"PyList"
     elif kind == nnkTableConstr: bindSym"PyDict"
+    elif kind == nnkTupleConstr: bindSym"PyTuple"
     elif kind != nnkCurly: bindSym"PyObject"
     elif comp and isTable(lit[0]): bindSym"PyDict"
     else: bindSym"PySet"
@@ -610,7 +613,7 @@ macro `@~`*(lit: untyped): untyped =
         x = lit[i][1]
       inc i
     python = pyLitMade(made, items)
-  if comp or count == 0 or lit.kind == nnkTableConstr:
+  if comp or count == 0 or lit.kind in {nnkTableConstr, nnkTupleConstr}:
     result = python
   elif lit.kind == nnkBracket:
     let first = lit[0]

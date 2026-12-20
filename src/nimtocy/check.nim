@@ -1221,9 +1221,13 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
   proc textAt(n: PNode; text: string): bool =
     let (l, c) = (lineOf(n), colOf(n) - 1)
     l in 1 .. m.lines.len and c >= 0 and m.lines[l - 1].continuesWith(text, c)
+  var inDef = false   # (in a `{.def.}` proc's body)
+  proc comprehension(n: PNode): bool =
+    n.len == 1 and n[0].kind == nkForStmt
   proc literal(n: PNode) =
-    # `[a, b]`, `{a, b}` and the comprehensions are Python's: see `@~` in
-    # cy.nim.
+    # `{a, b}` and the comprehensions are Python's: see `@~` in cy.nim; and
+    # `[a, b]` in a `{.def.}` proc (elsewhere, Nim's array).
+    if n.kind == nkBracket and not inDef and not comprehension(n): return
     let (l, c) = (lineOf(n), colOf(n) - 1)
     if l notin 1 .. m.lines.len or c < 0 or c >= m.lines[l - 1].len or
         m.lines[l - 1][c] notin {'[', '{', '('}:
@@ -1428,11 +1432,29 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
     of nkProcDef, nkFuncDef, nkMethodDef, nkIteratorDef, nkConverterDef,
         nkLambda, nkDo:
       walk(n[genericParamsPos], true)
+      let outer = inDef
+      if n.kind notin {nkLambda, nkDo}:   # (a lambda's is its proc's)
+        inDef = mentions(n[pragmasPos], ["def", "py"])
       let params = n[paramsPos]
       if params.kind == nkFormalParams:
         walk(params[0], true)
         for i in 1 ..< params.len: walk(params[i], false)
       walk(n[bodyPos], false)
+      inDef = outer
+    of nkLetSection, nkVarSection:
+      # `let x = [a, b]`, of no type, outside a `{.def.}` proc: Nim's seq
+      for d in n:
+        if not inDef and d.kind == nkIdentDefs and d[^2].kind == nkEmpty and
+            d[^1].kind == nkBracket and d[^1].len > 0 and not comprehension(d[^1]) and
+            textAt(d[^1], "["):
+          edits.add (lineOf(d[^1]), colOf(d[^1]) - 1, 0, "@")
+        elif inDef and d.kind == nkIdentDefs and d[^2].kind == nkEmpty and
+            d[^1].kind == nkTupleConstr and textAt(d[^1], "(") and
+            not d[^1].anyIt(it.kind == nkPrefix and it[0].kind == nkIdent and
+                            it[0].ident.s == "*"):
+          # (`let t = (a, b)` in a `{.def.}` proc: Python's tuple)
+          edits.add (lineOf(d[^1]), colOf(d[^1]) - 1, 0, "@~")
+        walk(d, inType)
     of nkPragmaExpr:
       walk(n[0], inType)
     of nkPragmaBlock:

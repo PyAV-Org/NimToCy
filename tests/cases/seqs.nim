@@ -166,7 +166,7 @@ proc branchCopy*(c: bool; a, b: seq[PyObject]): PyTuple {.def.} =
 
 proc tupleCopy*(a: seq[PyObject]): PyTuple {.def.} =
   var a = a
-  let t = (a, 1)
+  let t: (seq[PyObject], int) = (a, 1)
   a.add 2
   (t[0], a)
 

@@ -1,6 +1,6 @@
 # C tuples of Python objects: a variable owns its items; a call's tuple is
 # held until the statement ends; a literal lends what it reads
-proc mk(s: PyObject): PyObject = [s, s]
+proc mk(s: PyObject): PyList = @[s, s]
 
 proc t1*(s: PyObject): PyObject {.def.} =
   var x: PyObject = nil
