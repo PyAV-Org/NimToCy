@@ -41,6 +41,6 @@ proc converted*(s: Block; p: Piece): PyTuple {.def.} =
   (a, b) = (Piece(b), Block(a))
   (a, b)
 proc narrowed*(p: Piece): Block {.def.} = Block(p)
-proc noPiece*(): Block {.def.} =
-  let p: Piece = nil
+proc noPiece*(): OrNone[Block] {.def.} =
+  let p: OrNone[Piece] = nil
   Block(p)

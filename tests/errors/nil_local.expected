@@ -1,0 +1,8 @@
+nil_local.nim(9, 27) Error: the end of `noResult` may give back nil, as nothing assigned the result on some path; its class `Inner` is not declared `OrNone[...]`: assign it, or declare the result `OrNone[...]`
+nil_local.nim(10, 28) Error: the result (of class `Inner`) can't be nil; declare the result `OrNone[Inner]` if it may be
+nil_local.nim(12, 16) Error: the result (of class `Inner`) can't be nil; declare the result `OrNone[Inner]` if it may be
+nil_local.nim(15, 3) Error: the end of `someBranch` may give back nil, as nothing assigned the result on some path; its class `Inner` is not declared `OrNone[...]`: assign it, or declare the result `OrNone[...]`
+nil_local.nim(17, 9) Error: this `return` may give back nil, as nothing assigned the result on some path; its class `Inner` is not declared `OrNone[...]`: assign it, or declare the result `OrNone[...]`
+nil_local.nim(30, 12) Error: `i` may be read before it is assigned, when it is still nil, which it may not be (a class not declared `OrNone[...]`); assign it on every path first, or declare it `OrNone[...]`
+nil_local.nim(34, 12) Error: `i` may be read before it is assigned, when it is still nil, which it may not be (a class not declared `OrNone[...]`); assign it on every path first, or declare it `OrNone[...]`
+nil_local.nim(36, 18) Error: `i` (of class `Inner`) can't be nil; declare it `OrNone[Inner]` if it may be

@@ -5,6 +5,10 @@
 # A flow over each such proc's statements keeps, for each object being
 # made, the fields it has yet to assign; any other use of the object
 # before they are, or its leaving the proc, is an error.
+#
+# So with a variable of such a class, and a proc's result: Nim starts it
+# nil, which it may not stay; it is read only once assigned on every
+# path, never assigned nil, and a proc gives its result on every path.
 
 type
   InitFlow = object
@@ -13,6 +17,8 @@ type
     quiet: bool                      ## (only what is left, nothing reported)
     used: bool                       ## (quiet: whether one was used too early)
     usedAt: PNode                    ## (and where, first)
+    unset: Table[int, PSym]          ## a variable not yet assigned, still nil
+    nonNil: HashSet[int]             ## the variables that are never nil
 
 proc inRequired(e: var Emitter; c: ClassInfo): seq[PSym] =
   ## `c`'s own fields of a class type that are not `OrNone[T]`.
@@ -29,6 +35,7 @@ proc inUnion(a, b: InitFlow): InitFlow =
       if not all.anyIt(it.id == f.id): all.add f
     result.pending[id] = all
     if id notin result.made and id in b.made: result.made[id] = b.made[id]
+  for id, v in b.unset: result.unset[id] = v
 
 proc inMade(e: var Emitter; n: PNode): ClassInfo =
   ## The class that `n` makes, `new(C)` (the checker's `new(CPyClass)`) or
@@ -84,6 +91,43 @@ proc inLeft(e: var Emitter; fl: var InitFlow; s: PSym; n: PNode; what: string) =
       ", or declare " & (if fs.len > 1: "them" else: "it") & " `OrNone[...]`")
   fl.pending[s.id] = @[]
 
+proc inNeverNil(e: var Emitter; v: PSym): bool =
+  ## Whether `v`, a variable, is of a class and not declared `OrNone[T]`.
+  v.kind in {skVar, skLet, skResult} and sfGenSym notin v.flags and
+    v.typ != nil and e.ownClassOf(v.typ) != nil and
+    (if v.kind == skResult: not e.orNoneParam(v.owner, "result")
+     else: not e.orNoneField(v))
+
+proc inUnsetRead(e: var Emitter; fl: var InitFlow; v: PSym; n: PNode) =
+  ## `v` read where it may not be assigned yet, and so nil.
+  fl.unset.del v.id
+  if fl.quiet:
+    if not fl.used: fl.usedAt = n
+    fl.used = true
+  else:
+    e.report(n, "`" & v.name.s & "` may be read before it is assigned, when it " &
+      "is still nil, which it may not be (a class not declared `OrNone[...]`); " &
+      "assign it on every path first, or declare it `OrNone[...]`")
+
+proc inNilStore(e: var Emitter; fl: var InitFlow; v: PSym; value: PNode) =
+  ## `v`, never nil, assigned `value`: an error if that is `nil`.
+  if v.id notin fl.nonNil or fl.quiet: return
+  let b = xrBare(value)
+  if b != nil and b.kind == nkNilLit:
+    e.report(value, (if v.kind == skResult: "the result" else: "`" & v.name.s & "`") &
+      " (of class `" & e.ownClassOf(v.typ).name & "`) can't be nil; declare " &
+      (if v.kind == skResult: "the result" else: "it") & " `OrNone[" &
+      e.ownClassOf(v.typ).name & "]` if it may be")
+
+proc inUnsetLeft(e: var Emitter; fl: var InitFlow; r: PSym; n: PNode; what: string) =
+  ## `r`, the result, given back by `what` where it may not be assigned.
+  if r == nil or r.id notin fl.unset: return
+  fl.unset.del r.id
+  if not fl.quiet:
+    e.report(n, what & " may give back nil, as nothing assigned the result " &
+      "on some path; its class `" & e.ownClassOf(r.typ).name & "` is not " &
+      "declared `OrNone[...]`: assign it, or declare the result `OrNone[...]`")
+
 var inVisiting: seq[int]   ## (the helpers being followed, which may call themselves)
 
 proc inWalk(e: var Emitter; fl: var InitFlow; n: PNode; resultSym: PSym): bool
@@ -109,7 +153,8 @@ proc inWalk(e: var Emitter; fl: var InitFlow; n: PNode; resultSym: PSym): bool =
   if n == nil: return true
   case n.kind
   of nkSym:
-    if n.sym.id in fl.pending: e.inUse(fl, n.sym, n)
+    if n.sym.id in fl.unset: e.inUnsetRead(fl, n.sym, n)
+    elif n.sym.id in fl.pending: e.inUse(fl, n.sym, n)
     true
   of nkDotExpr, nkCheckedFieldExpr:
     var d = if n.kind == nkCheckedFieldExpr: n[0] else: n
@@ -133,13 +178,25 @@ proc inWalk(e: var Emitter; fl: var InitFlow; n: PNode; resultSym: PSym): bool =
       return true
     let made = e.inMade(n[1])
     let tb = xrBare(t)
-    if made != nil and tb.kind == nkSym:
-      fl.pending[tb.sym.id] = e.inAllRequired(made)
-      fl.made[tb.sym.id] = n[1]
+    if tb.kind == nkSym:
+      # (the variable, assigned: no use of it, nor of what it held)
+      e.inNilStore(fl, tb.sym, n[1])
+      fl.unset.del tb.sym.id
+      fl.pending.del tb.sym.id
+      if made != nil:
+        fl.pending[tb.sym.id] = e.inAllRequired(made)
+        fl.made[tb.sym.id] = n[1]
       return true
     e.inWalk(fl, t, resultSym)
   of nkIdentDefs, nkVarTuple:
     if not e.inWalk(fl, n[^1], resultSym): return false
+    if n.kind == nkIdentDefs:
+      for k in 0 ..< n.len - 2:
+        if n[k].kind == nkSym and e.inNeverNil(n[k].sym):
+          let v = n[k].sym
+          fl.nonNil.incl v.id
+          if n[^1].kind == nkEmpty: fl.unset[v.id] = v
+          else: e.inNilStore(fl, v, n[^1])
     let made = e.inMade(n[^1])
     if made != nil and n.len == 3 and n[0].kind == nkSym:
       fl.pending[n[0].sym.id] = e.inAllRequired(made)
@@ -155,6 +212,7 @@ proc inWalk(e: var Emitter; fl: var InitFlow; n: PNode; resultSym: PSym): bool =
     if n.len == 2 and n[0].kind == nkSym and n[0].sym.magic == mNew and
         xrBare(n[1]).kind == nkSym:
       let c = e.ownClassOf(xrBare(n[1]).typ)
+      fl.unset.del xrBare(n[1]).sym.id
       if c != nil:
         fl.pending[xrBare(n[1]).sym.id] = e.inAllRequired(c)
         fl.made[xrBare(n[1]).sym.id] = n
@@ -164,6 +222,14 @@ proc inWalk(e: var Emitter; fl: var InitFlow; n: PNode; resultSym: PSym): bool =
     let q = if n[0].kind == nkSym: n[0].sym else: nil
     let follow = q != nil and q.kind in {skProc, skFunc, skMethod} and q.magic == mNone and
       sfImportc notin q.flags and e.run.procs.anyIt(it.id == q.id)
+    # (one handed by address, to a `var` parameter, is assigned there)
+    for i in 1 ..< n.len:
+      if n[i].kind in {nkHiddenAddr, nkAddr} and inObj(n[i]).kind == nkSym:
+        fl.unset.del inObj(n[i]).sym.id
+    # (nor does a proc that never returns go on)
+    if q != nil and sfNoReturn in q.flags:
+      for i in 1 ..< n.len: discard e.inWalk(fl, n[i], resultSym)
+      return false
     var handed: seq[(int, PSym)]
     for i in 1 ..< n.len:
       let a = inObj(n[i])
@@ -265,7 +331,9 @@ proc inWalk(e: var Emitter; fl: var InitFlow; n: PNode; resultSym: PSym): bool =
     true
   of nkReturnStmt:
     if n.len > 0 and not e.inWalk(fl, n[0], resultSym): return false
-    if resultSym != nil: e.inLeft(fl, resultSym, n, "this `return`")
+    if resultSym != nil:
+      e.inLeft(fl, resultSym, n, "this `return`")
+      e.inUnsetLeft(fl, resultSym, n, "this `return`")
     false
   of nkRaiseStmt:
     if n.len > 0: discard e.inWalk(fl, n[0], resultSym)
@@ -323,8 +391,23 @@ proc checkInitRules(e: var Emitter) =
     if s.name.s in ["=cinit", "=init"]: continue   # (below, of its class)
     var fl = InitFlow()
     let r = inResultSym(s)
-    if e.inWalk(fl, s.ast[bodyPos], r) and r != nil:
+    # (not nimc's own, as the converters a dynamic access gives through)
+    if r != nil and s.kind != skIterator and not s.name.s.startsWith("nimext") and
+        e.inNeverNil(r):
+      fl.unset[r.id] = r
+      fl.nonNil.incl r.id
+    let body = s.ast[bodyPos]
+    var goes = e.inWalk(fl, body, r)
+    if goes and r != nil and (body.kind == nkNilLit or
+        body.typ != nil and body.typ.kind notin {tyVoid, tyTyped}):
+      # (a body that is an expression: the result it gives)
+      var last = body
+      while last.kind in {nkStmtListExpr, nkStmtList} and last.len > 0: last = last[^1]
+      e.inNilStore(fl, r, last)
+      fl.unset.del r.id
+    if goes and r != nil:
       e.inLeft(fl, r, s.ast[bodyPos], "the end of `" & e.sourceName(s.name.s) & "`")
+      e.inUnsetLeft(fl, r, s.ast[bodyPos], "the end of `" & e.sourceName(s.name.s) & "`")
   # What Python makes: `=cinit`, then `=init`, of each class it can make.
   for c in e.classes:
     let req = e.inRequired(c)

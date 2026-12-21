@@ -137,10 +137,10 @@ proc scoped*(name: PyStr, table: PyDictOf[PyStr, (cuint, PyStr)]): PyObject =
     return sized(width, kind)
   return nil
 
-proc kept(item: Item): Item =
+proc kept(item: Item): OrNone[Item] =
   # a `ref object` may be nil, where a `PyStr` or a `PyList` is never
-  var held: Item = nil
-  let wide: Wide = nil
+  var held: OrNone[Item] = nil
+  let wide: OrNone[Wide] = nil
   if item != nil:
     held = item
   elif wide != nil:
