@@ -45,3 +45,5 @@ for f, args, msg in [
     else:
         raise AssertionError(f"no IndexError: {f} {args}")
 assert m.runs() == 9 + 11100 + 120000, m.runs()
+assert m.strViews() == ("a!-bc!-d!", "xy", 12, ["a!", "bc!", "d!"]), m.strViews()
+print("openarrays: strings checked")

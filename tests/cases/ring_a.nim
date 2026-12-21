@@ -26,3 +26,8 @@ proc `=getattr`(name: PyStr): PyObject {.def.} =
   raise AttributeError(&"module 'ring_a' has no attribute '{name}'")
 
 proc which(): PyStr {.def.} = "a"
+
+# a static method of one name in each module's class: its class's own
+proc made(_: typedesc[Node]; v: cint): Node {.def.} =
+  result = Node()
+  result.value = v

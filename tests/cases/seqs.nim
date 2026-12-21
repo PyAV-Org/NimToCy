@@ -359,3 +359,14 @@ proc tallyClear*() {.def.} = tally.setLen 0
 proc hear*(s: string): int {.def.} =
   heard.add s
   heard.len
+
+# `mitems` and `mpairs` of a seq, each item changed in place; and a tuple
+# of seqs whose items are spelled unalike (`float`, `float64`): one type
+proc mutated*(): (seq[int], seq[string], seq[float]) {.def.} =
+  var a = @[1, 2, 3]
+  for x in a.mitems: x *= 10
+  var s = @["a", "b"]
+  for i, x in s.mpairs: x.add $i
+  var f = @[1.5, 2.5]
+  for i, x in mpairs(f): x += float(i)
+  (a, s, f)

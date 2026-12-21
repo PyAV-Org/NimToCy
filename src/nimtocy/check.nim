@@ -1516,7 +1516,12 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
       let target = if n[^2].kind != nkEmpty and n[^1].kind == nkBracket and
                     n[^1].len == 0: written(n[^2], n[^1])
                else: ""
-      if not emptyList(n[^1], target): walk(n[^1], false)
+      if n[^2].kind == nkBracketExpr and n[^2].len > 0 and n[^2][0].kind == nkIdent and
+          n[^2][0].ident.s == "array" and n[^1].kind == nkBracket:
+        # (`let a: array[2, T] = [x, y]`: Nim's array, as declared, in a
+        # `{.def.}` proc too)
+        for c in n[^1]: walk(c, false)
+      elif not emptyList(n[^1], target): walk(n[^1], false)
     of nkVarTuple:
       walk(n[^1], false)
     of nkProcDef, nkFuncDef, nkMethodDef, nkIteratorDef, nkConverterDef,
@@ -2016,6 +2021,12 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
               params[1].kind == nkIdentDefs:
             var t = params[1][^2]
             if t.kind == nkVarTy and t.len > 0: t = t[0]
+            # (`_: typedesc[C]`, `_: type C`: a static method of `C`)
+            if t.kind == nkBracketExpr and t.len == 2 and t[0].kind == nkIdent and
+                t[0].ident.s in ["typedesc", "type"]:
+              t = t[1]
+            elif t.kind in {nkCommand, nkTypeOfExpr} and t.len > 0 and t[^1].kind == nkIdent:
+              t = t[^1]
             ofClass = declName(t) in cycleClasses
           # (and one that Python sees as the module's, `=getattr` too: nimc
           # gives it the source's name back; see `sourceName`)

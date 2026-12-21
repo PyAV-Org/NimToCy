@@ -80,3 +80,5 @@ assert m.tallySum() == 10 + 6 + 20 + 3, m.tallySum()
 assert m.reseed() == [5, 8, 7, 8, 9], m.reseed()
 m.tallyClear(); assert m.tallySeen() == []
 assert m.hear("a") == 1 and m.hear("b") == 2
+assert m.mutated() == ([10, 20, 30], ["a0", "b1"], [1.5, 3.5]), m.mutated()
+print("seqs: mitems and mpairs checked")

@@ -444,11 +444,16 @@ proc itemDecl(e: var Emitter; t: PType; name: string; n: PNode): string =
 
 proc tupleName(e: var Emitter; t: PType; n: PNode): string =
   ## The C struct of a tuple type: one for each list of item types.
+  proc seqKey(e: var Emitter; t: PType): string =
+    # (a string and a seq are each a `__ntc_seq`, boxed unalike: a seq by
+    # its items' C type, `seq[float]` and `seq[float64]` alike)
+    if isNStr(t): "string"
+    elif isCSeq(t): "seq[" & e.seqKey(t.skipTypes({tyGenericInst, tyAlias, tySink, tyVar, tyLent, tyDistinct}).elementType) & "]"
+    else: e.itemDecl(t, "", n).strip
   var items: seq[string]
   for it in t.kids:
     items.add e.itemDecl(it, "", n).strip
-    # (a string and a seq are each a `__ntc_seq`, boxed unalike)
-    if isCSeq(it): items[^1].add " " & typeToString(it.skipTypes(abstractRange + {tyGenericInst, tyAlias}))
+    if isCSeq(it): items[^1].add " " & e.seqKey(it)
   let key = items.join(", ")
   if key in e.tupleNames: return e.tupleNames[key]
   result = "__ntc_tuple" & $e.tupleNames.len & "_" & mangle(e.modName)

@@ -13,4 +13,6 @@ for mod, name in ((ring_a, "lazyB"), (ring_b, "lazyA")):
         assert str(e) == f"module '{mod.__name__}' has no attribute '{name}'", e
     else:
         raise AssertionError(name)
+assert isinstance(ring_a.Node.made(3), ring_a.Node) and isinstance(ring_b.Link.made(4), ring_b.Link)
+assert not [k for c in (ring_a.Node, ring_b.Link) for k in vars(c) if "In" in k and k[-1].isdigit()]
 print("ring_b: all checks passed")

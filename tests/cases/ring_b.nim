@@ -29,3 +29,7 @@ proc `=getattr`(name: PyStr): PyObject {.def.} =
   raise AttributeError(&"module 'ring_b' has no attribute '{name}'")
 
 proc which(): PyStr {.def.} = "b"
+
+proc made(_: typedesc[Link]; c: cint): Link {.def.} =
+  result = Link()
+  result.cost = c

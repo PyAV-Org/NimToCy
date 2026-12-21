@@ -184,3 +184,19 @@ proc runs(): int {.def.} =
   for x in s.toOpenArray(1, 3): result += x
   for i, x in s.toOpenArray(4, 5): result += i * 100 + x * 1000
   for x in evens(s): result += x * 10000
+
+# an openArray of strings: of a seq, an array or varargs, and a `var` one
+proc joined(xs: openArray[string]; sep: string): string =
+  for i, x in xs:
+    if i > 0: result.add sep
+    result.add x
+proc lens(xs: varargs[string]): int =
+  for x in xs: result += x.len
+proc shout(xs: var openArray[string]) =
+  for x in xs.mitems: x.add "!"
+
+proc strViews*(): (string, string, int, seq[string]) {.def.} =
+  var s = @["a", "bc", "d"]
+  shout(s)
+  let arr: array[2, string] = ["x", "y"]   # (Nim's, as declared)
+  (joined(s, "-"), joined(arr, ""), lens("ab", "cde") + lens(s), s)
