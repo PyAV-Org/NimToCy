@@ -8029,7 +8029,13 @@ proc stmt0(e: var Emitter; n: PNode) =
         e.raiseStmt(n)
         e.fn.errLabel = saved
   of nkDiscardStmt:
-    if n[0].kind != nkEmpty:
+    var x = n[0]
+    while x.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and x.len == 2: x = x[1]
+    # (a constant does nothing: the checker's `discard nimextSole`, before
+    # a body of one expression, and a string that stands for a comment)
+    if x.kind in {nkCharLit .. nkNilLit} or x.kind == nkSym and x.sym.kind == skConst:
+      discard
+    elif n[0].kind != nkEmpty:
       let c = e.expr(n[0])
       if not isPy(n[0].typ) and not c.startsWith("__ntc_c"): e.ln "(void)" & c & ";"
   of nkCallKinds:
