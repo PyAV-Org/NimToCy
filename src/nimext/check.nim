@@ -2994,10 +2994,3 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
     result.failed = inputs   # an error that names no file of ours
   if cached and code == 0 and result.output.len == 0:
     writeFile(passed, "")
-
-proc checkFile*(file: string; extraPaths: seq[string] = @[];
-                defines: seq[string] = @[]): (string, int) =
-  ## Runs `nim check` on `file`. Returns the compiler's messages (with paths
-  ## pointing at `file`) and its exit code.
-  let res = checkFiles(@[file], @[], extraPaths, defines, cache = false)
-  (res.output, res.code)

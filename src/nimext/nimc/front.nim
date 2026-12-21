@@ -4,8 +4,7 @@
 
 import std/[os, parseopt, strutils, tables]
 import compiler/[ast, commands, condsyms, idents, lineinfos,
-  modulegraphs, options, pathutils, pipelines, cmdlinehelper, syntaxes,
-  msgs, parser]
+  modulegraphs, options, pathutils, pipelines, cmdlinehelper, msgs, parser]
 import ../check
 
 type

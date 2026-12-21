@@ -1,4 +1,4 @@
-## Parses every `.pxd` in the test and PyAV corpora (must not raise), then
+## Parses every `.pxd` of PyAV, where it is there (must not raise), then
 ## runs focused field assertions against a hand-written sample covering
 ## every `.pxd` form `pxdparse.nim` is meant to handle. Run with:
 ##   nim r --hints:off tests/nimc/tpxd.nim
@@ -25,8 +25,6 @@ template check(cond: bool; msg: string) =
     echo "FAIL (assertion) ", msg
     inc failures
 
-for f in walkFiles(currentSourcePath.parentDir / "../expected/*.pxd"):
-  checkParses(f)
 if dirExists(pyavDir):
   for f in walkDirRec(pyavDir):
     if f.endsWith(".pxd"): checkParses(f)

@@ -6,9 +6,9 @@ import pyast
 export pyast
 
 # ---------------------------------------------------------------------------
-# tokens: the same indentation/comment/string conventions as `pyparse.nim`,
-## but a much smaller surface -- no f-strings, no numeric literal decoding
-## (an enum value or a default is kept exactly as written).
+# tokens: Python's indentation, comments and strings, but a much smaller
+# surface -- no f-strings, no numeric literal decoding (an enum value or a
+# default is kept exactly as written).
 
 type
   TokKind = enum tkIndent, tkDedent, tkNewline, tkName, tkNumber, tkOp, tkString, tkEnd
