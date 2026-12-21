@@ -22,3 +22,10 @@ proc chain*(cost, value: cint): cint {.def.} =
   l.cost = cost
   l.target = n
   weight(l) + tagOfA()
+
+# (see ring_a: each module's own `__getattr__` and `which`)
+proc `=getattr`(name: PyStr): PyObject {.def.} =
+  if name == "lazyB": return 20
+  raise AttributeError(&"module 'ring_b' has no attribute '{name}'")
+
+proc which(): PyStr {.def.} = "b"

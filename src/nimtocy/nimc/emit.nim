@@ -3587,6 +3587,13 @@ proc attrName(s: string): string =
   ## `__x__`.
   if s.len > 1 and s[0] == '=': "__" & s[1 .. ^1] & "__" else: s
 
+proc shownName(e: Emitter; s: PSym): string =
+  ## What Python calls `s`, a def proc, in its messages: its class's name
+  ## of it, or of the module's own that the checker renamed in an import
+  ## cycle (`whichIn0`), the source's (`__getattr__` of `=getattrIn0`).
+  let src = e.sourceName(s.name.s)
+  if src != s.name.s: attrName(src) else: attrName(pyMethodName(s))
+
 proc importedProc(e: var Emitter; s: PSym; home: string): string
 proc resultOf(e: var Emitter; call: string; s: PSym; n: PNode): string
 
@@ -8486,7 +8493,7 @@ proc emitProc(e: var Emitter; s: PSym) =
       of tySequence, tyString:
         if isCSeq(e.fn.ret): errValue = "__ntc_seq_free(&" & r & ");"
       else: discard   # (the caller asks Python whether it raised)
-    e.epilogue(fallible, e.sourceName(pyMethodName(s)), errValue,
+    e.epilogue(fallible, e.shownName(s), errValue,
       if e.fn.ret.isVoid: (if fallible: "__ntc_st" else: "") else: e.retExpr(e.fn.ret, r, s.ast))
   elif not e.fn.ret.isVoid and (e.fn.lines.len == 0 or
       not e.fn.lines[^1].strip.startsWith("return ")):
@@ -8967,7 +8974,7 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
   head.add "static PyObject *" & w & "(PyObject *__ntc_self, PyObject *const *__ntc_args, Py_ssize_t __ntc_nargs, PyObject *__ntc_kwnames) {"
   head.add "  PyObject *__ntc_a[" & $max(n, 1) & "];"
   head.add "  PyObject *__ntc_va = NULL, *__ntc_kw = NULL, *__ntc_res = NULL;"
-  let parse = "__ntc_parse(" & cstr(pyMethodName(s)) & ", __ntc_args, __ntc_nargs, __ntc_kwnames, __ntc_an_" &
+  let parse = "__ntc_parse(" & cstr(e.shownName(s)) & ", __ntc_args, __ntc_nargs, __ntc_kwnames, __ntc_an_" &
     w[8 .. ^1] & ", " & $nposonly & ", " & $npos & ", " & $nkwonly & ", " &
     cstr(required.join) & ", __ntc_a, " & (if star: "&__ntc_va" else: "NULL") &
     ", " & (if starKw: "&__ntc_kw" else: "NULL") & ") < 0"
@@ -9040,7 +9047,7 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
       (if isCSeq(ret): " __ntc_seq_free(&__ntc_r);" else: "") & drop & " }"
   body.add "  goto __ntc_Ldone;"
   body.add "  __ntc_Lerr:;"
-  body.add "  __ntc_traceback(" & cstr(pyMethodName(s)) & ", " & line & ");"
+  body.add "  __ntc_traceback(" & cstr(e.shownName(s)) & ", " & line & ");"
   body.add "  __ntc_Ldone:;"
   body.add seqFrees
   body.add "  Py_XDECREF(__ntc_va); Py_XDECREF(__ntc_kw);"
@@ -9059,7 +9066,10 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
       ", METH_FASTCALL | METH_KEYWORDS, " & docC(e.docOf(s)) & "},"
     return
   let doc = e.docK(e.docOf(s))
-  e.defs.add "  {" & w & ", &" & e.konst('n', s.name.s) & ", &" & e.konst('s', s.name.s) &
+  # (its name in the module: `=getattr`, `__getattr__` (PEP 562); and in
+  # an import cycle, the source's, not the checker's `fIn3`)
+  let pyName = e.shownName(s)
+  e.defs.add "  {" & w & ", &" & e.konst('n', pyName) & ", &" & e.konst('s', pyName) &
     ", " & (if doc == "NULL": doc else: "&" & doc) & "},"
 
 proc emitGlobal(e: var Emitter; s: PSym) =

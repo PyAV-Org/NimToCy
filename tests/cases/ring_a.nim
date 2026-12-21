@@ -18,3 +18,11 @@ let ringTag: cint = 1
 proc tagA(): cint {.def.} = ringTag
 
 proc tagOfA*(): cint = ringTag
+
+# A module's `__getattr__` (PEP 562), and a def proc of one name, in each
+# module of the cycle: each its own module's
+proc `=getattr`(name: PyStr): PyObject {.def.} =
+  if name == "lazyA": return 10
+  raise AttributeError(&"module 'ring_a' has no attribute '{name}'")
+
+proc which(): PyStr {.def.} = "a"

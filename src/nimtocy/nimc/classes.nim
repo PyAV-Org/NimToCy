@@ -102,9 +102,12 @@ proc findDeclared(e: var Emitter; source: PNode) =
   ## variables, constants and procs (see `sourceName`).
   proc identOf(n: PNode): string =
     var n = n
-    while n.kind in {nkPostfix, nkPragmaExpr, nkAccQuoted} and n.len > 0:
+    while n.kind in {nkPostfix, nkPragmaExpr} and n.len > 0:
       n = if n.kind == nkPostfix: n[1] else: n[0]
-    if n.kind == nkIdent: n.ident.s else: ""
+    if n.kind == nkAccQuoted:   # (`` `=getattr` ``: its parts, joined)
+      for part in n:
+        if part.kind == nkIdent: result.add part.ident.s
+    elif n.kind == nkIdent: result = n.ident.s
   proc walk(e: var Emitter; n: PNode) =
     case n.kind
     of nkStmtList, nkStmtListExpr, nkWhenStmt, nkElifBranch, nkElse:

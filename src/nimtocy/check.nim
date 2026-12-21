@@ -530,6 +530,15 @@ proc renameEdits(tree: PNode; lines: seq[string]; name, suffix: string):
     case n.kind
     of nkIdent:
       if nimIdentNormalize(n.ident.s) == wanted: at(lineOf(n), colOf(n) - 1)
+    of nkAccQuoted:
+      # (`` `=getattr` ``: the suffix inside the quotes)
+      if nimIdentNormalize(declName(n)) == wanted:
+        let l = lineOf(n)
+        if l in 1 .. lines.len:
+          let open = lines[l - 1].rfind('`', 0, max(colOf(n) - 1, 0))
+          let start = if open >= 0: open else: colOf(n) - 1
+          let close = lines[l - 1].find('`', start + 1)
+          if close > start: edits.add (l, close, 0, suffix)
     of nkTableConstr, nkBracket, nkCurly:
       for item in n:   # (`{name: v}`, `[name: v]`: the key is a value)
         if item.kind == nkExprColonExpr:
@@ -2008,9 +2017,9 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
             var t = params[1][^2]
             if t.kind == nkVarTy and t.len > 0: t = t[0]
             ofClass = declName(t) in cycleClasses
-          if n[namePos].kind in {nkIdent, nkPostfix} and not ofClass and
-              not (n[pragmasPos].kind == nkPragma and
-                   mentions(n[pragmasPos], ["def", "cpdef", "py"])):
+          # (and one that Python sees as the module's, `=getattr` too: nimc
+          # gives it the source's name back; see `sourceName`)
+          if n[namePos].kind in {nkIdent, nkPostfix, nkAccQuoted} and not ofClass:
             declare(n[namePos])
         else: discard
     for name, owners in declaredBy:
