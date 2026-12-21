@@ -102,7 +102,7 @@ A Python module can't express everything a Nim module can. These work, but diffe
 - **`var` parameters of Python types** (`acc: var PyObject`) need a C proc (not `{.def.}`): the body reads and writes `acc[]` through a pointer, and callers must pass a variable, which changes as the proc runs. Python callers can't pass a variable, so `var` on a `{.def.}` or `{.cpdef.}` proc is an error, and so is `var` of a Python type on a `method` or an iterator, or `var` of a C array.
 - **`cpuEndian`** is read from Python's `PY_BIG_ENDIAN` where the C compiler runs, not folded to the translating machine's byte order.
 - **`isMainModule` is false:** an extension module is imported.
-- **Closures** are Nim's: a proc keeps the variables its closures read in an environment it and they share.
+- **Closures** are Nim's: a proc keeps the variables its closures read in an environment it and they share. A proc of no environment, the module's or another's, passes where a closure is expected (`keep(xs, isOdd)` of `pred: proc (x: T): bool`), as in Nim; one handed to anything else is a C function (`{.cdecl.}`), a callback.
 
 ### Nim That Is an Error Here
 

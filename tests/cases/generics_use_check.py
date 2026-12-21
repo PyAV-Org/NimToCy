@@ -21,3 +21,15 @@ for _ in range(1000):
 assert (sys.getrefcount(o), sys.getrefcount(f)) == before
 print("generics: of Python objects checked")
 assert b.sameOf(o, [1, 2]) == (o, 2)
+assert m.procArgs([1, 2]) == ([2, 4], ["n1", "n2"], [2, 3], [1, 2], 3), m.procArgs([1, 2])
+try:
+    m.procArgs([1, -5])
+except ValueError as e:
+    assert str(e) == "negative: -5"
+else:
+    raise AssertionError("no ValueError")
+for _ in range(100): m.procArgs([1, 2, 3])
+blocks = sys.getallocatedblocks()
+for _ in range(2000): m.procArgs([1, 2, 3])
+assert sys.getallocatedblocks() - blocks < 200, sys.getallocatedblocks() - blocks
+print("generics: procs as closures checked")

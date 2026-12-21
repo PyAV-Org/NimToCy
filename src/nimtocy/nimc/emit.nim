@@ -1793,6 +1793,7 @@ proc autoTest(e: var Emitter; name, doc: string; s: PSym) =
     ") < 0) { Py_DECREF(t); return -1; }"
 
 include classes
+proc importedProc(e: var Emitter; s: PSym; home: string): string
 include closures
 
 proc made(e: var Emitter; n: PNode; t: PType = nil): string
@@ -3599,7 +3600,6 @@ proc shownName(e: Emitter; s: PSym): string =
   let src = e.sourceName(s.name.s)
   if src != s.name.s: attrName(src) else: attrName(pyMethodName(s))
 
-proc importedProc(e: var Emitter; s: PSym; home: string): string
 proc resultOf(e: var Emitter; call: string; s: PSym; n: PNode): string
 
 proc classMethodCall(e: var Emitter; n: PNode; c: ClassInfo): string =
@@ -5729,6 +5729,12 @@ proc exprRaw(e: var Emitter; n: PNode): string =
 proc expr(e: var Emitter; n: PNode): string =
   ## The C of `n`; of a Nim string, a `__ntc_seq`, converted where what
   ## makes it is Python's (see `objMade`).
+  if n.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and n.len == 2 and
+      n[1].kind == nkSym and n[1].sym.kind in {skProc, skFunc} and
+      n[1].sym.id notin e.nestedOf and n.typ != nil and
+      n.typ.skipTypes(abstractInst).kind == tyProc and
+      n.typ.skipTypes(abstractInst).callConv == ccClosure:
+    return e.procAsClosure(n[1].sym, n.typ.skipTypes(abstractInst), n)
   if isNStr(n.typ) and n.typ.kind != tyVar and e.objMade(n):
     return e.strOf(e.exprRaw(n), n)
   e.exprRaw(n)

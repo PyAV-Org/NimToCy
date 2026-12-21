@@ -140,6 +140,38 @@ proc closureValue(e: var Emitter; s: PSym; n: PNode): string =
               "__ntc_env" else: "NULL"
   e.objTmp("__ntc_nclo_new((void *)" & e.procName(s) & ", " & env & ")", n)
 
+proc procAsClosure(e: var Emitter; s: PSym; t: PType; n: PNode): string =
+  ## A proc of no env (the module's, another's, a library's) where a closure
+  ## is expected, `keep(xs, odd)`: a closure of a function of the closure's
+  ## kind, which calls it (see `closureCall`: every closure may raise).
+  let home = e.homeFile(s)
+  let f = if home == e.ownFile or s.id in e.instanceIds: e.procName(s)
+          else: e.importedProc(s, home)
+  let key = "thunk " & f
+  let name = "__ntc_th_" & mangle(f)
+  if key notin e.helpers:
+    e.helpers.incl key
+    var params, args: seq[string]
+    for i in 1 ..< t.n.len:
+      if isMarker(t.n[i].typ): continue
+      let a = "__a" & $i
+      params.add e.decl(t.n[i].typ, a, n).strip
+      args.add a
+    params.add "PyObject *__env"
+    let ret = t.returnType
+    let call = f & "(" & args.join(", ") & ")"
+    var body: string
+    if ret.isVoid:
+      body = (if s.id in e.fallible: "  return " & call & ";"
+              else: "  " & call & ";\n  return 0;")
+    else: body = "  return " & call & ";"
+    let rt = if ret.isVoid: "int" else: e.cType(ret, n)
+    e.bodies.add "static " & rt & (if rt.endsWith("*"): "" else: " ") & name & "(" &
+      params.join(", ") & ") {\n  (void)__env;\n" & body & "\n}"
+    e.protos.add "static " & rt & (if rt.endsWith("*"): "" else: " ") & name & "(" &
+      params.join(", ") & ");"
+  e.objTmp("__ntc_nclo_new((void *)" & name & ", NULL)", n)
+
 proc closureCall(e: var Emitter; n: PNode): string =
   ## A call of a closure, a value: its function, given its env last. (It
   ## may raise, as every closure may.)
@@ -163,6 +195,12 @@ proc closureCall(e: var Emitter; n: PNode): string =
   elif ret.isVoid:
     e.chk(call & " < 0", n)
     ""
+  elif isCSeq(ret):
+    # (a seq or string it makes: the caller's, to free or to take over)
+    let v = e.seqVar
+    e.ln "{ __ntc_seq __r = " & call & "; __ntc_seq_move(&" & v & ", &__r); }"
+    e.chk("PyErr_Occurred()", n)
+    v
   else:
     let v = e.cVar(r)
     e.ln v & " = " & call & ";"

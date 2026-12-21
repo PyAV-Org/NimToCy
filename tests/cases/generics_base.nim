@@ -50,3 +50,9 @@ proc localUse*(names: seq[string]; o: PyObject): (string, PyObject, seq[PyObject
 proc same[T](x: T): T = x
 
 proc sameOf*(o: PyObject; xs: seq[int]): (PyObject, int) {.def.} = (same(o), same(xs).len)
+
+# A proc as a closure parameter's argument: the module's, or another's
+proc applied*[T, R](xs: seq[T]; f: proc (x: T): R): seq[R] =
+  for x in xs: result.add f(x)
+
+proc doubled*(x: int): int = x * 2

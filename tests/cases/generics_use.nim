@@ -25,3 +25,18 @@ proc objUse*(f: VideoFrame; s: PyStr): (string, PyStr, VideoFrame, (string, stri
   let sub = made(Sub, 9)
   (firstOr(newSeq[string](), "none"), firstOr(@[s], PyStr("")), made(VideoFrame, 7),
    (a, b), twice(@[s]), shown(f), sub.pts)
+
+proc named(x: int): string = "n" & $x
+proc boxed(x: int): PyObject = toPy(x + 1)
+proc checked(x: int): int =
+  if x < 0: raise newException(ValueError, "negative: " & $x)
+  x
+proc each(xs: seq[int]; f: proc (x: int)) =
+  for x in xs: f(x)
+var seen = 0
+proc saw(x: int) = seen += x
+
+proc procArgs*(xs: seq[int]): (seq[int], seq[string], seq[PyObject], seq[int], int) {.def.} =
+  seen = 0
+  each(xs, saw)
+  (applied(xs, doubled), applied(xs, named), xs.applied(boxed), applied(xs, checked), seen)
