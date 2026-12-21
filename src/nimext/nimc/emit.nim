@@ -8119,7 +8119,6 @@ proc procHeader(e: var Emitter; s: PSym; sig, name: string): string =
   try: s.constraint.strVal % [ret, name, params]
   except ValueError:
     e.fail(s.ast, "this `codegenDecl` pattern is not one Nim reads: " & s.constraint.strVal)
-    "static " & sig
 
 proc touchesPython(n: PNode): bool =
   ## Whether code works with Python: an object, a `raise`, a `try`.
