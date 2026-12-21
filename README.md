@@ -342,13 +342,12 @@ src/nimc.nim               `nimc`: Nim to C
 src/nimext/nimc/          its front end (Nim's semantic pass) and its C
   emit.nim, classes.nim      code generation, of procs and of classes
   rules.nim, rules_*.nim     nimext's rules beyond Nim's, on the typed tree
-  stdpxd.nim, pxdparse.nim   Cython's libc/ and cpython/ modules, as C declarations
+  stdfuncs.nim               the C names of Cython's libc/ and cpython/ modules
   runtime.h                  the C that every generated file starts with (embedded)
 examples/                  codec-context and GIL examples, libav bindings in Nim
 tests/cases/               feature tests (+ *_check.py behavior checks)
 tests/errors/              the errors of nimext's rules, as nimc reports them
 tests/checkerrors/         mistakes `--check` must catch
-tests/nimc/                the .pxd parser, on its own (`nim r tests/nimc/tpxd.nim`)
 tests/bench/               nimc's C, timed
 ```
 

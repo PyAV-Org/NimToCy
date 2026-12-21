@@ -4812,7 +4812,7 @@ proc stubOf(file: string): string =
 
 proc stubCall(e: var Emitter; n: PNode; s: PSym; stub: string): string =
   ## A call of a C function that Cython's own module declares: C's (by the
-  ## name stdpxd.nim gives it), with its header, failing as Cython
+  ## name stdfuncs.nim gives it), with its header, failing as Cython
   ## declares it does: an object NULL, another its `except` value.
   let f = stdFunc(stub, s.name.s)
   if f.header.len > 0 and f.header != "*":
