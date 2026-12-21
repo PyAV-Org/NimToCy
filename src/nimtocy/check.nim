@@ -2108,9 +2108,21 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
         # Nim's to check (a proc of a `typedesc` is a generic one), and
         # `C.f(x)` calls it.
         let ty = params[1][^2]
+        # (or `[T: C](cls: typedesc[T])`, of a type parameter that is a
+        # class: any subclass of `C`, as a value, `PyClassOf[T]` too)
+        var ofClass = false
+        if ty.kind == nkBracketExpr and ty.len == 2 and ty[1].kind == nkIdent and
+            n[genericParamsPos].kind == nkGenericParams:
+          for def in n[genericParamsPos]:
+            if def.kind != nkIdentDefs or def[^2].kind != nkIdent: continue
+            for k in 0 ..< def.len - 2:
+              if def[k].kind == nkIdent and def[k].ident.s == ty[1].ident.s and
+                  (def[^2].ident.s in classes or def[^2].ident.s in m.cycleClasses or
+                   def[^2].ident.s == "PyObject"):
+                ofClass = true
         if ty.kind == nkBracketExpr and ty.len == 2 and
             ty[0].kind == nkIdent and ty[0].ident.s == "typedesc" and
-            ty[1].kind == nkIdent and m.classes.anyIt(it[0] == ty[1].ident.s):
+            ty[1].kind == nkIdent and (ofClass or m.classes.anyIt(it[0] == ty[1].ident.s)):
           let (l, c) = (lineOf(ty[0]), colOf(ty[0]) - 1)
           if l in 1 .. m.lines.len and m.lines[l - 1].continuesWith("typedesc[", c):
             edits.add (l, c, 8, "PyClassOf")

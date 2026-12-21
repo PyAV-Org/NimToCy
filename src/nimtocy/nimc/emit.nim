@@ -5662,6 +5662,10 @@ proc exprRaw(e: var Emitter; n: PNode): string =
     for i in 0 ..< n.len - 1: e.stmt(n[i])
     e.expr(n[^1])
   of nkObjConstr:
+    if n.len == 1 and n.typ != nil and isPy(n.typ) and e.classOfType(
+        n.typ.skipTypes({tyTypeDesc, tyGenericInst, tyAlias})) != nil:
+      # (`T()` of a class, in a generic proc's instance: Python's `C()`)
+      return e.objTmp("PyObject_CallNoArgs(" & e.classObj(n.typ, n) & ")", n)
     if n.typ != nil and n.typ.skipTypes(abstractInst).kind == tyRef:
       e.fail(n, "a class made with its fields named (`" & typeToString(n.typ) &
         "(f: v)`) is not done yet: make it, then set them")
@@ -9258,7 +9262,10 @@ proc findInstances(e: var Emitter; roots: seq[PNode]) =
             # `a`, as to any of the module's procs)
             bad = "a generic proc of `" & typeToString(t) &
               "`, not a C value, is not done yet"
-        if py: bad = "a generic proc of Python objects is not done yet"
+        # (the run's own, of any types: an instance is a proc like another,
+        # of Python objects, strings and seqs too)
+        if not e.libGeneric(g): bad = ""
+        elif py: bad = "a generic proc of Python objects is not done yet"
         if bad.len > 0:
           # (one of Nim's library: what nimc writes for it otherwise, as
           # Python's `max(a, b)` of objects)
