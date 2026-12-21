@@ -4,9 +4,9 @@
 proc PyUnicode_AsUTF8*(o: PyObject | string): ptr cchar = discard
 proc PyUnicode_AsUTF8AndSize*(o: PyObject | string;
                               size: ptr Py_ssize_t): ptr cchar = discard
-proc PyUnicode_FromString*(s: cstring | ptr cchar): string = discard
+proc PyUnicode_FromString*(s: cstring | ptr cchar): PyStr = discard
 proc PyUnicode_FromStringAndSize*(s: cstring | ptr cchar;
-                                  size: Py_ssize_t): string = discard
+                                  size: Py_ssize_t): PyStr = discard
 proc PyUnicode_DecodeUTF8*(s: cstring | ptr cchar; size: Py_ssize_t;
-                           errors: cstring | ptr cchar): string = discard
+                           errors: cstring | ptr cchar): PyStr = discard
 proc PyUnicode_Check*(o: PyObject): bool = discard
