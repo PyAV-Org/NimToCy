@@ -47,10 +47,12 @@ type
   ptrdiff_t* = int
 
   OrNone*[T] = T                 ## `T | None`
-  PyListOf*[T] = ref object of PyList  ## `list[T]`: its items are `T`s
+  PyListOf*[T: ref object] = ref object of PyList
+    ## `list[T]`: its items are `T`s, Python objects (a class's too)
   PySetOf*[T] = ref object of PySet    ## `set[T]`
   PyDictOf*[K, V] = PyDict       ## `dict[K, V]`
-  PyTupleOf*[T] = ref object of PyTuple   ## `tuple[T, ...]`: its items are `T`s
+  PyTupleOf*[T: ref object] = ref object of PyTuple
+    ## `tuple[T, ...]`: its items are `T`s, Python objects
   PyKwargs* = PyDict             ## `**kwargs`
   # `PyUnion[A, B, ...]`: the checker counts its members (a generic type
   # has a fixed number of them).
@@ -289,8 +291,8 @@ converter toPy*(x: bool): PyObject = discard
 converter toPy*(x: seq[PyObject]): PyList = discard
 converter toPy*[I](x: array[I, PyObject]): PyList = discard
   ## (`var x: PyList = [y]`: Nim's array, where a list is expected)
-converter toPyListOf*[T: ref](x: seq[T]): PyListOf[T] = discard
-converter toPyListOf*[I; T: ref](x: array[I, T]): PyListOf[T] = discard
+converter toPyListOf*[T: ref object](x: seq[T]): PyListOf[T] = discard
+converter toPyListOf*[I; T: ref object](x: array[I, T]): PyListOf[T] = discard
 proc toPy*[T](x: T): PyObject = discard
   ## Explicit boxing, e.g. to mix types in `@[...]`; translates to `x`.
 
@@ -541,7 +543,7 @@ proc pyNones*(k: int): PyDyn {.capi: "__ntc_nones($1)".} = discard
   ## `[nil, ...]`, of `k` Nones: a list of nothing yet
 proc newPyList*(len: Natural): PyList {.capi: "__ntc_nones($1)".} = discard
   ## A list of `len` Nones, as `newSeq` makes a seq of `len` default items
-proc newPyListOf*[T](len: Natural): PyListOf[T] {.capi: "__ntc_nones($1)".} = discard
+proc newPyListOf*[T: ref object](len: Natural): PyListOf[T] {.capi: "__ntc_nones($1)".} = discard
   ## A list of `len` Nones, each a `T` that is not there yet (`nil`)
 
 proc pyLitMade(made, items: NimNode): NimNode =
@@ -629,8 +631,10 @@ macro `@~`*(lit: untyped): untyped =
       newCall(bindSym"pyItemOf", first)), items)
     result = quote do:
       when not compiles(`lit`): `python`
-      elif typeof(`first`) is (ref | string | tuple):
+      elif typeof(`first`) is (ref object | string):
         `listOf`
+      elif typeof(`first`) is tuple:
+        `python`   # (Python's list of tuples: a `PyListOf` holds objects)
       else: `lit`
   else:
     let first = lit[0]
