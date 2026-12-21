@@ -1244,9 +1244,17 @@ proc objTmp(e: var Emitter; code: string; n: PNode): string =
     result = e.objVar
     e.fn.stmtTemps.incl result
   e.ln result & " = " & code & ";"
-  e.chk("!" & result, n)
+  # (`True` or `False`, and a reference to an object there is: never NULL)
+  if not (code.startsWith("PyBool_FromLong(") or code.startsWith("Py_NewRef(")):
+    e.chk("!" & result, n)
   e.fn.scopes[^1].add result
   for t in e.fn.touched.mitems: t.add result
+
+proc setNew(e: var Emitter; made, into: string; i: int; v: string) =
+  ## `v`, an object, stored as item `i` of the tuple or list `into` that
+  ## `made` ("PyTuple" or "PyList") has just made, of more items than `i`:
+  ## a store that can't fail, as no one else has the container yet.
+  e.ln made & "_SetItem(" & into & ", " & $i & ", Py_NewRef(" & v & "));"
 
 proc heldTmp(e: var Emitter; r: string): string =
   ## `r`, a variable of the function that holds the expression's object,
@@ -1380,8 +1388,7 @@ proc packTuple(e: var Emitter; vals: seq[string]; n: PNode): string =
       # Cython's does: it is not wanted again)
       e.ln "PyTuple_SetItem(" & result & ", " & $i & ", " & v & "); " & v & " = NULL;"
     else:
-      e.chk("PyTuple_SetItem(" & result & ", " & $i & ", Py_NewRef(" & v &
-        ")) < 0", n)
+      e.setNew("PyTuple", result, i, v)
 
 proc indexKey(e: var Emitter; n: PNode): string
 
@@ -1651,7 +1658,7 @@ proc obj(e: var Emitter; n: PNode): string =
       for it in n: vals.add e.obj(it)
       result = e.objTmp("PyList_New(" & $vals.len & ")", n)
       for i, v in vals:
-        e.chk("PyList_SetItem(" & result & ", " & $i & ", Py_NewRef(" & v & ")) < 0", n)
+        e.setNew("PyList", result, i, v)
       return
   while true:
     if n.kind in {nkHiddenStdConv, nkHiddenSubConv, nkHiddenCallConv, nkConv} and
@@ -3201,7 +3208,7 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
     else: e.fail(n, "`@` of no literal is not done yet")
     let r = e.objTmp("PyList_New(" & $items.len & ")", n)
     for i, it in items:
-      e.chk("PyList_SetItem(" & r & ", " & $i & ", Py_NewRef(" & it & ")) < 0", n)
+      e.setNew("PyList", r, i, it)
     r
   of mStrToStr: arg(1)
   of mCharToStr:
@@ -3870,8 +3877,7 @@ proc literal(e: var Emitter; n: PNode): string =
   of "list":
     result = e.objTmp("PyList_New(" & $vals.len & ")", n)
     for i, v in vals:
-      e.chk("PyList_SetItem(" & result & ", " & $i & ", Py_NewRef(" & v &
-        ")) < 0", n)
+      e.setNew("PyList", result, i, v)
   of "set":
     result = e.objTmp("PySet_New(NULL)", n)
     for v in vals: e.chk("PySet_Add(" & result & ", " & v & ") < 0", n)
@@ -4812,7 +4818,7 @@ proc convert(e: var Emitter; src: PNode; to: PType; n: PNode): string =
       for it in k: vals.add e.obj(it)
       let r = e.objTmp("PyList_New(" & $vals.len & ")", n)
       for i, v in vals:
-        e.chk("PyList_SetItem(" & r & ", " & $i & ", Py_NewRef(" & v & ")) < 0", n)
+        e.setNew("PyList", r, i, v)
       r
     else: e.obj(src)
   elif fromPy:
