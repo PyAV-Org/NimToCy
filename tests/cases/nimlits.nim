@@ -86,3 +86,27 @@ proc lists*(y: PyObject): PyObject {.def.} =
 
 # `PyDunderAll` (or `` `=all` ``): the module's `__all__`, of any type
 let PyDunderAll: seq[string] = @["squares", "lists"]
+
+# a list literal where a `PyListOf` is expected, outside a `{.def.}` proc:
+# of items of its type, a subclass's or `nil`, and a proc's last expression
+type
+  Shape* = ref object of RootObj
+    sides {.public.}: int
+  Square* = ref object of Shape
+
+proc lastOf(s: Square): PyListOf[OrNone[Shape]] =
+  [OrNone[Shape](s)]
+
+proc returned(s: Square): PyListOf[OrNone[Shape]] =
+  if s == nil: return [nil]
+  return [s, nil]
+
+proc shapes*(s: Square): (PyListOf[OrNone[Shape]], PyListOf[OrNone[Shape]]) {.def.} =
+  (lastOf(s), returned(s))
+
+proc noShapes*(): PyListOf[OrNone[Shape]] {.def.} = returned(nil)
+
+# a list literal as a Python call's argument: one argument, the list
+proc called(f: PyObject; a, b: PyObject): PyObject = f([a, b], axis = 2)
+
+proc listArg*(f: PyObject): PyObject {.def.} = called(f, 1, "x")

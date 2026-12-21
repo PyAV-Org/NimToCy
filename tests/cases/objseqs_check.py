@@ -62,3 +62,6 @@ before = sys.getrefcount(o)
 for _ in range(1000): m.unpacked(o, o)
 assert sys.getrefcount(o) == before
 print("objseqs: unpacking checked")
+assert m.pairsOf(1, "b", None) == [1, "b", "b", None]
+assert m.pairsOf() == [] and m.pairsOf(1) == []
+print("objseqs: args slices checked")

@@ -24,3 +24,8 @@ assert m.lists("y") == (["y", "y"], 2, 3, 2, [None, "y", None]), m.lists("y")
 print("nimlits: lists checked")
 assert m.__all__ == ["squares", "lists"] and not hasattr(m, "PyDunderAll")
 print("nimlits: __all__ checked")
+sq = m.Square()
+assert m.shapes(sq) == ([sq], [sq, None]), m.shapes(sq)
+assert m.noShapes() == [None]
+assert m.listArg(lambda xs, axis: (xs, axis)) == ([1, "x"], 2)
+print("nimlits: lists where expected checked")

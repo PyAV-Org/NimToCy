@@ -124,3 +124,10 @@ proc unpacked*(a, b: PyObject): (string, seq[PyObject]) {.def.} =
   var (names, objs) = joined(("x", a), ("yz", b))
   tripled(names, objs, a)
   (names, objs)
+
+# a slice of `*args`: a seq of its items
+proc pairsOf*(nodes: varargs[PyObject]): seq[PyObject] {.def.} =
+  let rest = nodes[1..^1]
+  for i, b in rest:
+    result.add nodes[i]
+    result.add b

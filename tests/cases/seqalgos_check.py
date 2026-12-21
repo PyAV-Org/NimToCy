@@ -56,4 +56,7 @@ for _ in range(3000):
 c = tracemalloc.get_traced_memory()[0]
 tracemalloc.stop()
 assert c - a < 20000, c - a
+assert m.zipped([1, 2, 3], [0.5, 1.5]) == [(1, 0.5), (2, 1.5)]
+assert m.dotted([1, 2, 3], [4, 5]) == 14 and m.dotted([], [1]) == 0
+assert m.unzipped([1, 2, 3], [0.5, 1.5]) == ([1, 2], [0.5, 1.5])
 print("seqalgos ok")

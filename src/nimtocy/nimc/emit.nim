@@ -2062,9 +2062,17 @@ proc seqHelpers(e: var Emitter; t: PType; n: PNode): string =
   # object, Python's, which may fail: -1)
   let inner = if owns and not isNStr(item): e.seqHelpers(item, n) else: ""
   let fallible = holdsObjs(t)
+  proc cEq(a, b: string; t: PType): string =
+    # (C's `==`; of a tuple, each field's, as Nim's `==` of tuples)
+    let tt = t.skipTypes(abstractRange + {tyGenericInst, tyAlias})
+    if tt.kind != tyTuple: return a & " == " & b
+    var parts: seq[string]
+    for i in 0 ..< tt.kidsLen:
+      parts.add "(" & cEq(a & ".f" & $i, b & ".f" & $i, tt[i]) & ")"
+    if parts.len == 0: "1" else: parts.join(" && ")
   proc same(a, b: string): string =
     if objs: "__ntc_cmp_bool(" & a & ", " & b & ", Py_EQ)"
-    elif not owns: a & " == " & b
+    elif not owns: cEq(a, b, item)
     elif isNStr(item): "__ntc_nstr_eq(" & a & ", " & b & ")"
     else: "__ntc_seqeq_" & inner & "(" & a & ", " & b & ")"
   proc test(c: string; yes: string): string =
@@ -4969,10 +4977,8 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
     if s.name.s == "[]" and n.len == 3 and isPy(n[1].typ):
       # (of a `def` proc's `*args`, a tuple: Python's)
       let r = e.objTmp("PyObject_GetItem(" & e.obj(n[1]) & ", " & e.indexKey(n[2]) & ")", n)
-      let rt = n.typ.skipTypes({tyGenericInst, tyAlias})
-      if isPy(n.typ) or rt.kind in {tySequence, tyOpenArray} and isPy(rt.elementType):
-        return r   # (a slice of it: Python's tuple)
-      return e.unboxed(n.typ, r, n)
+      if isPy(n.typ): return r
+      return e.unboxed(n.typ, r, n)   # (a slice of it: a seq, of its items)
     if s.name.s == "contains" and n.len == 3 and not isPy(n[2].typ):
       var lit = n[1]
       while lit.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and lit.len == 2: lit = lit[1]
@@ -9166,7 +9172,8 @@ proc holdsPy(t: PType): bool =
   else: false
 
 const libGenerics = ["sum", "prod", "cumsummed", "max", "min", "find",
-                     "count", "deduplicate", "floorDiv", "floorMod", "fill", "fillImpl"]
+                     "count", "deduplicate", "floorDiv", "floorMod", "fill", "fillImpl",
+                     "zip", "unzip"]
   ## Generic procs of Nim's library that nimc compiles from their own Nim,
   ## as instances of the module's: `sum(s)` of a seq of C values. (Others
   ## of the library are Python's, or C that nimc writes itself.)

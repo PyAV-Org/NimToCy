@@ -1253,6 +1253,15 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
       target.len > 0
     if result:
       edits.add (lineOf(n), colOf(n) - 1, 2, "pyEmpty(" & target & ")")
+    elif n.kind == nkBracket and n.len > 0 and target.len > 0 and not inDef and
+        not comprehension(n) and textAt(n, "["):
+      # (`return [a, b]` outside a `{.def.}` proc: the list expected, where
+      # one is, of items of its type or not: see `pyListAs` in cy.nim)
+      let (l, c) = (lineOf(n), colOf(n) - 1)
+      let stop = closing(m.lines, l, c)
+      if stop[0] > 0:
+        edits.add (l, c, 0, "pyListAs(" & target & ", ")
+        edits.add (stop[0], stop[1] + 1, 0, ")")
   # An `if` that is a proc's value (its last statement, with an `else`):
   # each branch's value is the result, and is read as one that `return`
   # gives is. (To Nim alone the branches must agree with each other: a

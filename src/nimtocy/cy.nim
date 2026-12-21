@@ -284,6 +284,9 @@ proc `or`*(a: PyObject; b: bool): bool = discard
 # (and of two Python objects, one of them, as of any two unlike values)
 proc `and`*(a, b: PyObject): PyObject = discard
 proc `or`*(a, b: PyObject): PyObject = discard
+template `[]`*[T](a: openArray[T]; i: int): T = system.`[]`(a, i)
+  ## Nim's `a[i]` of an openArray, in a generic proc's body too (where the
+  ## converter below would take one of Python objects to a tuple)
 converter argsTuple*(x: varargs[PyObject]): PyTuple = discard
 converter argsObject*(x: varargs[PyObject]): PyObject = discard
   ## `*args`, handed on as a value: Python's tuple of them
@@ -438,15 +441,28 @@ proc pyBoxed(n: NimNode): NimNode =
   else:
     result = newCall(bindSym"pyBox", n)
 
+proc pyLit*[T](made: T; items: varargs[PyArg]): T
+proc pyLitMade(made, items: NimNode): NimNode =
+  ## (`pyLit(made(), items)`: a literal that is no comprehension)
+  let maker = newNimNode(nnkCall)
+  maker.add made
+  result = newNimNode(nnkCall)
+  result.add(bindSym"pyLit", maker, items)
+
 proc pyArgValue(n: NimNode): NimNode =
   if n.kind in {nnkIfExpr, nnkIfStmt} or (n.kind == nnkPar and n.len == 1 and
       n[0].kind in {nnkIfExpr, nnkIfStmt}): pyBoxed(n)
   else: n
 
-proc pyDynArgs(call: NimNode; args: NimNode) =
+proc pyDynArgs(call: NimNode; args: NimNode; top = true) =
   for a in args:
-    if a.kind in {nnkArgList, nnkBracket, nnkHiddenStdConv}:
-      pyDynArgs(call, a)
+    if a.kind == nnkBracket and top and args.kind == nnkArgList:
+      # (`f([a, b])`: a list, one argument, as in Python)
+      let items = newNimNode(nnkBracket)
+      for x in a: items.add newCall(bindSym"pyArg", pyArgValue(x))
+      call.add newCall(bindSym"pyArg", pyLitMade(bindSym"PyList", items))
+    elif a.kind in {nnkArgList, nnkBracket, nnkHiddenStdConv}:
+      pyDynArgs(call, a, false)
     elif a.kind == nnkExprEqExpr:
       call.add newCall(bindSym"pyKwArg", newLit(pyDynName(a[0])),
         pyArgValue(a[1]))
@@ -547,12 +563,19 @@ proc newPyList*(len: Natural): PyList {.capi: "__ntc_nones($1)".} = discard
 proc newPyListOf*[T: ref object](len: Natural): PyListOf[T] {.capi: "__ntc_nones($1)".} = discard
   ## A list of `len` Nones, each a `T` that is not there yet (`nil`)
 
-proc pyLitMade(made, items: NimNode): NimNode =
-  ## (`pyLit(made(), items)`: a literal that is no comprehension)
-  let maker = newNimNode(nnkCall)
-  maker.add made
-  result = newNimNode(nnkCall)
-  result.add(bindSym"pyLit", maker, items)
+macro pyListAs*(T: typedesc; lit: untyped): untyped =
+  ## `return [a, b]` where a list is expected, outside a `{.def.}` proc, as
+  ## the checker writes it: of a `PyList` or `PyListOf[C]`, one made of the
+  ## items, each as an argument is (`nil`, a subclass's); else Nim's.
+  let items = newNimNode(nnkBracket)
+  for x in lit:
+    if x.kind == nnkNilLit:
+      items.add newCall(bindSym"pyArg", newCall(bindSym"PyObject", x))
+    else: items.add newCall(bindSym"pyArg", x)
+  let made = pyLitMade(T, items)
+  result = quote do:
+    when `T` is PyList: `made`
+    else: `lit`
 
 macro `@~`*(lit: untyped): untyped =
   ## A Python literal. The checker writes `@~` before each `[...]`, `{...}`
@@ -1937,7 +1960,6 @@ proc pyBuiltinSorted*(x: auto): PyList {.capiBuiltin: "sorted".} = discard
   ## Nim module has `std/algorithm`'s otherwise)
 proc pyBuiltinReversed*(x: auto): PyObject {.capiBuiltin: "reversed".} = discard
   ## Python's `reversed`, as `pyBuiltinSorted`
-proc zip*(a: auto; rest: varargs[PyObject, toPy]): PyObject {.capiBuiltin: "zip".} = discard
 proc sum*(x: PyObject): PyDyn {.capiBuiltin: "sum".} = discard
 proc `**`*[T: SomeNumber](a: T; b: SomeNumber): T = discard
 proc `**`*(a: PyObject; b: auto): PyDyn {.capi: "PyNumber_Power(#1, #2, Py_None)".} = discard

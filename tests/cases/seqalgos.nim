@@ -3,6 +3,7 @@
 ## `sort` step for step as Nim's merge sort
 
 import std/algorithm
+import std/sequtils
 
 proc ints*(): seq[int] {.def.} =
   var p = @[3, 1, 2, 9]
@@ -60,3 +61,14 @@ proc revArr*(): int {.def.} =
 proc chars*(s: string): string {.def.} =
   result = s
   result.sort()
+
+# std/sequtils' `zip` and `unzip`, of C values (there is no builtin `zip`)
+proc zipped*(a: seq[int]; b: seq[float]): seq[(int, float)] {.def.} = zip(a, b)
+
+proc dotted*(a, b: seq[int]): int {.def.} =
+  for x, y in zip(a, b).items: result += x * y
+
+proc unzipped*(a: seq[int]; b: seq[float]): (seq[int], seq[float]) {.def.} =
+  let z = zip(a, b)
+  if (2, 1.5) notin z or z != zip(a, b): return
+  z.unzip
