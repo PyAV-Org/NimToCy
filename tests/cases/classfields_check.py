@@ -1,7 +1,7 @@
 import classfields as m
 
-b = m.Box()
 i = m.Inner()
+b = m.Box(i)
 b.inner = i
 b.maybe = None
 b.maybe = i

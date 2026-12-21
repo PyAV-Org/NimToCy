@@ -352,7 +352,7 @@ type Packed* = ref object of RootObj
 
 type Local = ref object
   flag: bool
-  owner: Packed
+  owner: OrNone[Packed]
   ratio: float32
 
 proc `=eq`(self: Local; other: auto): bool =

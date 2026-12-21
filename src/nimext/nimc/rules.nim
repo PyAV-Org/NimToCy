@@ -12,6 +12,7 @@
 #   rules_expr.nim    comparisons, nil, conditions, indexing, blocks, ...
 #   rules_decl.nim    declarations, imports, fields, and what nimc can't
 #                     compile
+#   rules_init.nim    class fields assigned where an object is made
 
 proc sourceCol(checker, source: string; col: int): int =
   ## The column of the source's line that the column `col` of the checker's
@@ -62,6 +63,7 @@ include rules_raises
 include rules_owner
 include rules_expr
 include rules_decl
+include rules_init
 
 proc checkRules*(e: var Emitter): seq[string] =
   ## Every rule's errors of the module, in order, as Nim prints its own:
@@ -72,6 +74,7 @@ proc checkRules*(e: var Emitter): seq[string] =
   e.checkOwnerRules()
   e.checkExprRules()
   e.checkDeclRules()
+  e.checkInitRules()
   var errs = e.ruleErrors
   errs.sort()
   for (file, line, col, msg) in errs.deduplicate(isSorted = true):

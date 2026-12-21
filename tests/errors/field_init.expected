@@ -1,0 +1,7 @@
+field_init.nim(17, 3) Error: Bare can be made by Python, which leaves `inner` None: assign it in `=cinit` or `=init`, declare it `OrNone[...]`, or mark Bare {.noPythonNew.}
+field_init.nim(28, 1) Error: `=init` of Half leaves `self.inner` unassigned on some path, which is never None otherwise; assign it, or declare it `OrNone[...]`
+field_init.nim(39, 3) Error: the end of `early` leaves `result.inner` unassigned on some path, which is never None otherwise; assign it, or declare it `OrNone[...]`
+field_init.nim(49, 13) Error: `m` is used before its field `inner` is assigned, which is None until then; assign it first, or declare it `OrNone[...]`
+field_init.nim(58, 9) Error: this `return` leaves `result.inner` unassigned on some path, which is never None otherwise; assign it, or declare it `OrNone[...]`
+field_init.nim(78, 3) Error: the end of `viaHalf` leaves `result.inner` unassigned on some path, which is never None otherwise; assign it, or declare it `OrNone[...]`
+field_init.nim(83, 13) Error: `readsFirst` is handed `result` before its field `inner` is assigned, and uses it (line 70 of field_init.nim) before assigning it; assign it first, or declare it `OrNone[...]`
