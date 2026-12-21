@@ -340,8 +340,17 @@ proc checkInitRules(e: var Emitter) =
       var rest: seq[PSym]
       for f in req:
         if not done.anyIt(it.id == f.id): rest.add f
-      var fl = e.inSelfFlow(c.init, rest, quiet = false)
-      e.inLeft(fl, c.init.typ.n[1].sym, c.init.ast, "`=init` of " & c.name)
+      if rest.len > 0 and not c.final and not pythonCannotMake(c):
+        # (`__init__`, which a Python subclass may override and not call)
+        e.report(c.init.ast, "a Python subclass of " & c.name & " may override " &
+          "`__init__` and not call this `=init`, leaving " &
+          rest.mapIt("`self." & it.name.s & "`").join(", ") & " None: assign " &
+          (if rest.len > 1: "them" else: "it") & " in `=cinit`, declare " &
+          (if rest.len > 1: "them" else: "it") & " `OrNone[...]`, or mark " &
+          c.name & " {.final.}")
+      else:
+        var fl = e.inSelfFlow(c.init, rest, quiet = false)
+        e.inLeft(fl, c.init.typ.n[1].sym, c.init.ast, "`=init` of " & c.name)
     elif c.cinit == nil and not pythonCannotMake(c):
       e.report(newSymNode(c.t.sym, c.t.sym.info), c.name & " can be made by Python, which " &
         "leaves " & req.mapIt("`" & it.name.s & "`").join(", ") & " None: assign " &

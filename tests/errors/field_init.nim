@@ -12,13 +12,13 @@ type
   Sub* {.noPythonNew.} = ref object of Made
   Cin* = ref object of RootObj
     inner: Inner
-  Ini* = ref object of RootObj
+  Ini* {.final.} = ref object of RootObj
     inner: Inner
   Bare* = ref object of RootObj
     inner: Inner
   Opt* = ref object of RootObj
     inner: OrNone[Inner]
-  Half* = ref object of RootObj
+  Half* {.final.} = ref object of RootObj
     inner: Inner
 
 proc `=cinit`(self: Cin) = self.inner = Inner()
@@ -81,3 +81,12 @@ proc viaHalf*(x: bool): Made =                     # error: fillHalf may not
 proc viaReader*(): Made =                          # error: readsFirst reads it first
   result = new(Made)
   readsFirst(result)
+
+type Open* = ref object of RootObj                 # error: a subclass may skip =init
+  inner: Inner
+proc `=init`(self: Open) {.def.} = self.inner = Inner()
+
+type OpenCin* = ref object of RootObj              # fine: =cinit always runs
+  inner: Inner
+proc `=cinit`(self: OpenCin) = self.inner = Inner()
+proc `=init`(self: OpenCin) {.def.} = discard
