@@ -12,6 +12,10 @@ elif machine in ("arm64", "aarch64"):
     want = "arm64" if bits == 64 else "arm"
 elif machine in ("i386", "i686", "x86"):
     want = "i386"
+elif machine.startswith("armv"):   # (armv7l, armv8l: Nim's arm)
+    want = "arm"
+elif machine == "riscv64":
+    want = "riscv64"
 else:
     want = None   # (amd64's C, the others')
 

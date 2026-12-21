@@ -27,7 +27,7 @@ proc cCondition(os: string): string =
   of "macosx": "defined(__APPLE__)"
   else: "(!defined(_WIN32) && !defined(__APPLE__))"
 
-const cpus* = ["amd64", "arm64", "i386", "arm"]
+const cpus* = ["amd64", "arm64", "i386", "arm", "riscv64"]
   ## The processors, as Nim's `--cpu` names them, that a module which tests
   ## the processor it is compiled for (`sizeof(int)`, `defined(amd64)`,
   ## `hostCPU`) is compiled for, each: amd64's C is every other's.
@@ -37,18 +37,20 @@ proc cpusOf*(os: string): seq[string] =
   case os
   of "windows": @["amd64", "arm64", "i386"]
   of "macosx": @["amd64", "arm64"]
-  else: @cpus
+  else: @cpus   # (Linux's: riscv64 too)
 
 proc cpuCondition(cpu: string): string =
   ## The C preprocessor's test of a processor of `cpus`.
   const arm64 = "(defined(__aarch64__) || defined(_M_ARM64))"
   const i386 = "(defined(__i386__) || defined(_M_IX86))"
   const arm = "(defined(__arm__) || defined(_M_ARM))"
+  const riscv64 = "(defined(__riscv) && __riscv_xlen == 64)"
   case cpu
   of "arm64": arm64
   of "i386": i386
   of "arm": arm
-  else: "(!" & arm64 & " && !" & i386 & " && !" & arm & ")"
+  of "riscv64": riscv64
+  else: "(!" & arm64 & " && !" & i386 & " && !" & arm & " && !" & riscv64 & ")"
 
 type Target* = tuple[os, cpu: string]
   ## A system and processor nimc compiles a module for: "" for either is
