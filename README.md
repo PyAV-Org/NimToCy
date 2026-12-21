@@ -2,8 +2,6 @@
 
 nimext turns Nim into Python extension modules. You write a `.nim` file, in Nim, typed and checked by Nim's own checker, and get a module that Python imports. nimext writes C itself, one self-contained `name.c` per module, that serves three targets: Python 3.15's free-threaded stable ABI (`abi3t`), 3.12's limited API (run by 3.12 through 3.14 with the GIL), and the full API of a free-threaded Python. See [The C backend](#the-c-backend).
 
-nimext was called NimToCy, from when it translated Nim into Cython; it has written C itself since, and the old name and repository URL lead here.
-
 The code is Nim, and most of it means what it means in Nim. [How it differs from regular Nim](#how-it-differs-from-regular-nim) is the part to read first.
 
 **Requirements:** Nim 2.4, with its compiler sources (see [Layout](#layout)).

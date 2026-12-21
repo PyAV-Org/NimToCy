@@ -61,3 +61,23 @@ proc sizedByC*(i: int): int64 {.def.} =
   var s = Sized(tail: 7)
   s.items[i] = 5
   s.tail
+
+# `min`, `max` and `cmp` run their first argument before their second, as
+# Nim does, where the second takes statements of its own
+var mmCount: cint
+proc mmBump(): cint =
+  inc mmCount
+  mmCount
+proc mmSeen(o: PyObject): cint =
+  discard len(o)
+  mmCount
+proc minMaxOrder*(o: PyObject): PyTuple {.def.} =
+  mmCount = 0
+  let lo = min(mmBump(), mmSeen(o))
+  mmCount = 0
+  let hi = max(mmBump(), mmSeen(o) * 10)
+  mmCount = 0
+  let c = cmp(mmBump(), mmSeen(o) + 1)
+  (lo, hi, c)
+proc minMaxOf*(a, b: float): PyTuple {.def.} =
+  (min(a, b), min(b, a), max(a, b), max(b, a))

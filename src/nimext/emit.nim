@@ -2975,7 +2975,8 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
       if f.kind == nkSym and f.sym.name.s in ["a", "b"]:
         names[ord(f.sym.name.s == "b")] = memberName(n.typ, f.sym)
     let (a, b) = (e.cVar(e.cType(n[1].typ, n)), e.cVar(e.cType(n[2].typ, n)))
-    e.ln a & " = " & arg(1) & "; " & b & " = " & arg(2) & ";"
+    e.ln a & " = " & arg(1) & ";"   # (the first, before the second runs)
+    e.ln b & " = " & arg(2) & ";"
     return "((" & e.cType(n.typ, n) & "){." & names[0] & " = " & a & ", ." & names[1] &
       " = " & b & "})"
   case m
@@ -3073,7 +3074,8 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
   of mLeSet, mLtSet:
     # (a subset: no bit outside the other's; a proper one, not equal too)
     let (x, y) = (e.cVar(e.cType(n[1].typ, n)), e.cVar(e.cType(n[2].typ, n)))
-    e.ln x & " = " & arg(1) & "; " & y & " = " & arg(2) & ";"
+    e.ln x & " = " & arg(1) & ";"   # (the first, before the second runs)
+    e.ln y & " = " & arg(2) & ";"
     "((" & x & " & ~" & y & ") == 0" & (if m == mLtSet: " && " & x & " != " & y else: "") & ")"
   of mPlusSet: e.castTo(n.typ, "(" & arg(1) & " | " & arg(2) & ")", n)
   of mMulSet: e.castTo(n.typ, "(" & arg(1) & " & " & arg(2) & ")", n)
@@ -3128,8 +3130,10 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
     e.castTo(n.typ, "(" & arg(1) & (if m == mPred: " - " else: " + ") & by & ")", n)
   of mMinI, mMaxI:
     let (a, b) = (e.cVar(e.cType(n.typ, n)), e.cVar(e.cType(n.typ, n)))
-    e.ln a & " = " & arg(1) & "; " & b & " = " & arg(2) & ";"
-    "(" & a & (if m == mMinI: " < " else: " > ") & b & " ? " & a & " : " & b & ")"
+    e.ln a & " = " & arg(1) & ";"   # (the first, before the second runs)
+    e.ln b & " = " & arg(2) & ";"
+    # (Nim's: `if x <= y: x else: y`, and `if y <= x: x else: y`)
+    (if m == mMinI: "(" & a & " <= " & b else: "(" & b & " <= " & a) & " ? " & a & " : " & b & ")"
   of mDefault:
     # (as prelude.nim has it: `pyEmpty`'s and `pyEmptyAs`'s containers are empty
     # ones, of what is declared; another object is None)
@@ -5068,8 +5072,12 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
       return e.objTmp("PyObject_Repr(" & e.obj(n[1]) & ")", n)
     if s.name.s in ["min", "max"] and n.len == 3 and not isPy(n.typ):
       let (a, b) = (e.cVar(e.cType(n.typ, n)), e.cVar(e.cType(n.typ, n)))
-      e.ln a & " = " & e.expr(n[1]) & "; " & b & " = " & e.expr(n[2]) & ";"
-      return "(" & a & (if s.name.s == "min": " < " else: " > ") & b & " ? " & a & " : " & b & ")"
+      e.ln a & " = " & e.expr(n[1]) & ";"   # (the first, before the second runs)
+      e.ln b & " = " & e.expr(n[2]) & ";"
+      # (Nim's: `if x <= y: x else: y`, and `if y <= x: x else: y`; which
+      # of `0.0` and `-0.0` that gives is the C compiler's, as of Nim's C)
+      return (if s.name.s == "min": "(" & a & " <= " & b else: "(" & b & " <= " & a) &
+        " ? " & a & " : " & b & ")"
     if s.name.s in ["min", "max"] and n.len == 3 and isPy(n.typ):
       # (of two objects: Python's, `a` unless `b` is past it, as Cython's)
       let (a, b) = (e.obj(n[1]), e.obj(n[2]))
@@ -5089,14 +5097,15 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
         e.chk(r & " == -2", n)
         return r
       let (a, b) = (e.cVar(e.cType(n[1].typ, n)), e.cVar(e.cType(n[2].typ, n)))
-      e.ln a & " = " & e.expr(n[1]) & "; " & b & " = " & e.expr(n[2]) & ";"
+      e.ln a & " = " & e.expr(n[1]) & ";"   # (the first, before the second runs)
+      e.ln b & " = " & e.expr(n[2]) & ";"
       return "(" & a & " == " & b & " ? 0 : " & a & " < " & b & " ? -1 : 1)"
     if s.name.s == "round" and n.len == 3 and cNumber(n.typ) == 2:
       # (std/math's `round(x, places)`: `round(x * 10^p) / 10^p`, of T)
       let ct = e.cType(n.typ, n)
       let (x, m) = (e.cVar(ct), e.cVar(ct))
-      e.ln x & " = " & e.expr(n[1]) & "; " & m & " = (" & ct & ")pow(10.0, (double)(" &
-        e.expr(n[2]) & "));"
+      e.ln x & " = " & e.expr(n[1]) & ";"   # (the first, before the second runs)
+      e.ln m & " = (" & ct & ")pow(10.0, (double)(" & e.expr(n[2]) & "));"
       let r = if ct == "float": "roundf" else: "round"
       return "(" & r & "(" & x & " * " & m & ") / " & m & ")"
     if s.name.s == "/" and n.len == 3 and not isPy(n[1].typ) and not isPy(n[2].typ):
@@ -5138,7 +5147,8 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
                else: ct
       let op = s.name.s[0 ..< ^1]
       let (a, b) = (e.cVar(ct), e.cVar(ct))
-      e.ln a & " = " & e.expr(n[1]) & "; " & b & " = " & e.expr(n[2]) & ";"
+      e.ln a & " = " & e.expr(n[1]) & ";"   # (the first, before the second runs)
+      e.ln b & " = " & e.expr(n[2]) & ";"
       let r = "((" & ut & ")" & a & " " & op & " (" & ut & ")" & b & ")"
       return (if op in ["<", "<="]: r else: "((" & ct & ")" & r & ")")
     if s.name.s == "substr" and fromSystem(s) and isNStr(n.typ):
