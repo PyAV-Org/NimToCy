@@ -330,8 +330,9 @@ else:
 assert list(f.Walker().walk(f.Stepper(), f.Stepper())) == [1, 1]
 
 
-assert f.namedLike(b"abc") is True
-assert f.namedLike(b"x") is False
+assert f.namedLike("abc") is True
+assert f.namedLike("x") is False
+assert f.namedLike(b"abc") is False   # (a C string is a str)
 
 
 assert f.truncated(-7, 2) == (-3, -1)
@@ -422,7 +423,7 @@ assert f.strOr("") == "empty" and f.strOr("a") == "a"
 assert not f.listTrue([]) and f.listTrue([0])
 assert not f.tupleTrue(()) and f.tupleTrue((0,))
 assert not f.dictTrue({}) and f.dictTrue({0: 0})
-assert f.namesOr() == (b"none", b"", b"abc", b"b", b"a"), f.namesOr()
+assert f.namesOr() == (b"none", "", "abc", "b", "a"), f.namesOr()
 
 import sys
 _o1, _o2 = object(), object()

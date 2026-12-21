@@ -625,17 +625,13 @@ static const char *__ntc_as_utf8(PyObject *o) {
   return PyUnicode_AsUTF8AndSize(o, NULL);
 }
 
+/* (a str stands for its UTF-8 bytes) */
 static char *__ntc_as_cstring(PyObject *o) {
+  if (PyUnicode_Check(o)) return (char *)__ntc_as_utf8(o);
   if (PyByteArray_Check(o)) return PyByteArray_AsString(o);
   return PyBytes_AsString(o);
 }
-
-/* (c_string_encoding=utf8: a str stands for its UTF-8 bytes) */
-static char *__ntc_as_cstring_u(PyObject *o) {
-  if (PyUnicode_Check(o)) return (char *)__ntc_as_utf8(o);
-  return __ntc_as_cstring(o);
-}
-/* (c_string_type=str) n < 0: up to the NUL */
+/* n < 0: up to the NUL */
 static PyObject *__ntc_str_from(const char *s, Py_ssize_t n) {
   return PyUnicode_DecodeUTF8(s, n < 0 ? (Py_ssize_t)strlen(s) : n, NULL);
 }

@@ -122,8 +122,6 @@ type
 
   Run* = ref object
     ## What the modules of one run know of each other.
-    cStringUtf8*: bool
-      ## `c_string_encoding=utf8`, Cython's directive: a str is a `char *`
     pyStrType*: PType   ## pytypes' `PyStr`: see `exprRaw`
     modules*: Table[string, string]
       ## each file's (by its absolute path) Python module: `av.codec.codec`
@@ -1743,8 +1741,7 @@ proc obj(e: var Emitter; n: PNode): string =
       n.typ.skipTypes({tyGenericInst, tyAlias}).kind == tyPtr and
       n.typ.skipTypes({tyGenericInst, tyAlias}).elementType.skipTypes(
         {tyGenericInst, tyAlias}).kind == tyChar:
-    e.objTmp((if e.run.cStringUtf8: "PyUnicode_FromString((const char *)"
-              else: "PyBytes_FromString((const char *)") & c & ")", n)
+    e.objTmp("PyUnicode_FromString((const char *)" & c & ")", n)
   else: e.objTmp(e.box(n.typ, c, n), n)
 
 proc unboxed(e: var Emitter; t: PType; o: string; n: PNode): string =
@@ -8881,10 +8878,8 @@ proc box(e: var Emitter; t: PType; c: string; n: PNode): string =
     if tt.kind == tyCstring or tt.kind == tyPtr and
         tt.elementType.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind in
           {tyChar, tyInt8, tyUInt8}:
-      # (a C string, as Cython's `char *`: its bytes, or under
-      # `c_string_type=str` their str, of UTF-8)
-      return (if e.run.cStringUtf8: "PyUnicode_FromString((const char *)"
-              else: "PyBytes_FromString((const char *)") & c & ")"
+      # (a C string: the str of its bytes, which are UTF-8)
+      return "PyUnicode_FromString((const char *)" & c & ")"
     e.fail(n, "a `" & typeToString(t) & "` for Python is not done yet")
 
 proc unboxTuple(e: var Emitter; t: PType; o, dst, fail: string; n: PNode): string =
@@ -8936,10 +8931,8 @@ proc unbox(e: var Emitter; t: PType; o, dst, fail: string; n: PNode): string =
     if tt.kind == tyCstring or tt.kind == tyPtr and
         tt.elementType.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind in
           {tyChar, tyInt8, tyUInt8}:
-      # (a C string: the object's own, as Cython's `char *`)
-      # (and a str's UTF-8, under `c_string_encoding=utf8`)
-      return "if (!(" & dst & " = (" & ct & ")" & (if e.run.cStringUtf8:
-        "__ntc_as_cstring_u(" else: "__ntc_as_cstring(") & o & "))) " & fail & ";"
+      # (a C string: the object's own bytes, a str's being its UTF-8)
+      return "if (!(" & dst & " = (" & ct & ")__ntc_as_cstring(" & o & "))) " & fail & ";"
     e.fail(n, "a `" & typeToString(t) & "` from Python is not done yet")
 
 proc emitWrapper(e: var Emitter; s: PSym; register = true) =

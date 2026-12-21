@@ -25,8 +25,6 @@ Options:
                      `pkg/sub/name.nim` is written to `DIR/pkg/sub/name.c`
   --c                accepted, and not needed: writing C is the only output
   -I, --include:DIR  accepted, and not needed: nimc reads the Nim modules
-  --directive:N=V    a Cython-style compiler directive: c_string_type
-                     (bytes or str) and c_string_encoding (ascii or utf8)
   --check            type-check with the real Nim checker (`nim check`)
                      instead of writing C; see src/nimext/prelude.nim
   --check:on         type-check, then write C: nothing is written for a
@@ -69,7 +67,6 @@ type Checking = enum
 proc main(): int =
   var files: seq[string]
   var outdir = ""
-  var directives: seq[string]
   var checking = ckOff
   var paths, defines: seq[string]
   for kind, key, val in getopt(shortNoVal = {'h'}, longNoVal = @["c", "check",
@@ -81,7 +78,6 @@ proc main(): int =
       of "o", "outdir": outdir = val
       of "c": discard   # (see the usage: writing C is the only output)
       of "I", "include": discard   # (see the usage)
-      of "directive": directives.add val
       of "check":
         case val
         of "": checking = ckOnly
@@ -169,7 +165,6 @@ proc main(): int =
     var args = @["--outdir:" & tmp]
     for p in paths: args.add "-p:" & p
     for d in defines: args.add "-d:" & d
-    for d in directives: args.add "--directive:" & d
     args.add files
     let p = startProcess(nimc, args = args, options = {poParentStreams})
     let code = p.waitForExit()
