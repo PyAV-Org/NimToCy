@@ -27,6 +27,82 @@ proc cCondition(os: string): string =
   of "macosx": "defined(__APPLE__)"
   else: "(!defined(_WIN32) && !defined(__APPLE__))"
 
+const cpus* = ["amd64", "arm64", "i386", "arm"]
+  ## The processors, as Nim's `--cpu` names them, that a module which tests
+  ## the processor it is compiled for (`sizeof(int)`, `defined(amd64)`,
+  ## `hostCPU`) is compiled for, each: amd64's C is every other's.
+
+proc cpusOf*(os: string): seq[string] =
+  ## The processors Python runs on with the system `os` ("" for any).
+  case os
+  of "windows": @["amd64", "arm64", "i386"]
+  of "macosx": @["amd64", "arm64"]
+  else: @cpus
+
+proc cpuCondition(cpu: string): string =
+  ## The C preprocessor's test of a processor of `cpus`.
+  const arm64 = "(defined(__aarch64__) || defined(_M_ARM64))"
+  const i386 = "(defined(__i386__) || defined(_M_IX86))"
+  const arm = "(defined(__arm__) || defined(_M_ARM))"
+  case cpu
+  of "arm64": arm64
+  of "i386": i386
+  of "arm": arm
+  else: "(!" & arm64 & " && !" & i386 & " && !" & arm & ")"
+
+type Target* = tuple[os, cpu: string]
+  ## A system and processor nimc compiles a module for: "" for either is
+  ## any (the module tests only the other).
+
+proc label*(t: Target): string =
+  ## `windows`, `i386`, `windows/i386`: as nimc tells it.
+  if t.os.len > 0 and t.cpu.len > 0: t.os & "/" & t.cpu
+  else: t.os & t.cpu
+
+proc condition(t: Target): string =
+  var parts: seq[string]
+  if t.os.len > 0: parts.add cCondition(t.os)
+  if t.cpu.len > 0: parts.add cpuCondition(t.cpu)
+  if parts.len == 1: parts[0] else: "(" & parts.join(" && ") & ")"
+
+const cpuNames = ["amd64", "x8664", "i386", "x86", "arm", "arm64", "aarch64",
+                  "cpu16", "cpu32", "cpu64", "powerpc", "powerpc64", "powerpc64el",
+                  "riscv32", "riscv64", "mips", "mipsel", "mips64", "mips64el",
+                  "sparc", "sparc64", "s390x", "wasm32", "littleendian", "bigendian"]
+
+proc dependsOnCpu*(text: string): bool =
+  ## Whether a module's Nim tests the processor it is compiled for (a
+  ## `when` of `sizeof(int)`, `defined(amd64)`, `hostCPU`, `high(int)`):
+  ## then its C is each processor's.
+  let flat = text.multiReplace((" ", ""), ("\t", ""))
+  for form in ["sizeof(int)", "sizeof(uint)", "sizeof(pointer)", "sizeof(ByteAddress)",
+               "sizeof(csize_t)", "int.sizeof", "uint.sizeof", "pointer.sizeof",
+               "high(int)", "int.high", "low(int)", "int.low", "high(uint)", "uint.high",
+               "cpuEndian"]:
+    var at = flat.find(form)
+    while at >= 0:
+      if at == 0 or flat[at - 1] notin IdentChars: return true
+      at = flat.find(form, at + 1)
+  var at = text.find("defined(")
+  while at >= 0:
+    var k = at + "defined(".len
+    while k < text.len and text[k] == ' ': inc k
+    var name = ""
+    while k < text.len and text[k] in IdentChars:
+      name.add text[k]
+      inc k
+    if name.normalize.replace("_", "") in cpuNames and
+        (at == 0 or text[at - 1] notin IdentChars):
+      return true
+    at = text.find("defined(", at + 1)
+  at = text.find("hostCPU")
+  while at >= 0:
+    if (at == 0 or text[at - 1] notin IdentChars) and
+        (at + 7 >= text.len or text[at + 7] notin IdentChars):
+      return true
+    at = text.find("hostCPU", at + 1)
+  false
+
 const systemNames = ["windows", "posix", "unix", "macosx", "macos", "osx", "linux",
                      "bsd", "freebsd", "openbsd", "netbsd", "android"]
 
@@ -130,8 +206,44 @@ proc balanced(lines: seq[Line]; i, j: int): bool =
       if depth < 0: return false
   depth == 0
 
-proc mergeSystems*(texts: seq[string]): string =
-  ## One C of `texts`, each `targets`' C of a module, in that order.
+proc covering(on: seq[Target]; has: seq[bool]): string =
+  ## The C test of the targets of `on` that `has` marks: a system whose
+  ## processors all are, by its test alone, and a processor of every
+  ## system's so too.
+  var tests: seq[string]
+  var covered = newSeq[bool](on.len)
+  proc group(os, cpu: string): bool =
+    # (every target of the system `os`, or of the processor `cpu`, is had)
+    var any = false
+    for i, t in on:
+      if os.len > 0 and t.os == os or cpu.len > 0 and t.cpu == cpu:
+        if not has[i]: return false
+        any = true
+    any
+  var oses, cpusSeen: seq[string]
+  for t in on:
+    if t.os notin oses: oses.add t.os
+    if t.cpu notin cpusSeen: cpusSeen.add t.cpu
+  if oses.len > 1 and cpusSeen.len > 1:
+    for o in oses:
+      if group(o, ""):
+        tests.add cCondition(o)
+        for i, t in on:
+          if t.os == o: covered[i] = true
+    for c in cpusSeen:
+      var rest = false
+      for i, t in on:
+        if t.cpu == c and not covered[i]: rest = true
+      if rest and group("", c):
+        tests.add cpuCondition(c)
+        for i, t in on:
+          if t.cpu == c: covered[i] = true
+  for i, t in on:
+    if has[i] and not covered[i]: tests.add condition(t)
+  tests.join(" || ")
+
+proc mergeSystems*(texts: seq[string]; on: seq[Target]): string =
+  ## One C of `texts`, the C of a module for each of `on`, in that order.
   var merged: seq[Line]
   for u in units(texts[0]):
     var on = newSeq[bool](texts.len)
@@ -173,14 +285,11 @@ proc mergeSystems*(texts: seq[string]): string =
         # places: each system's whole C, under its own `#if`)
         var whole: seq[string]
         for t, text in texts:
-          whole.add (if t == 0: "#if " else: "#elif ") & cCondition(targets[t])
+          whole.add (if t == 0: "#if " else: "#elif ") & condition(on[t])
           whole.add text.strip(leading = false)
         whole.add "#endif"
         return whole.join("\n") & "\n"
-      var conds: seq[string]
-      for t, on in merged[i].on:
-        if on: conds.add cCondition(targets[t])
-      outLines.add "#if " & conds.join(" || ")
+      outLines.add "#if " & covering(on, merged[i].on)
       for k in i ..< j: outLines.add merged[k].text
       outLines.add "#endif"
     i = j

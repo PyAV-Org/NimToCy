@@ -15,18 +15,20 @@ import nimtocy/[check, parse, imports]
 import compiler/[ast, renderer]
 import nimtocy/nimc/[front, emit, platforms]
 
-proc eachSystem(outdir: string): int =
-  ## nimc run again for each of `targets` (`--os`), into a folder of its
+proc eachSystem(outdir: string; on: seq[Target]): int =
+  ## nimc run again for each of `on` (`--os`, `--cpu`), into a folder of its
   ## own, and their C merged into `outdir` (see platforms.nim); 1 if a run
   ## failed, its errors told once (with the systems of those that not all
   ## of them have).
   let tmp = getTempDir() / "nimc-systems-" & $getCurrentProcessId()
   var procs: seq[Process]
-  for os in targets:
+  for t in on:
     var args = commandLineParams().filterIt(
       not it.toLowerAscii.startsWith("--outdir") and not it.startsWith("-o:"))
-    args.add "--os:" & os
-    args.add "--outdir:" & tmp / os
+    if t.os.len > 0: args.add "--os:" & t.os
+    if t.cpu.len > 0: args.add "--cpu:" & t.cpu
+    args.add "--nosplit"
+    args.add "--outdir:" & tmp / t.label.replace("/", "_")
     procs.add startProcess(getAppFilename(), args = args,
       options = {poStdErrToStdOut, poUsePath})
   var outputs: seq[seq[string]]
@@ -40,18 +42,19 @@ proc eachSystem(outdir: string): int =
     for line in o:
       if line in told: continue
       told.incl line
-      var on: seq[string]
+      var which: seq[string]
       for t, other in outputs:
-        if line in other: on.add targets[t]
-      stderr.writeLine(if on.len == targets.len: line
-                       else: line & " (for " & on.join(", ") & ")")
+        if line in other: which.add label(on[t])
+      stderr.writeLine(if which.len == outputs.len: line
+                       else: line & " (for " & which.join(", ") & ")")
   if not failed:
-    for rel in walkDirRec(tmp / targets[0], relative = true):
+    let first = tmp / on[0].label.replace("/", "_")
+    for rel in walkDirRec(first, relative = true):
       if not rel.endsWith(".c"): continue
       var texts: seq[string]
-      for os in targets: texts.add readFile(tmp / os / rel)
+      for t in on: texts.add readFile(tmp / t.label.replace("/", "_") / rel)
       createDir(parentDir(outdir / rel))
-      writeFile(outdir / rel, mergeSystems(texts))
+      writeFile(outdir / rel, mergeSystems(texts, on))
   removeDir(tmp)
   if failed: 1 else: 0
 
@@ -59,6 +62,8 @@ proc main() =
   var files, paths, defines, directives: seq[string]
   var outdir = "."
   var os = ""   # (the system the C is for; "" for each: see `eachSystem`)
+  var cpu = ""  # (and the processor)
+  var split = true   # (not a run of `eachSystem`'s own)
   var p = initOptParser()
   while true:
     p.next()
@@ -71,6 +76,8 @@ proc main() =
       of "d", "define": defines.add p.val
       of "directive": directives.add p.val
       of "os": os = p.val.toLowerAscii
+      of "cpu": cpu = p.val.toLowerAscii
+      of "nosplit": split = false
       of "h", "help":
         echo "nimc [--outdir:DIR] [-p:DIR]... [-d:SYM]... [--directive:N=V]... file.nim|dir..."
         quit 0
@@ -80,6 +87,8 @@ proc main() =
   if files.len == 0: quit "nimc: no files"
   if os.len > 0 and os notin targets:
     quit "nimc: --os is one of " & targets.join(", ") & ", not " & os
+  if cpu.len > 0 and cpu notin cpus:
+    quit "nimc: --cpu is one of " & cpus.join(", ") & ", not " & cpu
   targetOS = os
   # (a directory: every `.nim` file below it, which keeps its place)
   var given: seq[string]
@@ -114,13 +123,20 @@ proc main() =
       stderr.writeLine "nimc: " & e.msg
       broken = true
   if broken: quit 1
-  if os.len == 0:
-    # (a module that tests the system it is for: the C of each, merged)
-    var each = false
+  if split:
+    # (a module that tests the system or the processor it is for: the C of
+    # each, merged)
+    var eachOs, eachCpu = false
     for f in toSeq(texts.keys) & importedModules():
       let text = if f in texts: texts[f] else: (try: readFile(f) except IOError: "")
-      if dependsOnSystem(text): each = true
-    if each: quit eachSystem(outdir)
+      if os.len == 0 and dependsOnSystem(text): eachOs = true
+      if cpu.len == 0 and dependsOnCpu(text): eachCpu = true
+    if eachOs or eachCpu:
+      var on: seq[Target]
+      for o in (if eachOs: @targets else: @[os]):
+        for c in (if eachCpu: cpusOf(o) else: @[cpu]):
+          on.add (os: o, cpu: c)
+      quit eachSystem(outdir, on)
   files = given.filterIt(absPath(it) notin includedModules())
   let typed = Typed()
   let checked = files.mapIt(absPath(it))
@@ -128,7 +144,7 @@ proc main() =
   try:
     res = checkFiles(checked, importedModules().filterIt(it notin checked),
       paths, defines, imports = moduleImports(), runner = typed.runner,
-      topLevelProcs = true, texts = texts, os = os)
+      topLevelProcs = true, texts = texts, os = os, cpu = cpu)
   except OSError, IOError:
     quit "nimc: " & getCurrentExceptionMsg()
   except NimSyntaxError:

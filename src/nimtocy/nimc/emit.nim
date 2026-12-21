@@ -2,7 +2,7 @@
 ## runtime (runtime.h).
 
 import std/[os, strutils, tables, sets, algorithm, sequtils]
-import compiler/[ast, options, renderer, types, msgs, int128, lineinfos]
+import compiler/[ast, options, renderer, types, msgs, int128, lineinfos, platform]
 import ../check
 import ./stdfuncs
 from ./platforms import libModules, plainLibModules
@@ -5341,6 +5341,15 @@ proc exprRaw(e: var Emitter; n: PNode): string =
         return "(*" & e.localName(s) & ")"   # (the caller's variable, the seq's item)
       e.localName(s)
     of skConst:
+      if s.magic in {mHostOS, mHostCPU}:
+        # (the system's or processor's name, as Nim's: each compiled for
+        # one, `hostCPU` of i386 its own; see platforms.nim)
+        let name = if s.magic == mHostOS: platform.OS[e.conf.target.targetOS].name
+                   else: platform.CPU[e.conf.target.targetCPU].name
+        let lit = newStrNode(nkStrLit, name.toLowerAscii)
+        lit.typ = s.typ
+        lit.info = n.info
+        return e.expr(lit)
       let stub = stubOf(e.homeFile(s))
       if stub.len > 0:
         # (one of Cython's own modules': C's, by its name, as `EAGAIN`,
