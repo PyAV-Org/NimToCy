@@ -73,7 +73,7 @@ The source is real Nim: nimext reads it with Nim's own parser, and `--check` run
 
 A module of declarations, [`src/nimext/prelude.nim`](src/nimext/prelude.nim), is imported implicitly when the checker reads the source. It is Python's side, written as Nim:
 
-- **Python's types:** `PyObject` (any object), `PyDict`, `PyList`, `PySet`, `PyTuple`, `PyBytes`, `PyInt`, `PyFloat`, `PyBool`, and typed forms (`PyListOf[T]`, `PyDictOf[K, V]`, `OrNone[T]`, `PyUnion[A, B]`, `(A, B)`), `MemoryView[T]`, `Iterator[T]`, `PyKwargs`.
+- **Python's types:** `PyObject` (any object), `PyDict`, `PyList`, `PySet`, `PyTuple`, `PyBytes`, `PyInt`, `PyFloat`, `PyBool`, and typed forms (`PyListOf[T]`, `PyDictOf[K, V]`, `OrNone[T]`, `PyUnion[A, B]`, `(A, B)`), `MemoryView[T]`, `Iterator[T]`, `PyKwargs`. A variable of `PyStr`, `PyBytes`, `PyTuple`, `PyList`, `PyDict` or `PySet` declared with no value, and a proc's result of one it never assigns, start empty (`""`, `b""`, `()`, `[]`, `{}`, `set()`), as Nim's string and seq do; where every path assigns it before anything reads it, nothing is made for it. (An `OrNone[T]` one starts as None.)
 - **Python's names for a proc:** `{.def.}` is a Python function or method, `{.cpdef.}` both a C function and a Python one, and a plain `proc` a C function, which Python can't call.
 - **Python's special methods** are spelled `` `=name` ``: `` `=init` `` is `__init__`, `` `=repr` `` `__repr__`; `$`, `len`, `` `[]` `` and `contains` are `__str__`, `__len__`, `__getitem__` and `__contains__`. A module's own `{.def.}` proc `` `=getattr` `` is its `__getattr__` (PEP 562).
 - **Class and field pragmas:** `{.public.}`, `{.readonly.}`, `{.property.}`, `{.pyclass.}`, `{.final.}`, `{.noGcClear.}`, `{.noPythonNew.}`, `{.exceptval: v.}` and others.

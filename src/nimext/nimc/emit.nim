@@ -61,6 +61,7 @@ type
     seqVars: seq[string]    ## the seqs it frees as it ends (see `seqVar`)
     seqTmps: HashSet[string]  ## those of them that hold a value made here
     seqDecl: HashSet[string]  ## the seqs it declares
+    setFirst: HashSet[int]    ## its object variables assigned before any read: no default
     itemPtrs: HashSet[int]  ## loop variables of objects that point at a seq's item (`mitems`)
     unpacked: Table[int, seq[PSym]]  ## a loop's tuple, and the names it is unpacked into
     cBytes: Table[int, string]  ## loop variables over bytes kept as C bytes
@@ -6007,7 +6008,9 @@ proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
         (e.fn.resultSym == nil or s.id != e.fn.resultSym.id):
       e.fn.decls.add "PyObject *" & name & " = NULL;"
       e.fn.objVars.add name
-    if value == nil or value.kind == nkEmpty: e.setObj(name, e.localDefault(s.typ, n))
+    if value == nil or value.kind == nkEmpty:
+      # (none where what follows gives it its value first: see `setFirsts`)
+      if s.id notin e.fn.setFirst: e.setObj(name, e.localDefault(s.typ, n))
     else: e.assignInto(name, s.typ, value)
     return
   if s.kind == skLet and t.kind == tyTuple and value != nil:
@@ -8237,6 +8240,8 @@ proc defaultObj(e: var Emitter; t: PType; n: PNode): string =
     return e.objTmp("PyList_New(0)", n)   # (a `seq` of objects: a list)
   case builtinOf(t)
   of "str": e.konst('s', "")
+  of "bytes": e.konst('b', "")
+  of "tuple": "__ntc_empty_tuple"   # (the runtime's one, which can't fail)
   of "list", "dict", "set": e.made(n, t)
   else: "Py_None"
 
@@ -8299,6 +8304,26 @@ proc assignsFirst(body: PNode; sym: PSym): bool =
     of nkPragmaBlock: assigns(n[1])
     else: false
   assigns(body)
+
+
+proc setFirsts(body: PNode; into: var HashSet[int]) =
+  ## The variables of objects declared with no value that the statements
+  ## after their declaration give a value on each path before anything
+  ## reads them (`assignsFirst`'s): their default, never read, is left out.
+  if body == nil: return
+  if body.kind in {nkProcDef, nkFuncDef, nkLambda, nkIteratorDef, nkDo}: return
+  if body.kind in {nkStmtList, nkStmtListExpr}:
+    for i in 0 ..< body.len:
+      let d = body[i]
+      if d.kind notin {nkVarSection, nkLetSection}: continue
+      for def in d:
+        if def.kind != nkIdentDefs or def[^1].kind != nkEmpty: continue
+        for k in 0 ..< def.len - 2:
+          if def[k].kind != nkSym or not isPy(def[k].sym.typ): continue
+          var rest = newNodeI(nkStmtList, body.info)
+          for j in i + 1 ..< body.len: rest.add body[j]
+          if assignsFirst(rest, def[k].sym): into.incl def[k].sym.id
+  for i in 0 ..< body.safeLen: setFirsts(body[i], into)
 
 proc pruneOnce(lines: seq[string]): seq[string] =
   ## `pruneDead`'s one pass.
@@ -8523,8 +8548,13 @@ proc emitProc(e: var Emitter; s: PSym) =
   let sig = e.signature(s, name)
   e.protos.add "static " & sig & ";"
   let fallible = s.id in e.fallible
+  # (a result that starts as a new list, dict or set, which may fail)
+  let rt = s.typ.returnType
+  let madeResult = rt != nil and not rt.isVoid and
+    (builtinOf(rt) in ["list", "dict", "set"] or
+     rt.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind == tySequence and isPy(rt))
   e.fn.full = fallible or touchesPython(s.ast[bodyPos]) or s.id in e.envVars or
-    writesPyGlobal(s.ast[bodyPos])
+    writesPyGlobal(s.ast[bodyPos]) or madeResult
   if s.hasPragma(["nogil"]):
     let p = withPython(s.ast[bodyPos])
     if p != nil: e.fail(p, "Python's object, or error, without the GIL (in " &
@@ -8532,6 +8562,7 @@ proc emitProc(e: var Emitter; s: PSym) =
   e.fn.ret = s.typ.returnType
   if not e.fn.ret.isVoid:
     e.fn.resultSym = s.ast[resultPos].sym
+  setFirsts(s.ast[bodyPos], e.fn.setFirst)
   e.fn.ind = 1
   if e.fn.full: e.fn.decls.add "int __ntc_ln = 0;"
   let objResult = not e.fn.ret.isVoid and isPy(e.fn.ret)
