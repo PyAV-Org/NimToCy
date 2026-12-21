@@ -14,3 +14,5 @@ when not defined(windows):
     put module & ".always", "-fno-inline-functions"
 # Nim's JavaScript backend and its documentation generator: not linked in
 switch("define", "leanCompiler")
+# An unoptimized nimc writes the same C about nine times slower
+switch("define", "release")
