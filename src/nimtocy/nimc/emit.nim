@@ -62,6 +62,7 @@ type
     seqTmps: HashSet[string]  ## those of them that hold a value made here
     seqDecl: HashSet[string]  ## the seqs it declares
     itemPtrs: HashSet[int]  ## loop variables of objects that point at a seq's item (`mitems`)
+    unpacked: Table[int, seq[PSym]]  ## a loop's tuple, and the names it is unpacked into
     cBytes: Table[int, string]  ## loop variables over bytes kept as C bytes
     held: Table[pointer, string]  ## parts of a statement already computed,
                                   ## in Nim's order (see `nkAsgn`)
@@ -6629,6 +6630,23 @@ proc itemPtr(e: var Emitter; item: PType; name: string; n: PNode): string =
   else: e.decl(item, "*" & name, n)
 
 
+var unpackIds = IdGenerator(module: 0x3FFF_FFF0, symId: 0)
+  ## (the tuples of loops that unpack one, `for a, b in xs`: no module's)
+
+proc unpackInto(e: var Emitter; xv: PSym; viaPtr: bool; n: PNode) =
+  ## The names `for a, b in xs.items` unpacks each item into: its fields,
+  ## lent, as Nim's are (a string or an object not copied).
+  if xv.id notin e.fn.unpacked: return
+  let vars = e.fn.unpacked[xv.id]
+  e.fn.unpacked.del xv.id
+  let src = if viaPtr: "(*" & e.localName(xv) & ")" else: e.localName(xv)
+  for i, v in vars:
+    let t = v.typ.skipTypes({tyLent, tyVar})
+    if v.typ.kind in {tyLent, tyVar} and not isLentSeq(v.typ) and not isPy(t):
+      # (a C value's `lent`, which Nim reads through: the field itself)
+      e.ln e.hoist(e.itemPtr(t, e.localName(v), n), "&" & src & ".f" & $i)
+    else: e.ln e.hoist(e.decl(t, e.localName(v), n), src & ".f" & $i)
+
 proc seqLoop(e: var Emitter; src: PNode; iv, xv: PSym; body, n: PNode) =
   ## `for x in s` or `for i, x in s` of a seq of C values: as many as it
   ## has as the loop starts, each item read as Nim's `[]` reads it, checked
@@ -6668,10 +6686,13 @@ proc seqLoop(e: var Emitter; src: PNode; iv, xv: PSym; body, n: PNode) =
     let copy = e.tmp
     e.ln e.hoist(ct & " " & copy, item)
     e.ln e.hoist(ct & " *" & e.localName(xv), "&" & copy)
+    e.unpackInto(xv, true, n)
   elif xv.typ.kind == tyVar:
     e.ln e.hoist(e.itemPtr(seqItem(st), e.localName(xv), n), "&" & item)
+    e.unpackInto(xv, true, n)
   else:
     e.ln e.hoist(e.decl(xv.typ, e.localName(xv), n), item)
+    e.unpackInto(xv, false, n)
   dec e.fn.ind
   e.body(body)
   e.ln "}"
@@ -6699,11 +6720,13 @@ proc oaLoop(e: var Emitter; src: PNode; iv, xv: PSym; body, n: PNode) =
     let p = if item.skipTypes({tyGenericInst, tyAlias}).kind == tyArray: e.decl(item, "(*" & name & ")", n)
             else: e.decl(item, "*" & name, n)
     e.ln e.hoist(p, "&" & o & ".p[" & k & "]")
+    e.unpackInto(xv, true, n)
   elif item.skipTypes({tyGenericInst, tyAlias}).kind == tyArray:
     e.ln e.hoist(e.decl(item, name, n), "")
     e.ln "memcpy(" & name & ", " & o & ".p[" & k & "], sizeof(" & name & "));"
   else:
     e.ln e.hoist(e.decl(item, name, n), o & ".p[" & k & "]")
+    e.unpackInto(xv, false, n)
   dec e.fn.ind
   e.body(body)
   e.ln "}"
@@ -6861,6 +6884,20 @@ proc forStmt(e: var Emitter; n: PNode) =
     var vars: seq[PSym]
     for i in 0 ..< n.len - 2:
       if n[i].kind == nkSym: vars.add n[i].sym
+    if vars.len >= 2 and vars.len == n.len - 2 and call.kind in nkCallKinds and
+        call.len == 2 and call[0].kind == nkSym and call[0].sym.name.s == "items" and
+        (fromSystem(call[0].sym) or e.fromLibrary(call[0].sym)) and call.typ != nil and
+        not isPy(call[1].typ) and
+        (let tt = call.typ.skipTypes({tyLent, tyVar, tyGenericInst, tyAlias});
+         tt.kind == tyTuple and tt.kidsLen == vars.len):
+      # (`for a, b in xs.items` of tuples: each item, its fields named)
+      let tv = newSym(skForVar, vars[0].name, unpackIds, vars[0].owner, n.info)
+      tv.typ = call.typ
+      e.fn.unpacked[tv.id] = vars
+      e.forStmt(newTreeI(nkForStmt, n.info, newSymNode(tv), call, n[^1]))
+      if tv.id in e.fn.unpacked: e.fail(n, "a `for` that unpacks a `" &
+        typeToString(call[1].typ) & "`'s items is not done yet")
+      return
     if vars.len == n.len - 2 and call.kind in nkCallKinds and call[0].kind == nkSym and
         call[0].sym.kind == skIterator and not call[0].sym.hasPragma(["def"]) and
         not fromCy(call[0].sym) and not fromSystem(call[0].sym) and
@@ -7018,11 +7055,13 @@ proc forStmt(e: var Emitter; n: PNode) =
       # (`lent T` or `var T`: the item itself, which Nim reads through `[]`;
       # a `lent` string or seq, a view of its items: see `isLentSeq`)
       e.ln "  " & e.hoist(e.itemPtr(item, name, n), "&" & p & "[" & k & "]")
+      e.unpackInto(v, true, n)
     elif item.skipTypes({tyGenericInst, tyAlias}).kind == tyArray:
       e.ln "  " & e.hoist(e.decl(item, name, n), "")
       e.ln "  memcpy(" & name & ", " & p & "[" & k & "], sizeof(" & name & "));"
     else:
       e.ln "  " & e.hoist(e.decl(item, name, n), p & "[" & k & "]")
+      e.unpackInto(v, false, n)
     e.body(n[2])
     e.ln "}"
     dec e.fn.ind

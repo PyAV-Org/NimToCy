@@ -1095,7 +1095,9 @@ proc unpackEdits(m: var Module) =
     firstPos(n, pos)
     if pos[0] in 1 .. lines.len and pos[1] - 1 <= lines[pos[0] - 1].len:
       edits.add (pos[0], pos[1] - 1, 0, text)
-  proc walk(n: PNode) =
+  var inDef = false   # (in a `{.def.}` proc's body: Python's loops)
+  proc walk(n: PNode)
+  proc walkInner(n: PNode) =
     if n.kind == nkIteratorDef and n[paramsPos].kind == nkFormalParams:
       # A generator's bare `return` ends it.
       proc returns(b: PNode) =
@@ -1125,8 +1127,9 @@ proc unpackEdits(m: var Module) =
         let it = (if n.len - 2 == 2: "pairs" else: "items")
         edits.add (lineOf(source), colOf(source) - 1, 0, "cy." & it & "(")
         edits.add (lineOf(source), colOf(source) - 1 + source.ident.s.len, 0, ")")
-      # (`for a in xs` and `for a, b in xs` are Nim's own, of any type)
-      if nested or n.len - 2 >= 3:
+      # (`for a in xs` and `for a, b in xs` are Nim's own, of any type; and
+      # outside a `{.def.}` proc, `for a, b, c in xs` too)
+      if nested or n.len - 2 >= 3 and inDef:
         let one = n.len - 2 == 1
         at(n[^2], "pyEach[" & (if one: "(" & shape(n, 1)[1 .. ^3] & ")"
                               else: shape(n, n.len - 2)) & "] ")
@@ -1210,6 +1213,13 @@ proc unpackEdits(m: var Module) =
             def[^1].kind notin {nkEmpty, nkTupleConstr, nkPar}:
           at(def[^1], "pyUnpack[" & shape(def, def.len - 2) & "] ")
     for i in 0 ..< n.safeLen: walk(n[i])
+  proc walk(n: PNode) =
+    if n.kind in {nkProcDef, nkFuncDef, nkMethodDef, nkIteratorDef, nkConverterDef}:
+      let outer = inDef
+      inDef = mentions(n[pragmasPos], ["def", "py"])
+      walkInner(n)
+      inDef = outer
+    else: walkInner(n)
   walk(m.tree)
   m.edits.add edits
 

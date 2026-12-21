@@ -56,3 +56,9 @@ before = sys.getrefcount(o)
 for _ in range(1000): m.viewed([o, o])
 assert sys.getrefcount(o) == before
 print("objseqs: openArrays checked")
+assert m.unpacked(1, None) == ("xyz1a2b", [1, None, 1]), m.unpacked(1, None)
+o = object()
+before = sys.getrefcount(o)
+for _ in range(1000): m.unpacked(o, o)
+assert sys.getrefcount(o) == before
+print("objseqs: unpacking checked")

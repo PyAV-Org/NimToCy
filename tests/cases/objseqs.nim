@@ -105,3 +105,22 @@ proc viewed*(xs: seq[PyObject]): (PyObject, int, seq[PyObject], PyObject) {.def.
   var arr: array[2, PyObject]
   arr[0] = "a"
   (f, n, ys, firstAndCount(arr.toOpenArray(1, 1))[0])
+
+# a loop that unpacks each tuple: its fields, lent (nothing copied)
+proc joined(xs: varargs[(string, PyObject)]): (string, seq[PyObject]) =
+  for name, o in xs.items:
+    result[0].add name
+    result[1].add o
+
+proc tripled(names: var string; objs: var seq[PyObject]; a: PyObject) =
+  var triples: array[2, (int, string, PyObject)]
+  triples[0] = (1, "a", nil)
+  triples[1] = (2, "b", a)
+  for i, s, o in triples.items:
+    names.add $i & s
+    if o != nil: objs.add o
+
+proc unpacked*(a, b: PyObject): (string, seq[PyObject]) {.def.} =
+  var (names, objs) = joined(("x", a), ("yz", b))
+  tripled(names, objs, a)
+  (names, objs)

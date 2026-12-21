@@ -60,3 +60,6 @@ proc tJoinInts(a: seq[int]): string {.def.} = a.join(",")
 proc tIsEmptyWS(s: string): bool {.def.} = s.isEmptyOrWhitespace
 proc tFormatBiggest(x: float): string {.def.} = formatBiggestFloat(x, ffScientific, 3)
 proc tParseEnum(s: string): int {.def.} = ord(parseEnum[ffDecimal.type](s))
+
+proc tMultiReplace*(s: string): string {.def.} =
+  s.multiReplace(("a", "1"), ("bb", "2")) & "|" & s.multiReplace(@[("b", "a"), ("a", "b")])
