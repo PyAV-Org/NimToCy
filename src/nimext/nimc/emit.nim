@@ -123,7 +123,7 @@ type
     ## What the modules of one run know of each other.
     cStringUtf8*: bool
       ## `c_string_encoding=utf8`, Cython's directive: a str is a `char *`
-    pyStrType*: PType   ## cytypes' `PyStr`: see `exprRaw`
+    pyStrType*: PType   ## pytypes' `PyStr`: see `exprRaw`
     modules*: Table[string, string]
       ## each file's (by its absolute path) Python module: `av.codec.codec`
     fallible: HashSet[int]          ## the procs that may raise, of them all
@@ -302,7 +302,7 @@ proc mangle(s: string): string =
 # types
 
 const cNames = {
-  # C's own, as cy.nim and system name them
+  # C's own, as prelude.nim and system name them
   "cint": "int", "cuint": "unsigned int", "clong": "long",
   "culong": "unsigned long", "clonglong": "long long",
   "culonglong": "unsigned long long", "cshort": "short",
@@ -615,7 +615,7 @@ proc isCSeq(t: PType): bool =
   ## Whether `t` is Nim's `seq` of C values (past `var`): a `__ntc_seq`.
   if t == nil or isPy(t): return false
   let s = t.skipTypes({tyGenericInst, tyAlias, tySink, tyVar, tyLent, tyDistinct})
-  # (not `@[]`'s, of no items yet, which cy.nim makes a list)
+  # (not `@[]`'s, of no items yet, which prelude.nim makes a list)
   s.kind == tyString or s.kind == tySequence and s.elementType.kind != tyEmpty
 
 proc isLentSeq(t: PType): bool =
@@ -635,7 +635,7 @@ proc isOpenArray(t: PType): bool =
 
 proc isClass(t: PType): bool =
   ## A class of the program's (`ref object`), whose procs are its methods,
-  ## not one of Python's that cy.nim declares.
+  ## not one of Python's that prelude.nim declares.
   let s = t.skipTypes({tyGenericInst, tyAlias, tySink, tyVar, tyLent, tyOwned})
   if s.kind != tyRef: return false
   var o = s.elementType
@@ -644,7 +644,7 @@ proc isClass(t: PType): bool =
   if sym == nil: return false
   var m = sym.owner
   while m != nil and m.kind != skModule: m = m.owner
-  m != nil and m.name.s notin ["cy", "cytypes"]   # (cy.nim's own types)
+  m != nil and m.name.s notin ["prelude", "pytypes"]   # (prelude.nim's own types)
 
 proc isMarker(t: PType): bool =
   ## `KwOnly` and `PosOnly`, which mark where a `def` proc's parameters
@@ -723,7 +723,7 @@ proc cType(e: var Emitter; t: PType; n: PNode = nil): string =
     if g.kind == tyGenericInst and g.genericHead != nil and g.genericHead.sym != nil and
         g.genericHead.sym.name.s in ["PyListOf", "PyTupleOf"] and g.kidsLen > 1 and
         not isPy(g[1]):
-      # (cy.nim can't say so of the type: a class declared after it is not
+      # (prelude.nim can't say so of the type: a class declared after it is not
       # one yet where Nim would check)
       e.fail(n, "`" & typeToString(g) & "`: a `" & g.genericHead.sym.name.s &
         "[T]` holds Python objects or classes only")
@@ -1146,7 +1146,7 @@ proc goTo(e: Emitter; label: string): string =
 
 proc failGoto(e: Emitter; n: PNode): string =
   ## C that leaves for the place errors are handled: at `n`'s line, or at
-  ## its statement's where `n` is of cy.nim's templates (another file's).
+  ## its statement's where `n` is of prelude.nim's templates (another file's).
   let line =
     if toFullPath(e.conf, n.info.fileIndex) in e.lines or e.fn.stmtLine == 0: e.srcLine(n.info)
     else: e.fn.stmtLine
@@ -1415,7 +1415,7 @@ proc sourceName(e: Emitter; name: string): string
 
 proc typeAttr(e: var Emitter; n: PNode): string =
   ## `np.uint8`, which Nim reads as a conversion of `np` to its `uint8`
-  ## (by cy.nim's converter): Python's attribute of the object, or "" of
+  ## (by prelude.nim's converter): Python's attribute of the object, or "" of
   ## any other node.
   if n.kind notin {nkConv, nkHiddenCallConv} or n.len != 2 or n.typ == nil or
       isPy(n.typ) or n.typ.skipTypes(abstractRange).kind notin
@@ -1526,7 +1526,7 @@ proc pyArith(e: Emitter; n: PNode): string =
   if converted > 0 and written < converted: op else: ""
 
 proc isAsciiCase(s: PSym): bool
-proc fromCy(s: PSym): bool
+proc fromPrelude(s: PSym): bool
 
 proc isPyModule*(s: PSym): bool =
   ## Whether `s` is a module's variable of `import py/m`, which the checker
@@ -1534,7 +1534,7 @@ proc isPyModule*(s: PSym): bool =
   s.ast != nil and s.ast.kind == nkIdentDefs and s.kind == skLet and
     s.ast[^1].kind in nkCallKinds and s.ast[^1].len == 2 and
     s.ast[^1][0].kind == nkSym and s.ast[^1][0].sym.name.s == "pyImport" and
-    fromCy(s.ast[^1][0].sym) and s.ast[^1][1].kind in {nkStrLit .. nkTripleStrLit}
+    fromPrelude(s.ast[^1][0].sym) and s.ast[^1][1].kind in {nkStrLit .. nkTripleStrLit}
 
 proc ucs4(e: Emitter; x: PNode): bool =
   ## Whether `x`, a character, is a str's `Py_UCS4`: a variable that holds
@@ -1543,9 +1543,9 @@ proc ucs4(e: Emitter; x: PNode): bool =
   if x.kind == nkBracketExpr:
     return x.len == 2 and isPy(x[0].typ) and builtinOf(x[0].typ) == "str"
   if x.kind in nkCallKinds and x.len == 3 and x[0].kind == nkSym and
-      x[0].sym.name.s == "[]" and fromCy(x[0].sym) and builtinOf(x[1].typ) == "str" and
+      x[0].sym.name.s == "[]" and fromPrelude(x[0].sym) and builtinOf(x[1].typ) == "str" and
       x.typ != nil and x.typ.skipTypes(abstractRange).kind == tyChar:
-    return true   # (cy.nim's `s[i]` of a `PyStr`)
+    return true   # (prelude.nim's `s[i]` of a `PyStr`)
   x.kind in nkCallKinds and x.len == 2 and x[0].kind == nkSym and
     isAsciiCase(x[0].sym) and e.ucs4(x[1])
 
@@ -1556,8 +1556,8 @@ proc strChar(n: PNode): PNode =
   var n = n
   while n.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and n.len == 2: n = n[1]
   if n.kind == nkHiddenCallConv and n.len == 2 and n[0].kind == nkSym and
-      n[0].sym.name.s == "toPy" and fromCy(n[0].sym):
-    n = n[1]   # (cy.nim's `toPy` of a character)
+      n[0].sym.name.s == "toPy" and fromPrelude(n[0].sym):
+    n = n[1]   # (prelude.nim's `toPy` of a character)
   let src = if n.kind == nkBracketExpr and n.len == 2: n[0]
             elif n.kind in nkCallKinds and n.len == 3 and n[0].kind == nkSym and
                 n[0].sym.name.s == "[]": n[1]   # (`s[^k]`, system's call)
@@ -1605,7 +1605,7 @@ proc obj(e: var Emitter; n: PNode): string =
     var a = n
     while true:
       if a.kind == nkHiddenCallConv and a.len == 2 and a[0].kind == nkSym and
-          a[0].sym.name.s == "toPy" and fromCy(a[0].sym): a = a[1]
+          a[0].sym.name.s == "toPy" and fromPrelude(a[0].sym): a = a[1]
       elif a.kind == nkStmtListExpr and a.len > 0 and
           a.sons[0 ..< a.len - 1].allIt(it.kind == nkEmpty or
             it.kind == nkDiscardStmt and (it.len == 0 or it[0].kind in nkLiterals + {nkEmpty})):
@@ -1670,7 +1670,7 @@ proc obj(e: var Emitter; n: PNode): string =
       sfImportc notin lit.sym.flags:
     # (a `def` proc as a value: the module's function, as Python looks it up)
     return e.objTmp("__ntc_global(" & e.konst('n', lit.sym.name.s) & ")", n)
-  var ife = lit   # (after cy's `type branch = ...`, which is no C)
+  var ife = lit   # (after the prelude's `type branch = ...`, which is no C)
   while ife.kind == nkStmtListExpr and ife.len > 0 and
       (block: (var only = true; (for i in 0 ..< ife.len - 1:
         if ife[i].kind notin {nkEmpty, nkCommentStmt, nkTypeSection}: only = false); only)):
@@ -1821,7 +1821,7 @@ proc truthOf(e: var Emitter; n: PNode): string =
   e.chk(result & " < 0", n)
 
 proc deletedLocals(n: PNode; into: var HashSet[int]) =
-  ## The locals that a `del` (cy's `pyDelName`) in `n` unbinds.
+  ## The locals that a `del` (the prelude's `pyDelName`) in `n` unbinds.
   if n == nil: return
   if n.kind in nkCallKinds and n.len == 2 and n[0].kind == nkSym and
       n[0].sym.name.s == "pyDelName":
@@ -2415,7 +2415,7 @@ proc fromLibrary(e: Emitter; s: PSym): bool =
 
 proc objMade(e: Emitter; n: PNode): bool =
   ## Whether `n`, a Nim string, is made as Python's str, an object: by
-  ## cy.nim's procs and Nim's library that it gives Python (`$x` of an
+  ## prelude.nim's procs and Nim's library that it gives Python (`$x` of an
   ## object, `repr`), and in a tuple, a Nim object or a Python container,
   ## which holds it as one (see `isPyItem`).
   case n.kind
@@ -2438,7 +2438,7 @@ proc objMade(e: Emitter; n: PNode): bool =
     of mNone: discard
     else: return false
     if s.kind == skConverter: return false
-    if fromCy(s): return true
+    if fromPrelude(s): return true
     if s.name.s in ["toUpperAscii", "toLowerAscii"] and n.len == 2 and e.fromLibrary(s):
       return isPy(unwrapArg(n[1]).typ)   # (of a str: Python's, see `callProc`)
     return s.name.s in ["$", "repr"] and e.fromLibrary(s) and
@@ -2670,7 +2670,7 @@ proc algoCall(e: var Emitter; n: PNode; s: PSym): (bool, string) =
   else: discard
 
 proc strMagic(e: var Emitter; n: PNode; m: TMagic): tuple[done: bool, code: string] =
-  ## Nim's magics of its strings, C's (a str's, of cy.nim's, are Python's).
+  ## Nim's magics of its strings, C's (a str's, of prelude.nim's, are Python's).
   proc lv(e: var Emitter; x: PNode): string =
     var x = x
     while x.kind in {nkHiddenAddr, nkAddr} and x.len == 1: x = x[0]
@@ -2805,7 +2805,7 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
     return ""
   if m in {mEqI, mEqF64, mLtI, mLtF64, mLeI, mLeF64, mLtU, mLeU} and n.len == 3:
     proc unconverted(a: PNode): PNode =
-      # (an object Nim converts to its number, by cy.nim's converter)
+      # (an object Nim converts to its number, by prelude.nim's converter)
       if a.kind == nkHiddenCallConv and a.len == 2 and isPy(a[1].typ): a[1] else: nil
     let (a, b) = (unconverted(n[1]), unconverted(n[2]))
     if a != nil or b != nil:
@@ -3100,7 +3100,7 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
     e.ln a & " = " & arg(1) & "; " & b & " = " & arg(2) & ";"
     "(" & a & (if m == mMinI: " < " else: " > ") & b & " ? " & a & " : " & b & ")"
   of mDefault:
-    # (as cy.nim has it: `pyEmpty`'s and `pyEmptyAs`'s containers are empty
+    # (as prelude.nim has it: `pyEmpty`'s and `pyEmptyAs`'s containers are empty
     # ones, of what is declared; another object is None)
     let t = n.typ
     if builtinOf(t) in ["list", "dict", "set"]: e.made(n, t)
@@ -3112,7 +3112,7 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
   of mConStrStr:
     # `a & b & c`: Python's `+`, as the translator writes it: of `str`s, C's
     # join of them; of any other object, which Nim takes for a `str` (by
-    # cy.nim's converter), Python's `+`
+    # prelude.nim's converter), Python's `+`
     proc isStr(x: PNode): bool =
       var x = x
       while true:
@@ -3167,7 +3167,7 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
     e.chk(t & " < 0", n)
     t
   of mArrToSeq:
-    # (`@[a, b]`, which cy.nim converts to a `PyList`: a list of them)
+    # (`@[a, b]`, which prelude.nim converts to a `PyList`: a list of them)
     var items: seq[string]
     var lit = n[1]
     while lit.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and lit.len == 2: lit = lit[1]
@@ -3216,12 +3216,12 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
       "LL, (PyObject *const[]){" & strs.join(", ") & "}, " & $count & ")", n)
   else: e.fail(n, "no C yet for Nim's `" & $m & "`")
 
-proc fromCy(s: PSym): bool =
-  ## Whether `s` is one of cy.nim's, the checker's declarations of Python
+proc fromPrelude(s: PSym): bool =
+  ## Whether `s` is one of prelude.nim's, the checker's declarations of Python
   ## and C, which have no body: each has its C here.
   var o = s.owner
   while o != nil and o.kind != skModule: o = o.owner
-  o != nil and o.name.s in ["cy", "cyalgorithm"]
+  o != nil and o.name.s in ["prelude", "pyalgorithm"]
 
 proc pragmaArg(s: PSym; name: string): PNode =
   ## The value of the pragma `name: value` that `s` has, or nil.
@@ -3241,16 +3241,16 @@ proc bytesOf(lit: PNode): string =
   ## them (a raw one's backslashes too).
   lit.strVal
 
-proc cyName(n: PNode): string =
-  ## The name of cy.nim's proc that `n` calls, or "".
-  if n.kind in nkCallKinds and n[0].kind == nkSym and fromCy(n[0].sym):
+proc preludeName(n: PNode): string =
+  ## The name of prelude.nim's proc that `n` calls, or "".
+  if n.kind in nkCallKinds and n[0].kind == nkSym and fromPrelude(n[0].sym):
     n[0].sym.name.s
   else: ""
 
 proc pyValue(e: var Emitter; n: PNode): string =
   ## An argument as an object: `toPy(x)` and `pyArg(x)` are `x`.
   var a = unwrapArg(n)
-  while cyName(a) in ["toPy", "pyArg"] and a.len == 2: a = unwrapArg(a[1])
+  while preludeName(a) in ["toPy", "pyArg"] and a.len == 2: a = unwrapArg(a[1])
   e.obj(a)
 
 proc typeOfArg(e: var Emitter; n: PNode): PNode =
@@ -3258,15 +3258,15 @@ proc typeOfArg(e: var Emitter; n: PNode): PNode =
   ## no import of its own named `type`), else nil.
   var n = n
   while n.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and n.len == 2: n = n[1]
-  if cyName(n) != "pyCall" or n.len != 3: return nil
+  if preludeName(n) != "pyCall" or n.len != 3: return nil
   var f = n[1]
   while f.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv, nkHiddenCallConv} and
       f.len == 2: f = f[1]
-  if cyName(f) != "pyBuiltin" or f[1].kind notin {nkStrLit .. nkTripleStrLit} or
+  if preludeName(f) != "pyBuiltin" or f[1].kind notin {nkStrLit .. nkTripleStrLit} or
       f[1].strVal != "type": return nil
   if e.fn.sym != nil and (e.sourceLine(e.fn.sym.info), "type") in e.importedIn: return nil
   let items = bracketItems(n[2])
-  if items.len == 1 and cyName(items[0]) == "pyArg": items[0][1] else: nil
+  if items.len == 1 and preludeName(items[0]) == "pyArg": items[0][1] else: nil
 
 proc builtinObj(e: var Emitter; name: string; n: PNode): string =
   ## Python's builtin `name`, as `builtins.name`, which the translator
@@ -3295,7 +3295,7 @@ proc cNumber(t: PType): int =
 
 proc chosen(n: PNode): bool =
   ## Whether `n` is what a `when` chose, a statement list of empties and
-  ## its value (cy.nim's `C(x)`: a conversion, or the class's call).
+  ## its value (prelude.nim's `C(x)`: a conversion, or the class's call).
   if n.kind != nkStmtListExpr or n.len == 0: return false
   for i in 0 ..< n.len - 1:
     if n[i].kind != nkEmpty: return false
@@ -3307,7 +3307,7 @@ proc peeled(n: PNode): PNode =
   while result.kind in {nkHiddenSubConv, nkHiddenStdConv} and result.len == 2 and
       isPy(result.typ) and isPy(result[1].typ) or
       chosen(result):
-    # (and of what a `when` chose: cy.nim's `C(x)`, a conversion or a call)
+    # (and of what a `when` chose: prelude.nim's `C(x)`, a conversion or a call)
     result = result[^1]
 
 proc floatArg(n: PNode): PNode =
@@ -3317,9 +3317,9 @@ proc floatArg(n: PNode): PNode =
   if n.kind in nkCallKinds and n.len == 3 and n[0].kind == nkSym and
       n[0].sym.name.s == "pyMadeBy" and
       typeToString(n.typ.skipTypes({tyAlias, tyGenericInst})) == "PyFloat" and
-      cyName(n[2]) == "pyCall":
+      preludeName(n[2]) == "pyCall":
     let items = bracketItems(n[2][2])
-    if items.len == 1 and cyName(items[0]) == "pyArg" and
+    if items.len == 1 and preludeName(items[0]) == "pyArg" and
         cNumber(unwrapArg(items[0][1]).typ) > 0:
       return unwrapArg(items[0][1])
 
@@ -3356,7 +3356,7 @@ proc floatOf(e: var Emitter; n: PNode): string =
   e.ln result & " = " & a & op & b & ";"
 
 proc capiCall(e: var Emitter; n: PNode; s: PSym; pattern: string): string =
-  ## A call of one of cy.nim's procs that says its C (`{.capi: ...}`).
+  ## A call of one of prelude.nim's procs that says its C (`{.capi: ...}`).
   var pattern = pattern
   if pattern == "__ntc_nim_new(#1)" and n.len == 2:
     # (`new(C)` of a class of this module's: its tp_new, called at once)
@@ -3371,7 +3371,7 @@ proc capiCall(e: var Emitter; n: PNode; s: PSym; pattern: string): string =
     # Cython's of a typed one)
     var d = n[1]
     while d.kind in {nkHiddenSubConv, nkHiddenStdConv, nkConv, nkHiddenCallConv} and
-        d.len == 2: d = d[1]   # (and cy.nim's `toPy` of a `str`)
+        d.len == 2: d = d[1]   # (and prelude.nim's `toPy` of a `str`)
     let lit = e.constSet(d)
     case strAsPy(d.typ)
     of "dict": pattern = "PyDict_Contains(#1, #2)"
@@ -3381,7 +3381,7 @@ proc capiCall(e: var Emitter; n: PNode; s: PSym; pattern: string): string =
     of "str": pattern = "__ntc_str_contains(#1, #2)"
     else: discard
   if s.name.s == "mod" and n.len == 3 and pattern == "PyNumber_Remainder(#1, #2)":
-    # (of two C floats, which cy.nim's converter made objects: Nim's `mod`,
+    # (of two C floats, which prelude.nim's converter made objects: Nim's `mod`,
     # C's `fmod`, whose sign is the dividend's)
     var (a, b) = (n[1], n[2])
     while a.kind in {nkHiddenCallConv, nkHiddenStdConv, nkHiddenSubConv} and a.len == 2: a = a[1]
@@ -3480,7 +3480,7 @@ proc dynArgs(e: var Emitter; n: PNode; bytesLits = false): seq[DynArg] =
     if lit != nil: e.konst('b', bytesOf(lit)) else: e.obj(x)
   for a in bracketItems(n):
     let c = unwrapArg(a)
-    case cyName(c)
+    case preludeName(c)
     of "pyArg": result.add DynArg(kind: 'p', value: e.value(c[1]))
     of "pyKwArg":
       result.add DynArg(kind: 'k', name: c[1].strVal, value: e.value(c[2]))
@@ -3613,7 +3613,7 @@ proc classMethodCall(e: var Emitter; n: PNode; c: ClassInfo): string =
   let params = impl.typ.n
   if items.len != params.len - 1: return ""
   for it in items:
-    if cyName(it) != "pyArg": return ""   # (a keyword's, `*args`)
+    if preludeName(it) != "pyArg": return ""   # (a keyword's, `*args`)
   var args: seq[string]
   for j, it in items:
     let a = unwrapArg(it[1])
@@ -3646,7 +3646,7 @@ proc knownMethod(e: var Emitter; recv: PNode; o, name: string; items: seq[PNode]
   var nodes: seq[PNode]
   for it in items:
     let c = unwrapArg(it)
-    nodes.add(if cyName(c) == "pyArg": unwrapArg(c[1]) else: c)
+    nodes.add(if preludeName(c) == "pyArg": unwrapArg(c[1]) else: c)
   proc isStr(i: int): bool = strAsPy(nodes[i].typ) == "str"
   proc lit(i: int): string =
     (if nodes[i].kind in {nkStrLit .. nkTripleStrLit}: "1" else: "0")
@@ -3704,7 +3704,7 @@ proc newCall(e: var Emitter; n: PNode; c: ClassInfo): string =
   let items = bracketItems(n[3])
   if items.len == 0: return ""
   for it in items:
-    if cyName(it) != "pyArg": return ""   # (a keyword's, `*args`)
+    if preludeName(it) != "pyArg": return ""   # (a keyword's, `*args`)
   if e.classValue(unwrapArg(items[0][1]).typ) != c: return ""
   let t = e.obj(n[1])
   var rest: seq[string]
@@ -3845,7 +3845,7 @@ proc format(e: var Emitter; n: PNode): string =
       lit.add ch
       i += 2
     elif ch == '{':
-      # (as cy.nim's `fstring` reads it)
+      # (as prelude.nim's `fstring` reads it)
       var depth = 0
       var stop, close = -1
       var quote = '\0'
@@ -3885,7 +3885,7 @@ proc format(e: var Emitter; n: PNode): string =
       let outer = e.fmtText
       e.fmtText = expr   # (what `dotBefore` and `parenAfter` read in it)
       var a = unwrapArg(parts[k])
-      while cyName(a) in ["toPy", "pyArg"] and a.len == 2: a = unwrapArg(a[1])
+      while preludeName(a) in ["toPy", "pyArg"] and a.len == 2: a = unwrapArg(a[1])
       let ik = if isPy(a.typ): tyNone
                else: a.typ.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind
       if ik in {tyInt .. tyInt64, tyUInt .. tyUInt64} and conv in ["0", "'s'"] and
@@ -3975,7 +3975,7 @@ proc bytesAt(e: var Emitter; n: PNode): string =
   var n = n
   while n.kind in {nkHiddenStdConv, nkHiddenSubConv} and n.len == 2: n = n[1]
   if n.kind notin nkCallKinds or n.len != 3 or n[0].kind != nkSym or
-      n[0].sym.name.s != "[]" or not fromCy(n[0].sym) or builtinOf(n[1].typ) != "bytes":
+      n[0].sym.name.s != "[]" or not fromPrelude(n[0].sym) or builtinOf(n[1].typ) != "bytes":
     return ""
   let i = e.itemIndex(n[2])
   if i.len == 0: return ""
@@ -4070,7 +4070,7 @@ proc cMember(e: var Emitter; n: PNode): string =
   "(" & conds.join(" || ") & ")"
 
 proc cRange(e: var Emitter; key: PNode): (string, string)
-proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
+proc preludeCall(e: var Emitter; n: PNode; s: PSym): string =
   template arg(i: int): string = e.expr(n[i])
   if s.name.s == "pyCpuEndian" and n.len == 1:
     # `cpuEndian`: Nim's own `const` would fold to the translating host's
@@ -4112,7 +4112,7 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     return ""
   if n.len >= 2 and builtinOf(n[1].typ) == "str" and
       s.name.s in ["high", "[]", "cmp", "contains"]:
-    # (cy.nim's of a `PyStr`: Python's, as the translator writes them)
+    # (prelude.nim's of a `PyStr`: Python's, as the translator writes them)
     case s.name.s
     of "high":
       let t = e.cVar("Py_ssize_t")
@@ -4311,11 +4311,11 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     # `C(args)`, `C.name(args)`, `C.name`, `C[key]`: Python's, of the class
     # (an empty builtin made at once), taken for a `C`
     let v = n[2]
-    if s.name.s == "pyMadeBy" and cyName(v) == "pyCall":
+    if s.name.s == "pyMadeBy" and preludeName(v) == "pyCall":
       # (`bool(x)`, `int(x)`, `float(x)` of a C number: made of it at once,
       # as Cython makes them; `int` of a float is Python's, which raises)
       let items = bracketItems(v[2])
-      if items.len == 1 and cyName(items[0]) == "pyArg":
+      if items.len == 1 and preludeName(items[0]) == "pyArg":
         let x = unwrapArg(items[0][1])
         let k = if x.typ == nil or isPy(x.typ): tyNone
                 else: x.typ.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind
@@ -4335,14 +4335,14 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
           # (`list(o)`, `tuple(o)`, `set(o)` of an object: C's, as Cython's)
           let tn = typeToString(n.typ.skipTypes({tyAlias, tyGenericInst}))
           if k == tyNone and v[1].kind == nkSym and v[1].sym.name.s == tn & "PyClass" and
-              fromCy(v[1].sym):
+              fromPrelude(v[1].sym):
             let f = case tn
                     of "PyList": "PySequence_List("
                     of "PyTuple": "PySequence_Tuple("
                     else: "PySet_New("
             return e.objTmp(f & e.pyValue(items[0][1]) & ")", n)
         else: discard
-    if cyName(v) == "pyCall" and builtinOf(n.typ).len > 0 and
+    if preludeName(v) == "pyCall" and builtinOf(n.typ).len > 0 and
         bracketItems(v[2]).len == 0:
       return e.made(n)
     e.expr(v)
@@ -4405,11 +4405,11 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
       e.ln r & " = PyObject_SetItem(" & e.obj(n[1]) & ", " & key & ", " & e.obj(n[^1]) & ");"
       e.chk(r & " < 0", n)
       return ""
-    e.fail(n, "cy.nim's `[]=` of a `" & typeToString(n[1].typ) & "` has no C yet")
+    e.fail(n, "prelude.nim's `[]=` of a `" & typeToString(n[1].typ) & "` has no C yet")
   of "not":
     if n.len == 2 and not isPy(n[1].typ):
       return e.castTo(n.typ, "~" & e.expr(n[1]), n)   # (`flags and not FLAG`)
-    e.fail(n, "cy.nim's `not` has no C yet")
+    e.fail(n, "prelude.nim's `not` has no C yet")
   of "pyOr", "pyAnd":
     # (Python's value-giving `a or b or ...`, and `and`)
     let isOr = s.name.s == "pyOr"
@@ -4455,7 +4455,7 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     e.expr(n[1])
   of "or", "and":
     # (Python's `a or b`: `a` if it is true, else `b`, which runs only then)
-    if n.len != 3: e.fail(n, "cy.nim's `" & s.name.s & "` has no C yet")
+    if n.len != 3: e.fail(n, "prelude.nim's `" & s.name.s & "` has no C yet")
     let isOr = s.name.s == "or"
     const bits = {tyInt .. tyInt64, tyUInt .. tyUInt64, tyEnum}
     if n[1].typ.skipTypes(abstractRange).kind in bits and
@@ -4559,7 +4559,7 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     if typeArg != nil:
       # (`type(x)`: x's type, at once, as Cython takes it)
       return e.objTmp("Py_NewRef((PyObject *)Py_TYPE(" & e.pyValue(typeArg) & "))", n)
-    if f.kind == nkSym and f.sym.name.s == "=name" and fromCy(f.sym):
+    if f.kind == nkSym and f.sym.name.s == "=name" and fromPrelude(f.sym):
       # (`` x.`=name` ``, which Nim reads as a call: `x.__name__`)
       let args = e.dynArgs(n[2])
       if args.len != 1: e.fail(n, "`=name` of other than one object")
@@ -4626,7 +4626,7 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
       let r = e.objTmp("PyObject_GetItem(" & e.obj(n[1]) & ", " & key & ")", n)
       if isPy(n.typ): return r
       return e.unboxed(n.typ, r, n)   # (`bytes[i]`: an int)
-    e.fail(n, "cy.nim's `[]` of a `" & typeToString(n[1].typ) & "` has no C yet")
+    e.fail(n, "prelude.nim's `[]` of a `" & typeToString(n[1].typ) & "` has no C yet")
   of "+=", "-=", "*=", "/=", "&=":
     if not isPy(n[1].typ):
       # (C's: of a pointer, `p += n`, or a number)
@@ -4679,7 +4679,7 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
     if s.name.s == "div": return "((size_t)" & arg(1) & " / (size_t)" & arg(2) & ")"
     if s.name.s == "mod": return "((size_t)" & arg(1) & " % (size_t)" & arg(2) & ")"
     if s.name.s notin ["*", "+", "-"]:
-      e.fail(n, "cy.nim's `" & s.name.s & "` (" & typeToString(s.typ) & ") has no C yet")
+      e.fail(n, "prelude.nim's `" & s.name.s & "` (" & typeToString(s.typ) & ") has no C yet")
     if n.len == 2:
       # (unary: Python's of an object, else C's)
       if isPy(n[1].typ):
@@ -4691,7 +4691,7 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
   else:
     if n.len >= 2 and isPy(n[1].typ) and s.typ.n != nil and s.typ.n.len >= 2 and
         s.typ.n[1].kind == nkSym and s.typ.n[1].sym.name.s == "self":
-      # (a method of a class of Python's library that cy.nim declares:
+      # (a method of a class of Python's library that prelude.nim declares:
       # Python's, by its name)
       var args = @[e.obj(n[1]), e.konst('n', s.name.s)]
       for i in 2 ..< n.len: args.add e.obj(n[i])
@@ -4699,7 +4699,7 @@ proc cyCall(e: var Emitter; n: PNode; s: PSym): string =
       if n.typ == nil or n.typ.isVoid: return ""
       if isPy(n.typ): return r
       return e.unboxed(n.typ, r, n)
-    e.fail(n, "cy.nim's `" & s.name.s & "` (" & typeToString(s.typ) & ") has no C yet")
+    e.fail(n, "prelude.nim's `" & s.name.s & "` (" & typeToString(s.typ) & ") has no C yet")
 
 proc callArgs(e: var Emitter; n: PNode): string =
   var args: seq[string]
@@ -4733,7 +4733,7 @@ proc callArgs(e: var Emitter; n: PNode): string =
   args.join(", ")
 
 proc convert(e: var Emitter; src: PNode; to: PType; n: PNode): string =
-  ## A value as another type, as cy.nim's converters say: an object checked
+  ## A value as another type, as prelude.nim's converters say: an object checked
   ## for the builtin it is taken for, a C value boxed, an object converted
   ## to C, or C's own conversion.
   let (fromPy, toPy) = (isPy(src.typ), isPy(to))
@@ -4764,7 +4764,7 @@ proc convert(e: var Emitter; src: PNode; to: PType; n: PNode): string =
     if b.len > 0: e.castTo(to, b, n)   # (`int(b[i])`: the byte, C's)
     else: e.unboxed(to, e.expr(src), n)
   elif isNStr(src.typ):
-    # (cy.nim's of a Nim string: `if s:`, whether it has a byte; `char *`,
+    # (prelude.nim's of a Nim string: `if s:`, whether it has a byte; `char *`,
     # its bytes, NUL after them)
     let c = e.expr(src)
     if to.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind == tyBool:
@@ -5310,8 +5310,8 @@ proc exprRaw(e: var Emitter; n: PNode): string =
         if s.owner == nil or s.owner.kind != skModule:
           e.fail(n, "a {.global.} variable of a proc is not done yet")
         let home = e.homeFile(s)
-        if fromCy(s):
-          # (one of cy.nim's names for Python's own values)
+        if fromPrelude(s):
+          # (one of prelude.nim's names for Python's own values)
           case s.name.s
           of "NotImplemented": return "Py_NotImplemented"
           of "Ellipsis": return "Py_Ellipsis"
@@ -5404,16 +5404,16 @@ proc exprRaw(e: var Emitter; n: PNode): string =
       return e.closureCall(n)
     let s = n[0].sym
     if s.magic != mNone: return e.magicCall(n, s.magic)
-    if fromCy(s) and s.kind != skConverter:
+    if fromPrelude(s) and s.kind != skConverter:
       if isNStr(n.typ) and n.typ.kind != tyVar and e.run.pyStrType != nil:
-        # (cy.nim's of a Nim string, which it gives as Python's str: as
+        # (prelude.nim's of a Nim string, which it gives as Python's str: as
         # though of a `PyStr`; see `objMade`)
         let t = n.typ
         n.typ = e.run.pyStrType
-        try: result = e.cyCall(n, s)
+        try: result = e.preludeCall(n, s)
         finally: n.typ = t
         return
-      return e.cyCall(n, s)
+      return e.preludeCall(n, s)
     if s.id in e.twinOf:
       # (a generator's maker, where no loop calls it: its object)
       return e.objTmp(e.procName(e.twinOf[s.id]) & "(" & e.callArgs(n) & ")", n)
@@ -5446,7 +5446,7 @@ proc exprRaw(e: var Emitter; n: PNode): string =
       return e.dynCall("", o, attrName(s.name.s), args, n)
     if s.kind == skConverter:
       if n.len != 2: e.fail(n, "a converter of " & $(n.len - 1) & " arguments")
-      if s.name.s == "litBytes" and fromCy(s):
+      if s.name.s == "litBytes" and fromPrelude(s):
         # (a string literal where bytes are expected: its bytes, a constant)
         let lit = strLitOf(n[1])
         if lit == nil: e.fail(n, "bytes of no literal")
@@ -5883,7 +5883,7 @@ proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
     e.ln e.hoist(e.decl(s.typ, name, n), "NULL")
     e.bindView(s, viewSource(value), n)
     return
-  if value != nil and cyName(value) == "pyUnpack" and t.kind == tyTuple:
+  if value != nil and preludeName(value) == "pyUnpack" and t.kind == tyTuple:
     # (`let (a, b) = obj`, which Nim reads from a tuple: Python's unpacking,
     # of exactly as many items, each held by the tuple to the end)
     let k = t.kidsLen
@@ -6048,12 +6048,12 @@ proc replacedNext(e: Emitter; value: PNode): bool =
     fresh(next[1])
 
 proc isByteArray(t: PType): bool =
-  ## Whether `t` is cy.nim's `bytearray`, a value as a list is.
+  ## Whether `t` is prelude.nim's `bytearray`, a value as a list is.
   t != nil and typeToString(t.skipTypes({tyVar, tyLent, tySink, tyAlias})) in
     ["PyByteArray", "Bytearray"]
 
 proc byteArrayOf(n: PNode): PNode =
-  ## The bytearray that `n`, a `ptr cchar` cy.nim's converter made of one,
+  ## The bytearray that `n`, a `ptr cchar` prelude.nim's converter made of one,
   ## points into; else nil.
   var x = n
   while x.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and x.len == 2: x = x[1]
@@ -6098,7 +6098,7 @@ proc onlyRead(e: Emitter; s: PSym): bool =
       if i < 0: ok = false; return
       let p = path[i]
       let f = callee(p)
-      if f == "[]" and fromCy(p[0].sym):
+      if f == "[]" and fromPrelude(p[0].sym):
         # (an item, read as a value)
         var j = i - 1
         up(path, j)
@@ -6164,9 +6164,9 @@ proc needsCopy(e: Emitter; value: PNode; dest: PType): bool =
     if e.sharedList(value, v): return false
   of nkDotExpr, nkBracketExpr, nkCheckedFieldExpr: discard
   of nkCallKinds:
-    # (an item of a list of lists, cy.nim's `[]`: Nim's `lent`, as the
+    # (an item of a list of lists, prelude.nim's `[]`: Nim's `lent`, as the
     # translator copies it)
-    if v[0].kind == nkSym and fromCy(v[0].sym) and v[0].sym.name.s == "[]": discard
+    if v[0].kind == nkSym and fromPrelude(v[0].sym) and v[0].sym.name.s == "[]": discard
     elif v[0].kind != nkSym or v[0].sym.typ == nil or
         v[0].sym.typ.returnType == nil or
         v[0].sym.typ.returnType.kind != tyLent:
@@ -6235,7 +6235,7 @@ proc assignInto(e: var Emitter; dst: string; t: PType; src: PNode) =
     dec e.fn.ind
     e.ln "}"
   of nkHiddenCallConv:
-    if isPy(t) and src.len == 2 and src[0].kind == nkSym and fromCy(src[0].sym) and
+    if isPy(t) and src.len == 2 and src[0].kind == nkSym and fromPrelude(src[0].sym) and
         src[0].sym.name.s == "toPyStr" and
         src[1].kind in {nkIfExpr, nkIfStmt, nkCaseStmt, nkStmtListExpr, nkBlockExpr}:
       # (a `string` made by statements, where a `PyStr` is expected: each
@@ -6911,7 +6911,7 @@ proc inlineYield(e: var Emitter; n: PNode) =
 
 proc forStmt(e: var Emitter; n: PNode) =
   ## A `for` over system's iterators of numbers and of an array's items, or
-  ## over a Python object (`items`, `pairs` and cy.nim's `pyEach` of one:
+  ## over a Python object (`items`, `pairs` and prelude.nim's `pyEach` of one:
   ## each item, unpacked into the names).
   block:
     let call = n[^2]
@@ -6937,7 +6937,7 @@ proc forStmt(e: var Emitter; n: PNode) =
       return
     if vars.len == n.len - 2 and call.kind in nkCallKinds and call[0].kind == nkSym and
         call[0].sym.kind == skIterator and not call[0].sym.hasPragma(["def"]) and
-        not fromCy(call[0].sym) and not fromSystem(call[0].sym) and
+        not fromPrelude(call[0].sym) and not fromSystem(call[0].sym) and
         call[0].sym.ast != nil and e.homeFile(call[0].sym) == e.ownFile and
         call[0].sym.owner != nil and call[0].sym.owner.kind == skModule and
         call[0].sym.owner.name.s != "nimext_shared" and
@@ -6947,13 +6947,13 @@ proc forStmt(e: var Emitter; n: PNode) =
       e.pyLoop(call, vars, n[^1], n, g)
       return
     if vars.len == 1 and n.len == 3 and call.kind in nkCallKinds and call.len == 2 and
-        call[0].kind == nkSym and call[0].sym.name.s == "items" and fromCy(call[0].sym):
+        call[0].kind == nkSym and call[0].sym.name.s == "items" and fromPrelude(call[0].sym):
       # (`for v in d.values()` and `for k in d.keys()` of a dict: by
       # PyDict_Next, as Cython walks one, with no list made)
       var part = call[1]
       while part.kind in {nkHiddenStdConv, nkHiddenSubConv} and part.len == 2: part = part[1]
       if part.kind in nkCallKinds and part.len == 2 and part[0].kind == nkSym and
-          part[0].sym.name.s in ["values", "keys"] and fromCy(part[0].sym):
+          part[0].sym.name.s in ["values", "keys"] and fromPrelude(part[0].sym):
         var d = part[1]
         while d.kind in {nkHiddenStdConv, nkHiddenSubConv} and d.len == 2: d = d[1]
         if builtinOf(d.typ) == "dict":
@@ -6962,11 +6962,11 @@ proc forStmt(e: var Emitter; n: PNode) =
     if vars.len == n.len - 2 and call.kind in nkCallKinds and call.len == 2 and
         call[0].kind == nkSym and isPy(call[1].typ) and
         call[0].sym.name.s in ["items", "mitems", "pairs", "pyEach"] and
-        (fromCy(call[0].sym) or e.homeFile(call[0].sym) != e.ownFile or
+        (fromPrelude(call[0].sym) or e.homeFile(call[0].sym) != e.ownFile or
          call[0].sym.name.s == "items" and e.methodClass(call[0].sym) != nil):
       var src = call[1]
       while src.kind in {nkHiddenStdConv, nkHiddenSubConv} and src.len == 2: src = src[1]
-      if vars.len == 2 and (fromCy(call[0].sym) or e.homeFile(call[0].sym) != e.ownFile) and
+      if vars.len == 2 and (fromPrelude(call[0].sym) or e.homeFile(call[0].sym) != e.ownFile) and
           call[0].sym.name.s == "pairs":
         # (`for a, b in x`, as the translator writes it: a dict's `items()`,
         # a list's or tuple's `enumerate`, or else each item unpacked)
@@ -7010,7 +7010,7 @@ proc forStmt(e: var Emitter; n: PNode) =
   if n.len == 4 and n[0].kind == nkSym and n[1].kind == nkSym and
       n[2].kind in nkCallKinds and n[2][0].kind == nkSym and
       n[2][0].sym.name.s in ["pairs", "mpairs"] and
-      (fromCy(n[2][0].sym) or e.homeFile(n[2][0].sym) != e.ownFile):
+      (fromPrelude(n[2][0].sym) or e.homeFile(n[2][0].sym) != e.ownFile):
     e.pairsLoop(n)
     return
   if n.len != 3 or n[0].kind != nkSym: e.fail(n, "a `for` of several variables is not done yet")
@@ -7028,7 +7028,7 @@ proc forStmt(e: var Emitter; n: PNode) =
     let g = e.dynCall("", e.obj(call[1]), attrName(it.name.s), args, n)
     e.pyLoop(call, @[v], n[2], n, g)
     return
-  if it.kind == skIterator and not fromCy(it) and it.hasPragma(["def"]) and
+  if it.kind == skIterator and not fromPrelude(it) and it.hasPragma(["def"]) and
       e.homeFile(it) != e.ownFile:
     # (another module's generator: called as Python's, a method of its first
     # argument's, or its module's)
@@ -7045,7 +7045,7 @@ proc forStmt(e: var Emitter; n: PNode) =
           ", " & e.konst('n', attrName(it.name.s)) & ")", n), "", "", args, n)
     e.pyLoop(call, @[v], n[2], n, g)
     return
-  if it.kind == skIterator and not fromCy(it) and it.hasPragma(["def"]):
+  if it.kind == skIterator and not fromPrelude(it) and it.hasPragma(["def"]):
     # (a generator of the module's: its object, iterated as Python's)
     let g = e.objTmp(e.procName(it) & "(" & e.callArgs(call) & ")", n)
     e.pyLoop(call, @[v], n[2], n, g)
@@ -7105,7 +7105,7 @@ proc forStmt(e: var Emitter; n: PNode) =
     e.ln "}"
     return
   of "range":
-    if not fromCy(it): e.fail(n, "a `for` over `range` is not done yet")
+    if not fromPrelude(it): e.fail(n, "a `for` over `range` is not done yet")
     # Python's: up to `stop`, or down to it by a step below zero
     let (a, b) = if call.len == 2: ("0", e.expr(call[1]))
                  else: (e.expr(call[1]), e.expr(call[2]))
@@ -7261,7 +7261,7 @@ proc finallyStmt(e: var Emitter; n: PNode) =
 
 proc isCaughtAs(t: PType): bool =
   ## `PyCaughtAs[n]`: an `except` of classes of Python's (see `pyCaught`
-  ## in cy.nim), whose body starts with them.
+  ## in prelude.nim), whose body starts with them.
   let s = if t == nil: nil else: t.skipTypes({tyTypeDesc, tyAlias})
   s != nil and s.kind == tyGenericInst and s.genericHead.sym != nil and
     s.genericHead.sym.name.s == "PyCaughtAs"
@@ -7276,7 +7276,7 @@ proc caughtClasses(body: PNode): seq[PNode] =
           nkCommentStmt}: break
       result.add r
   of nkCall, nkCommand:
-    if cyName(body) == "pyCatchClass": result.add body[1]
+    if preludeName(body) == "pyCatchClass": result.add body[1]
   else: discard
 
 proc caughtClass(e: var Emitter; c: PNode): string =
@@ -7369,7 +7369,7 @@ proc raiseStmt(e: var Emitter; n: PNode) =
     return
   var x = unwrapArg(n[0])
   var cause = "NULL"
-  if cyName(x) == "pyFrom":
+  if preludeName(x) == "pyFrom":
     cause = e.obj(x[2])
     x = unwrapArg(x[1])
   proc raiseNew(e: var Emitter; cls: string; vals: seq[string]) =
@@ -7382,7 +7382,7 @@ proc raiseStmt(e: var Emitter; n: PNode) =
       e.ln "{ PyObject *" & v & "[] = {" & vals.join(", ") & "};"
       e.ln "  __ntc_raise_new(" & cls & ", " & v & ", " & $vals.len & ", " & cause & "); }"
       e.ln e.failGoto(n)
-  case cyName(x)
+  case preludeName(x)
   of "pyNew":
     let cls = e.excClass(x[1].typ, x[1])
     var vals: seq[string]
@@ -7406,7 +7406,7 @@ proc raiseStmt(e: var Emitter; n: PNode) =
           vals.add e.obj(c[i][1])
       e.raiseNew(cls, vals)
       return
-  let inst = if cyName(x) == "pyThrown": e.obj(x[1]) else: e.obj(x)
+  let inst = if preludeName(x) == "pyThrown": e.obj(x[1]) else: e.obj(x)
   e.ln "__ntc_raise(" & inst & ", " & cause & "); " & e.failGoto(n)
 
 proc withStmt(e: var Emitter; mgr: PNode; name: PSym; body: seq[PNode];
@@ -7505,19 +7505,19 @@ proc criticalSection(e: var Emitter; held: PNode; body: seq[PNode]; n: PNode) =
 
 proc entered(n: PNode): (PNode, PSym) =
   ## `pyEnter(mgr)`, or `var name = pyEnter(mgr)`: the start of a `with`
-  ## (see `with` in cy.nim), its manager and name.
-  if cyName(n) == "pyEnter": return (n[1], nil)
+  ## (see `with` in prelude.nim), its manager and name.
+  if preludeName(n) == "pyEnter": return (n[1], nil)
   if n.kind in {nkVarSection, nkLetSection} and n.len == 1 and
       n[0].kind == nkIdentDefs and n[0].len == 3 and n[0][0].kind == nkSym and
-      cyName(n[0][2]) == "pyEnter":
+      preludeName(n[0][2]) == "pyEnter":
     return (n[0][2][1], n[0][0].sym)
   (nil, nil)
 
 proc gilSaved(n: PNode): PSym =
   ## `let state = pySaveThread()` or `pyGilEnsure()`, as `releaseGil` and
-  ## `acquireGil` start (see cy.nim): the state, or nil.
+  ## `acquireGil` start (see prelude.nim): the state, or nil.
   if n.kind == nkLetSection and n.len == 1 and n[0].kind == nkIdentDefs and
-      n[0][0].kind == nkSym and cyName(n[0][2]) in ["pySaveThread", "pyGilEnsure"]:
+      n[0][0].kind == nkSym and preludeName(n[0][2]) in ["pySaveThread", "pyGilEnsure"]:
     return n[0][0].sym
   nil
 
@@ -7549,7 +7549,7 @@ proc withPython(n: PNode; released = false): PNode =
     if n.kind == nkRaiseStmt: return nil
     let x = unboxedReturn(n)
     if x != nil: return withPython(x, released)
-  if isLiteral(n) or cyName(n) == "pyCast": return nil   # (C's, or no reference)
+  if isLiteral(n) or preludeName(n) == "pyCast": return nil   # (C's, or no reference)
   case n.kind
   of nkProcDef, nkFuncDef, nkLambda, nkIteratorDef, nkTemplateDef,
      nkMacroDef, nkConverterDef, nkType, nkTypeSection, nkPragma: return nil
@@ -7557,10 +7557,10 @@ proc withPython(n: PNode; released = false): PNode =
     var i = 0
     while i < n.len:
       let state = gilSaved(n[i])
-      if state != nil and cyName(n[i][0][2]) == "pyGilEnsure":
+      if state != nil and preludeName(n[i][0][2]) == "pyGilEnsure":
         # (the GIL taken: what is up to its release, Python's)
         inc i
-        while i < n.len and not (cyName(n[i]) == "pyGilRelease" and
+        while i < n.len and not (preludeName(n[i]) == "pyGilRelease" and
             n[i][1].kind == nkSym and n[i][1].sym.id == state.id):
           inc i
         inc i
@@ -7592,7 +7592,7 @@ proc gilRegion(e: var Emitter; save: PNode; body: seq[PNode]; restore: PNode) =
   ## leaves it (the error, the thread's own, goes on), and as `return`,
   ## `break` or `continue` do (see `leave`). Its statements are the
   ## enclosing block's, as Cython's `with nogil:` makes none of its own.
-  let released = cyName(restore) == "pyRestoreThread"
+  let released = preludeName(restore) == "pyRestoreThread"
   if released:
     for b in body:
       let p = withPython(b, released = true)
@@ -7630,7 +7630,7 @@ proc releasedGil(e: Emitter): int =
   ## The innermost of `unwind`, if it is `releaseGil:`'s (the GIL given
   ## back, and not taken again inside), or -1.
   if e.fn.unwind.len > 0 and e.fn.unwind[^1].kind == uFinally and
-      cyName(e.fn.unwind[^1].body) == "pyRestoreThread":
+      preludeName(e.fn.unwind[^1].body) == "pyRestoreThread":
     return e.fn.unwind.high
   -1
 
@@ -7643,7 +7643,7 @@ proc stmtList(e: var Emitter; n: PNode) =
     let state = gilSaved(n[i])
     if state != nil:
       var j = i + 1
-      while j < n.len and not (cyName(n[j]) in ["pyRestoreThread", "pyGilRelease"] and
+      while j < n.len and not (preludeName(n[j]) in ["pyRestoreThread", "pyGilRelease"] and
           n[j][1].kind == nkSym and n[j][1].sym.id == state.id):
         inc j
       if j == n.len: e.fail(n[i], "the GIL's state saved, and not restored")
@@ -7652,7 +7652,7 @@ proc stmtList(e: var Emitter; n: PNode) =
       continue
     let (mgr, name) = entered(n[i])
     if n[i].kind == nkLetSection and n[i].len == 1 and n[i][0].kind == nkIdentDefs and
-        n[i][0][0].kind == nkSym and cyName(n[i][0][2]) == "pyCriticalSection":
+        n[i][0][0].kind == nkSym and preludeName(n[i][0][2]) == "pyCriticalSection":
       # (`with cython.critical_section(x)`'s manager: the lock, which the
       # `with` takes; see `criticalSection`)
       e.critical[n[i][0][0].sym.id] = n[i][0][2][1]
@@ -7663,7 +7663,7 @@ proc stmtList(e: var Emitter; n: PNode) =
       inc i
       continue
     var j = i + 1
-    while j < n.len and not (cyName(n[j]) == "pyWithEnd" and
+    while j < n.len and not (preludeName(n[j]) == "pyWithEnd" and
         n[j][1].kind == nkSym and mgr.kind == nkSym and
         n[j][1].sym.id == mgr.sym.id):
       inc j
@@ -7706,7 +7706,7 @@ proc stmt(e: var Emitter; n: PNode) =
   if n.kind in {nkStmtList, nkStmtListExpr}:
     e.stmtList(n)
     return
-  if cyName(n) == "pyCatchClass": return   # (read by `tryStmt`)
+  if preludeName(n) == "pyCatchClass": return   # (read by `tryStmt`)
   let outer = e.fn.stmtLine
   if toFullPath(e.conf, n.info.fileIndex) in e.lines: e.fn.stmtLine = e.srcLine(n.info)
   e.push
@@ -7730,7 +7730,7 @@ proc stmt0(e: var Emitter; n: PNode) =
   of nkLetSection, nkVarSection:
     for d in n:
       if d.kind == nkCommentStmt: continue
-      if d.kind == nkVarTuple and cyName(d[^1]) == "pyUnpack":
+      if d.kind == nkVarTuple and preludeName(d[^1]) == "pyUnpack":
         # `let (a, b) = obj`: Python's unpacking, of exactly as many items
         let k = d.len - 2
         inc e.fn.tmps
@@ -8091,7 +8091,7 @@ proc loopsGenerator(e: Emitter; n: PNode): bool =
   if n.kind == nkForStmt:
     let call = n[^2]
     if call.kind in nkCallKinds and call[0].kind == nkSym and
-        call[0].sym.kind == skIterator and not fromCy(call[0].sym) and
+        call[0].sym.kind == skIterator and not fromPrelude(call[0].sym) and
         not fromSystem(call[0].sym) and call[0].sym.ast != nil and
         e.homeFile(call[0].sym) == e.ownFile:
       return true
@@ -9254,7 +9254,7 @@ proc findInstances(e: var Emitter; roots: seq[PNode]) =
     of nkSym:
       let s = n.sym
       let g = genericOf(s)
-      if g != nil and s.id notin seen and not fromCy(g) and
+      if g != nil and s.id notin seen and not fromPrelude(g) and
           (e.homeFile(g) in e.run.modules or e.libGeneric(g)) and
           stubOf(e.homeFile(g)).len == 0 and
           not (g.name.s == "contains" and g.typ.n.len == 3 and
@@ -9310,7 +9310,7 @@ proc findInstances(e: var Emitter; roots: seq[PNode]) =
       elif inst and s.kind in {skProc, skFunc, skVar, skLet} and g == nil and
           sfExported notin s.flags and sfImportc notin s.flags and
           (s.kind in {skProc, skFunc} or sfGlobal in s.flags) and
-          not fromCy(s) and e.homeFile(s) != e.ownFile and
+          not fromPrelude(s) and e.homeFile(s) != e.ownFile and
           e.homeFile(s) in e.run.modules:
         e.run.shared.incl s.id   # (another module's, which an instance uses)
     of nkTemplateDef, nkMacroDef: discard
@@ -9466,7 +9466,7 @@ proc finish*(e: var Emitter): string =
     if s.kind == skIterator and not s.hasPragma(["def"]) and s.ast != nil and
         s.ast.len > bodyPos and s.ast[bodyPos].kind != nkEmpty and
         not s.isGenericRoutine and s.ast[genericParamsPos].kind == nkEmpty and
-        not fromCy(s) and e.homeFile(s) == e.ownFile:
+        not fromPrelude(s) and e.homeFile(s) == e.ownFile:
       # (one of Nim's own iterators: a generator, as the translator makes it,
       # of what it yields as objects)
       let c = e.methodClass(s)

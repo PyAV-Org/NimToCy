@@ -1,4 +1,4 @@
-# Values that are never equal, which cy.nim's `==` turns down
+# Values that are never equal, which prelude.nim's `==` turns down
 type
   Color = enum
     RED

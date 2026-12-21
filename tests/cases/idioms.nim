@@ -9,7 +9,7 @@ from cpython/bytes import PyBytes_AsString
 from py/typing import Literal, get_args
 from py/numbers import Integral
 from py/decimal import Decimal
-import std/[strformat, math]   # (cy.nim's `&"..."`: Nim's strformat is not imported)
+import std/[strformat, math]   # (prelude.nim's `&"..."`: Nim's strformat is not imported)
 from std/strformat import fmt
 
 let Shade = Literal["dark", "light"]

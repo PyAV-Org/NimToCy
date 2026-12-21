@@ -4,7 +4,7 @@
 # Nim's own checker has already enforced `{.raises.}` where Nim sees an
 # exception: what a `raise` raises, what a proc or `method` declares or is
 # inferred to raise, a call through a proc type. What it can't see is
-# Python's: cy.nim's procs, which have no body, raise nothing to Nim, but
+# Python's: prelude.nim's procs, which have no body, raise nothing to Nim, but
 # what they do may raise any Python exception. A proc that lists what it
 # raises, and not `Exception`, must catch those: one of `{.raises: [].}`
 # would report them as unraisable (Cython's `noexcept`), and a caller,
@@ -172,7 +172,7 @@ proc pyArg(n: PNode): bool =
   isPy(n.typ) and t.kind notin {tyProc, tyNil}
 
 proc pyWhy(n: PNode; c: PSym): string =
-  ## What a call of cy.nim's proc `c` does that may raise, or "".
+  ## What a call of prelude.nim's proc `c` does that may raise, or "".
   # (`x of T`, a type test, raises nothing, as the translator had it)
   if noRaise(c) or c.name.s in quietCApi or c.name.s == "pyIsInstance":
     return ""
@@ -222,7 +222,7 @@ proc raiseWalk(e: Emitter; n: PNode; caught: bool; acc: var seq[RaiseEffect]) =
     # (`let (a, b) = x` of an object, which the checker unpacks: at the
     # `let`, where its copy of the line has the source's column)
     if not caught and n.len == 3 and n[2].kind in nkCallKinds and
-        cyName(n[2]) == "pyUnpack":
+        preludeName(n[2]) == "pyUnpack":
       acc.add RaiseEffect(node: n[0], why: "unpacking a Python value")
       for i in 1 ..< n[2].len: e.raiseWalk(n[2][i], caught, acc)
       return
@@ -234,7 +234,7 @@ proc raiseWalk(e: Emitter; n: PNode; caught: bool; acc: var seq[RaiseEffect]) =
   of nkCallKinds:
     if not caught and n[0].kind == nkSym:
       let c = n[0].sym
-      if fromCy(c):
+      if fromPrelude(c):
         let why = pyWhy(n, c)
         if why.len > 0: acc.add RaiseEffect(node: n, why: why)
       elif pragmaArg(c, "raises") != nil or c.kind == skMethod:

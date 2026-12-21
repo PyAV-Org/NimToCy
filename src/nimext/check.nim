@@ -1,5 +1,5 @@
 ## `nimext --check`: run the real Nim checker (`nim check`) on nimext
-## source, with `cy.nim` imported implicitly so Python types, nimext pragmas
+## source, with `prelude.nim` imported implicitly so Python types, nimext pragmas
 ## and GIL blocks are understood.
 ##
 ## All the files of a run are checked by one `nim check`, of a module that
@@ -19,9 +19,9 @@ proc absPath*(p: string): string =
   if workDir.len == 0: workDir = getCurrentDir()
   absolutePath(p, workDir)
 
-const cySource = staticRead("cy.nim")
-const cytypesSource = staticRead("cytypes.nim")
-const cyalgorithmSource = staticRead("cyalgorithm.nim")
+const preludeSource = staticRead("prelude.nim")
+const pytypesSource = staticRead("pytypes.nim")
+const pyalgorithmSource = staticRead("pyalgorithm.nim")
 
 const stubNames* = ["cpython", "cpython/buffer", "cpython/bytes", "cpython/exc",
   "cpython/memoryview", "cpython/pycapsule", "cpython/pyref", "cpython/unicode",
@@ -42,12 +42,12 @@ proc fnv1a(s: string): uint32 =
     result = (result xor uint32(ord(c))) * 16777619'u32
 
 proc supportDir(): string =
-  ## Writes the embedded `cy.nim` and stub modules to a private temp dir.
-  var content = cySource & cytypesSource & cyalgorithmSource
+  ## Writes the embedded `prelude.nim` and stub modules to a private temp dir.
+  var content = preludeSource & pytypesSource & pyalgorithmSource
   for (_, source) in stubs: content.add source
   result = getTempDir() / ("nimext-check-" & toHex(fnv1a(content)))
-  for (name, source) in @[("nimext/cy", cySource), ("nimext/cytypes", cytypesSource),
-                          ("nimext/cyalgorithm", cyalgorithmSource)] & @stubs:
+  for (name, source) in @[("nimext/prelude", preludeSource), ("nimext/pytypes", pytypesSource),
+                          ("nimext/pyalgorithm", pyalgorithmSource)] & @stubs:
     let file = result / name & ".nim"
     if not fileExists(file) or readFile(file) != source:
       createDir(file.parentDir)
@@ -57,13 +57,13 @@ proc validModule(m: string): bool =
   m.len > 0 and m.allCharsInSet(IdentChars + {'/', '`'})
 
 const knownPyClasses = {"decimal.Decimal": "PyStdDecimal"}.toTable
-  ## Python's classes whose methods cy.nim declares, by where they are
+  ## Python's classes whose methods prelude.nim declares, by where they are
   ## imported from.
 
 const knownPyBuiltins = {"sorted": "pyBuiltinSorted",
   "reversed": "pyBuiltinReversed"}.toTable
   ## Python's builtins that a Nim module has of `std/algorithm` instead,
-  ## and imports with `from py/builtins import sorted`: cy.nim's, by name.
+  ## and imports with `from py/builtins import sorted`: prelude.nim's, by name.
 
 proc importsAlgorithm(stmt: string): bool =
   ## Whether the `import` or `from` statement `stmt` imports `std/algorithm`.
@@ -87,7 +87,7 @@ proc importsAlgorithm(stmt: string): bool =
 
 proc dropStrformat(stmt: string): string =
   ## `stmt`, an `import` or `from` statement, without `std/strformat`,
-  ## whose `&"..."` and `fmt"..."` cy.nim has (Python's f-strings), or ""
+  ## whose `&"..."` and `fmt"..."` prelude.nim has (Python's f-strings), or ""
   ## if it has none. (Nim's would make each call ambiguous.)
   proc isIt(item: string): bool =
     var t = item.strip
@@ -167,16 +167,16 @@ proc rewritePyImports*(source: string): (string, bool) =
         let words = item.splitWhitespace
         if words.len notin [1, 3]: continue
         if words[^1] in ["Iterator", "Iterable", "Literal"]: continue
-          # (typing's, which cy.nim has)
+          # (typing's, which prelude.nim has)
         if rest[0..<at].strip == "cython/operator" and words.len == 1 and
             words[0] in ["dereference", "preincrement", "predecrement",
               "postincrement", "postdecrement"]:
-          continue   # (Cython's, which cy.nim has, typed)
+          continue   # (Cython's, which prelude.nim has, typed)
         # A class, to use as a type and (as `NamePyClass`) as a value.
-        # (One of Python's own that cy.nim declares has its methods and no
+        # (One of Python's own that prelude.nim declares has its methods and no
         # others; any other class is a Python object.)
         if rest[0..<at].strip == "builtins" and words[0] in knownPyBuiltins:
-          # (Python's builtin, as cy.nim declares it)
+          # (Python's builtin, as prelude.nim declares it)
           lets.add "template " & words[^1] & "(x: untyped): untyped = " &
             knownPyBuiltins[words[0]] & "(x)"
           continue
@@ -186,7 +186,7 @@ proc rewritePyImports*(source: string): (string, bool) =
           "PyClass = PyClassOf[" & known & "]()"
       line = indent & lets.join("; ")
       changed = true
-  # `import std/algorithm`: Nim's, and cyalgorithm.nim's procs of a Python
+  # `import std/algorithm`: Nim's, and pyalgorithm.nim's procs of a Python
   # object besides, on the statement's last line.
   var i = 0
   while i < lines.len:
@@ -213,11 +213,11 @@ proc rewritePyImports*(source: string): (string, bool) =
       let hashPos = code.find('#')
       let comment = if hashPos >= 0: code[hashPos .. ^1] else: ""
       if hashPos >= 0: code = code[0 ..< hashPos]
-      lines[stop] = code.strip(leading = false) & "; import nimext/cyalgorithm" &
+      lines[stop] = code.strip(leading = false) & "; import nimext/pyalgorithm" &
         (if comment.len > 0: " " & comment else: "")
       changed = true
     i = stop + 1
-  # `raise ValueError("...")`: see `pyRaised` in cy.nim. (Not a bare
+  # `raise ValueError("...")`: see `pyRaised` in prelude.nim. (Not a bare
   # `raise`, nor Nim's own `raise newException(...)`.)
   for line in lines.mitems:
     var at = -1
@@ -391,12 +391,12 @@ proc forwardDecl(n: PNode): string =
 # To Python a class is a value too: `C(args)`, `C.MEMBER`, `(name, C)`. To
 # Nim `C` is a type. For a `{.pyclass.}` and for what a module imports from
 # Python, the checker's copy of a module names `CPyClass`, a `PyClassOf[C]`
-# (see cy.nim), wherever `C` stands for a value.
+# (see prelude.nim), wherever `C` stands for a value.
 
 const classSuffix = "PyClass"
 const generated = "\1nimext-generated"   ## in place of a path, in Nim's output
 const builtinClasses = ["PyObject", "PyDict", "PyList", "PyTuple", "PySet",
-  "PyBytes", "PyInt", "PyFloat", "PyBool", "PyStr"]   ## (see cy.nim)
+  "PyBytes", "PyInt", "PyFloat", "PyBool", "PyStr"]   ## (see prelude.nim)
 const typeTakers = ["cast", "typedesc", "seq", "array", "openArray", "set",
   "varargs", "sink", "lent", "static", "range", "ptr", "ref"]
 
@@ -768,7 +768,7 @@ proc prepare(file, source: string): Module =
             result.lines[lineOf(field[^2]) - 1].continuesWith("auto",
               colOf(field[^2]) - 1):
           # (`auto` is no type of a field, to Nim: see `pyAutoField` in
-          # cy.nim)
+          # prelude.nim)
           result.edits.add (lineOf(field[^2]), colOf(field[^2]) - 1, 4,
             "pyAutoField(auto)")
         # A Python class's attributes (`NAME = value`, as an enum's members)
@@ -896,12 +896,12 @@ proc closing(lines: seq[string]; line, col: int): (int, int) =
     c = 0
 
 const knownExceptions = block:
-  ## The exception classes that are types to Nim: its own and cytypes.nim's.
+  ## The exception classes that are types to Nim: its own and pytypes.nim's.
   var names = @["Exception", "CatchableError", "Defect", "BaseException",
     "ValueError", "KeyError", "OSError", "IOError", "EOFError", "IndexError",
     "OverflowError", "AssertionError", "ArithmeticError",
     "FloatingPointError"]
-  for line in cytypesSource.splitLines:
+  for line in pytypesSource.splitLines:
     let words = line.splitWhitespace
     if words.len >= 4 and words[1] == "=" and words[2] == "object" and
         words[0].endsWith("*"):
@@ -913,7 +913,7 @@ proc genericDotEdits(m: var Module) =
   ## `x.name(args)` as a call of a `name` it knows before it knows what `x`
   ## is: so `logger.log(msg)` of a Python object is the module's own `log`.
   ## There the call is written `pyDotOf(x, name, args)`, which is read when
-  ## `x` is known: see cy.nim.
+  ## `x` is known: see prelude.nim.
   var modules: HashSet[string]
   for n in m.tree:
     if n.kind in {nkImportStmt, nkFromStmt, nkImportExceptStmt}:
@@ -967,7 +967,7 @@ proc genericDotEdits(m: var Module) =
 
 const neverNil = ["PyStr", "PyList", "PyDict", "PyTuple", "PyListOf",
   "PyDictOf", "PyTupleOf", "PyInt", "PyFloat", "int", "float", "float64",
-  "PyBytes", "PySet", "PySetOf", "PyBool", "bool", "PyKwargs"]   ## (see `pyNilOf` in cy.nim)
+  "PyBytes", "PySet", "PySetOf", "PyBool", "bool", "PyKwargs"]   ## (see `pyNilOf` in prelude.nim)
 
 proc callbackEdits(mods: var seq[Module]) =
   ## A proc that is handed on as a value (`ctx.callback = interrupt_cb`,
@@ -1063,7 +1063,7 @@ proc kwargsEdits(mods: var seq[Module]) =
   ## `g.add("buffer", name = n, size = s)`, of a proc that takes
   ## `kwargs: PyKwargs`: the names that are none of its parameters are its
   ## keyword arguments. Such a call is written `pyKwCall(["its", "names"],
-  ## call)`: see cy.nim.
+  ## call)`: see prelude.nim.
   var params: Table[string, HashSet[string]]
   var takers: HashSet[string]
   var own: Table[string, HashSet[string]]   # of those that take `kwargs`
@@ -1158,13 +1158,13 @@ proc sharedMembers(mods: var seq[Module]; root: string) =
   names.sort()
   var text = ""
   for name in names:
-    # (not one that cy.nim has of such a value already: `len`)
+    # (not one that prelude.nim has of such a value already: `len`)
     text.add "when not compiles(" & written(name) & "(PyDyn())):\n" &
       "  proc " & written(name) & "*(self: PyDyn; args: " &
       "varargs[PyObject, toPy]): PyDyn {.used, discardable.} = discard\n"
     if name in iters and name notin ["items", "pairs"]:
       # (and so is a loop over it: Nim would take a class's iterator first.
-      # cy.nim has a loop over any value's `items` and `pairs` already.)
+      # prelude.nim has a loop over any value's `items` and `pairs` already.)
       text.add "iterator " & written(name) & "*(self: PyDyn; args: " &
         "varargs[PyObject, toPy]): PyDyn {.used.} = discard\n"
   createDir(root)
@@ -1173,7 +1173,7 @@ proc sharedMembers(mods: var seq[Module]; root: string) =
 
 proc unpackEdits(m: var Module) =
   ## Python unpacks any object: `a, (b, c) = x`, `for a, (b, c) in xs`. Nim
-  ## unpacks a tuple, so the checker has the object give one (see cy.nim).
+  ## unpacks a tuple, so the checker has the object give one (see prelude.nim).
   var edits: seq[Edit]
   let lines = m.lines
   var literals: HashSet[string]   # the names of `let T = Literal[...]`
@@ -1216,13 +1216,13 @@ proc unpackEdits(m: var Module) =
           source[0][1].ident.s == "items":
         nested = true
       # (`for x in items`, of a variable named `items`, which hides the
-      # iterator Nim calls for it: cy.nim's, by its module's name)
+      # iterator Nim calls for it: prelude.nim's, by its module's name)
       if not nested and source.kind == nkIdent and
           source.ident.s in ["items", "pairs"] and
           lineOf(source) in 1 .. lines.len and
           lines[lineOf(source) - 1].continuesWith(source.ident.s, colOf(source) - 1):
         let it = (if n.len - 2 == 2: "pairs" else: "items")
-        edits.add (lineOf(source), colOf(source) - 1, 0, "cy." & it & "(")
+        edits.add (lineOf(source), colOf(source) - 1, 0, "prelude." & it & "(")
         edits.add (lineOf(source), colOf(source) - 1 + source.ident.s.len, 0, ")")
       # (`for a in xs` and `for a, b in xs` are Nim's own, of any type; and
       # outside a `{.def.}` proc, `for a, b, c in xs` too)
@@ -1233,7 +1233,7 @@ proc unpackEdits(m: var Module) =
     elif n.kind in {nkLetSection, nkVarSection}:
       for def in n:
         # `let v: MemoryView[T] = obj` asks `obj` for its buffer: see
-        # `pyView` in cy.nim.
+        # `pyView` in prelude.nim.
         if def.kind == nkIdentDefs and def[^1].kind != nkEmpty and
             def[^2].kind == nkBracketExpr and def[^2].len == 2 and
             def[^2][0].kind == nkIdent and
@@ -1266,7 +1266,7 @@ proc unpackEdits(m: var Module) =
               edits.add (vl, vc + made.len, 0, ")")
         # `var s: PyStr = nil` is no str, and so a list, a dict, a tuple and a
         # number:
-        # see `pyNilOf` in cy.nim.
+        # see `pyNilOf` in prelude.nim.
         if def.kind == nkIdentDefs and def[^1].kind == nkNilLit:
           # (where the type is not one to wrap, the error is put before the
           # `nil`)
@@ -1332,7 +1332,7 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
   proc comprehension(n: PNode): bool =
     n.len == 1 and n[0].kind == nkForStmt
   proc literal(n: PNode) =
-    # `{a, b}` and the comprehensions are Python's: see `@~` in cy.nim; and
+    # `{a, b}` and the comprehensions are Python's: see `@~` in prelude.nim; and
     # `[a, b]` in a `{.def.}` proc (elsewhere, Nim's array).
     if n.kind == nkBracket and not inDef and not comprehension(n): return
     let (l, c) = (lineOf(n), colOf(n) - 1)
@@ -1353,7 +1353,7 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
     elif n.kind == nkBracket and n.len > 0 and target.len > 0 and not inDef and
         not comprehension(n) and textAt(n, "["):
       # (`return [a, b]` outside a `{.def.}` proc: the list expected, where
-      # one is, of items of its type or not: see `pyListAs` in cy.nim)
+      # one is, of items of its type or not: see `pyListAs` in prelude.nim)
       let (l, c) = (lineOf(n), colOf(n) - 1)
       let stop = closing(m.lines, l, c)
       if stop[0] > 0:
@@ -1435,7 +1435,7 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
   proc walk(n: PNode; inType: bool) =
     if n.kind in {nkCall, nkCommand} and n.len >= 2 and not inType and
         n[0].kind == nkIdent and n[0].ident.s == "assert" and textAt(n[0], "assert"):
-      # `assert c, msg`, which Python's `-O` turns off: see `pyAssert` in cy.nim
+      # `assert c, msg`, which Python's `-O` turns off: see `pyAssert` in prelude.nim
       edits.add (lineOf(n[0]), colOf(n[0]) - 1, "assert".len, "pyAssert")
     case n.kind
     of nkPar, nkTupleConstr:
@@ -1450,7 +1450,7 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
       if not inType and n.len > 1:
         # `(RuntimeError, RuntimeError("..."), nil)`: one of Python's
         # exception classes as a value, and one made of it. See
-        # `pyExcClass` and `pyExcMade` in cy.nim.
+        # `pyExcClass` and `pyExcMade` in prelude.nim.
         for item in n:
           if item.kind == nkIdent and item.ident.s in knownExceptions and
               item.ident.s notin classes and textAt(item, item.ident.s):
@@ -1464,14 +1464,14 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
             edits.add (l, c, 0, "pyExcMade(")
             edits.add (l, c + item[0].ident.s.len, 1, ", ")
       if starred and not inType and textAt(n, "("):
-        # `(a, *rest)`: see `pyStarred` in cy.nim
+        # `(a, *rest)`: see `pyStarred` in prelude.nim
         edits.add (lineOf(n), colOf(n) - 1, 0, "pyStarred")
       for item in n: walk(item, inType)
     of nkAsgn, nkReturnStmt:
       if n.kind == nkAsgn and n[0].kind in {nkPar, nkTupleConstr} and
           n[0].len > 1 and textAt(n[0], "("):
         # `(a, b) = value` declares the names that are new: see `pyAssignEach`
-        # in cy.nim.
+        # in prelude.nim.
         let (l, c) = (lineOf(n[0]), colOf(n[0]) - 1)
         let stop = closing(m.lines, l, c)
         if stop[0] == l:
@@ -1499,7 +1499,7 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
           n[0].kind in {nkIfExpr, nkIfStmt} and n[0].len > 1 and
           textAt(n, "("):
         # `(if c: FLAG else: 0)`: C's enum or an integer, which are one to
-        # C. See `pyIfInt` in cy.nim.
+        # C. See `pyIfInt` in prelude.nim.
         proc value(branch: PNode): PNode =
           result = branch[^1]
           while result.kind == nkStmtList and result.len == 1:
@@ -1510,7 +1510,7 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
         if later and value(n[0][0]).kind notin {nkIntLit .. nkUInt64Lit}:
           edits.add (lineOf(n), colOf(n) - 1, 0, "pyIfInt")
         elif n[0][^1].kind in {nkElse, nkElseExpr}:
-          # (see `pyIfDyn` in cy.nim)
+          # (see `pyIfDyn` in prelude.nim)
           edits.add (lineOf(n), colOf(n) - 1, 0, "pyIfDyn")
       for c in n: walk(c, inType)
     of nkIdent:
@@ -1521,7 +1521,7 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
         edits.add (lineOf(n), colOf(n) - 1, 6, "uint8")
       elif not inType and n.ident.s == "cpuEndian" and textAt(n, "cpuEndian"):
         # a `const`, which Nim folds to the translating host's byte order
-        # as soon as it is read: see `pyCpuEndian` in cy.nim
+        # as soon as it is read: see `pyCpuEndian` in prelude.nim
         edits.add (lineOf(n), colOf(n) - 1, 9, "pyCpuEndian()")
       elif not inType and n.ident.s in classes:
         let (l, c) = (lineOf(n), colOf(n) - 1)
@@ -1591,7 +1591,7 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
       let ofTypes = head in typeTakers or (head.len > 0 and
         head[0] in {'A' .. 'Z'} and head notin classes)
       if head == "Literal" and textAt(n[0], "Literal["):
-        # (see cy.nim)
+        # (see prelude.nim)
         let (l, c) = (lineOf(n[0]), colOf(n[0]) - 1)
         let stop = closing(m.lines, l, c + 7)
         if stop[0] > 0:
@@ -1600,7 +1600,7 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
       if head == "OrNone" and n.len == 2 and textAt(n[0], "OrNone[") and
           n[1].kind == nkIdent and n[1].ident.s == "PyObject" and
           closing(m.lines, lineOf(n[0]), colOf(n[0]) - 1 + 6)[0] > 0:
-        # any object may be none already: see `pyOrNoneObject` in cy.nim
+        # any object may be none already: see `pyOrNoneObject` in prelude.nim
         let (l, c) = (lineOf(n[0]), colOf(n[0]) - 1)
         let stop = closing(m.lines, l, c + 6)
         edits.add (l, c, 7, "pyOrNoneObject(")
@@ -1621,7 +1621,7 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
       let op = if n[0].kind == nkIdent: n[0].ident.s else: ""
       if op == "of" and not inType:
         # `x of C` is `isinstance(x, C)`, of any `x`: `x =?= C` (see
-        # `pyIsInstance` in cy.nim).
+        # `pyIsInstance` in prelude.nim).
         let (l, c) = (lineOf(n[0]), colOf(n[0]) - 1)
         if l in 1 .. m.lines.len and m.lines[l - 1].continuesWith("of ", c):
           edits.add (l, c, 2, "=?=")
@@ -1643,7 +1643,7 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
             it.kind == nkPrefix and it[0].kind == nkIdent and it[0].ident.s == "-" and
             it[1].kind in {nkIntLit .. nkInt64Lit}):
         # `x in {1, 2}` of int literals: Nim's set of a number, Python's of
-        # an object, whose ints are any (see `pyInInts` in cy.nim)
+        # an object, whose ints are any (see `pyInInts` in prelude.nim)
         var pos = (high(int), high(int))
         firstPos(n[1], pos)
         let (l, c) = (lineOf(n[2]), colOf(n[2]) - 1)
@@ -1711,7 +1711,7 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
       proc caught(e: PNode) =
         # A class that is no exception type of Nim's (one that the module
         # makes or imports from Python) is caught as any exception: see
-        # `pyCaught` in cy.nim, which still reads the name.
+        # `pyCaught` in prelude.nim, which still reads the name.
         var pos = (high(int), high(int))
         firstPos(e, pos)
         if pos[0] notin 1 .. m.lines.len: return
@@ -1739,7 +1739,7 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
         else: caught(n[i])
       if caughtCount > before:
         # (and the classes, at the start of its body, where a back end
-        # reads them: see `pyCatching` in cy.nim)
+        # reads them: see `pyCatching` in prelude.nim)
         var at = (high(int), high(int))
         firstPos(n[^1], at)
         if at[0] in 1 .. m.lines.len:
@@ -1749,7 +1749,7 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
     of nkDotExpr:
       if n.len == 2 and n[1].kind == nkAccQuoted and declName(n[1]) == "=name" and
           textAt(n[1], "`=name`"):
-        # `` x.`=name` ``: `x.__name__` (see `pyDunderName` in cy.nim)
+        # `` x.`=name` ``: `x.__name__` (see `pyDunderName` in prelude.nim)
         edits.add (lineOf(n[1]), colOf(n[1]) - 1, 7, "pyDunderName")
       walk(n[0], inType)
     of nkExprEqExpr, nkExprColonExpr:
@@ -1759,7 +1759,7 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
           ((n[0].kind == nkIdent and n[0].ident.s in classes) or
            n[0].kind == nkAccQuoted):
         # `cast[C](x)` of a class: any object is taken for one. (Nim's own
-        # cast wants a value of the same size.) See `pyCast` in cy.nim.
+        # cast wants a value of the same size.) See `pyCast` in prelude.nim.
         edits.add (lineOf(n), colOf(n) - 1, 4, "pyCast")
       walk(n[0], true)
       for i in 1 ..< n.len: walk(n[i], false)
@@ -1768,11 +1768,11 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
                  else: ""
       case head
       of "isinstance", "issubclass":
-        # (their classes are not read: see cy.nim)
+        # (their classes are not read: see prelude.nim)
         if n.len > 1: walk(n[1], false)
       of "newException", "sizeof", "default", "typeof":
         if head == "sizeof" and textAt(n[0], "sizeof("):
-          # C's `sizeof` is a `size_t` (see `pySizeof` in cy.nim).
+          # C's `sizeof` is a `size_t` (see `pySizeof` in prelude.nim).
           edits.add (lineOf(n[0]), colOf(n[0]) - 1, 6, "pySizeof")
         if n.len > 1: walk(n[1], true)
         for i in 2 ..< n.len: walk(n[i], false)
@@ -1810,7 +1810,7 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
           if spread and n.kind == nkCall and last.kind == nkIdent and
               textAt(last, last.ident.s & "("):
             # `f(a, *args, **kwargs)`: what the call takes is known when it
-            # runs (see `pySpread` in cy.nim).
+            # runs (see `pySpread` in prelude.nim).
             var pos = (high(int), high(int))
             firstPos(n[0], pos)
             if pos[0] in 1 .. m.lines.len:
@@ -1835,7 +1835,7 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
         for i in 1 ..< n.len: walk(n[i], inType)
     of nkIfStmt:
       # `if isinstance(x, C):` and `if x of C:`: in the branch, `x` is a
-      # `C` (see `pyNarrowed` in cy.nim).
+      # `C` (see `pyNarrowed` in prelude.nim).
       for at, branch in n.sons:
         if branch.kind in {nkElifBranch, nkElifExpr}:
           var test = branch[0]
@@ -2207,7 +2207,7 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
       for i in 1 ..< params.len:
         let p = params[i]
         # `x: auto = nil` is no parameter of Nim's (whose `auto` is the type
-        # of the argument, and `nil` has none): see `pyAutoNil` in cy.nim.
+        # of the argument, and `nil` has none): see `pyAutoNil` in prelude.nim.
         if p.kind == nkIdentDefs and p[^1].kind == nkNilLit and
             p[^2].kind == nkIdent and p[^2].ident.s == "auto" and
             lineOf(p[^2]) in 1 .. m.lines.len and
@@ -2549,7 +2549,7 @@ proc layOut(members: seq[Module]; imports: Imports;
       let name = m.renamed.getOrDefault(given, given)
       values.add ("let " & written(name & classSuffix) & "* = PyClassOf[" &
         written(name) & "]()", (file, line, 0, 0))
-      # (what a dynamic access gives is taken for the class: see cy.nim)
+      # (what a dynamic access gives is taken for the class: see prelude.nim)
       # (`_Name` and `Name` are one name to Nim, after a prefix)
       # (Its name is quoted: Nim's reordering then keeps it before every
       # proc that follows, which it otherwise may read first.)
@@ -2621,7 +2621,7 @@ proc layOut(members: seq[Module]; imports: Imports;
             n[paramsPos][1][^2].ident.s == given:
           forwards = true
       if given in m.added or forwards:
-        # (see `pySubMember` in cy.nim)
+        # (see `pySubMember` in prelude.nim)
         let call = "untyped = pySubMember(" & name.escape & ", self, field, "
         let names = ", [" & (m.added.getOrDefault(given) &
           (if forwards: @["*"] else: @[])).mapIt(it.escape).join(", ") & "], "
@@ -2898,7 +2898,7 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
     "--warning:ImplicitDefaultValue:off",
     # (a `method` here is one of a Cython class, not of Nim's dispatch)
     "--warning:UseBase:off",
-    "--import:" & (support / "nimext" / "cy.nim")]
+    "--import:" & (support / "nimext" / "prelude.nim")]
   # A module is looked for where the translator looks: beside the files,
   # then in the search paths. The copies come first.
   var dirs: seq[string]

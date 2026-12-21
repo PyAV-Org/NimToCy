@@ -1500,7 +1500,7 @@ static PyObject *__ntc_divmod_ll(PyObject *o, long long c, int mod) {
   return r;
 }
 
-/* std/algorithm's procs of a Python object (see cyalgorithm.nim); an order
+/* std/algorithm's procs of a Python object (see pyalgorithm.nim); an order
    is Nim's SortOrder, 0 for Descending */
 /* a.sort(reverse=True) as Python sorts it: reversed, sorted and reversed
    again, so that equal items keep their order */
@@ -3057,7 +3057,7 @@ static PyObject *__ntc_nclo_new(void *fn, PyObject *env) {
   return o;
 }
 
-/* ---- std/algorithm's procs of a comparison (see cyalgorithm.nim) ------- */
+/* ---- std/algorithm's procs of a comparison (see pyalgorithm.nim) ------- */
 
 /* a `cmp(x, y)`: a C function of two objects (fn), or else an object, a
    closure of nimc's or a Python callable (o); an int, -1 with an

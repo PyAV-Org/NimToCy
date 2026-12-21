@@ -1,7 +1,7 @@
 ## For `nimext --check` only: what Cython's `libc.stdint` declares, as the Nim
 ## checker needs it. Nothing here is translated.
 
-import nimext/cy
+import nimext/prelude
 export int8_t, int16_t, int32_t, int64_t, uint8_t, uint16_t, uint32_t,
   uint64_t, intptr_t, uintptr_t, intmax_t, uintmax_t
   # (known without this import, too)

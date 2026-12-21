@@ -3,7 +3,7 @@
 # The rules of expressions: comparisons whose answer the types decide,
 # conditions that are no `bool`, indexes that are out of bounds as written,
 # a block that is a value and is left by `break`, and Python's comprehension
-# syntax. Each is checked on the typed tree, where cy.nim's converters have
+# syntax. Each is checked on the typed tree, where prelude.nim's converters have
 # made the comparison or condition Nim's; what the source wrote (an operator,
 # a literal) is read from the checker's copy of the module at the node.
 # A `when` is gone from the typed tree: its conditions are read from the
@@ -13,7 +13,7 @@ import compiler/[idents, parser]
 
 proc xrLine(e: Emitter; info: TLineInfo): string =
   ## The line of the checker's copy at `info`, where that is the module's
-  ## own (not cy.nim's, nor another module's template's); else "".
+  ## own (not prelude.nim's, nor another module's template's); else "".
   let path = toFullPath(e.conf, info.fileIndex)
   let line = info.line.int
   if path notin e.lines or line notin 1 .. e.lines[path].len: return ""
@@ -28,7 +28,7 @@ proc xrText(e: Emitter; n: PNode): string =
   if c < 0 or c >= line.len: "" else: line[c .. ^1]
 
 proc xrBare(n: PNode): PNode =
-  ## `n` without the conversions that Nim and cy.nim's converters put
+  ## `n` without the conversions that Nim and prelude.nim's converters put
   ## around it, nor the statement list of a template's expansion: the value
   ## as the source wrote it.
   result = n
@@ -335,7 +335,7 @@ proc xrBitwise(n: PNode): bool =
 proc xrCond(e: var Emitter; n: PNode) =
   ## As in Nim, a condition is a `bool`: a C pointer or a class instance is
   ## not one, and is tested against `nil`. (A Python value keeps Python's
-  ## truthiness, which cy.nim's `toBool` stands for.)
+  ## truthiness, which prelude.nim's `toBool` stands for.)
   let c = xrBare(n)
   let s = xrCallee(c)
   if s != nil and s.name.s == "not" and c.len == 2:
@@ -364,14 +364,14 @@ proc xrCond(e: var Emitter; n: PNode) =
 
 var xrAnyValued: HashSet[int]
   ## The module's variables, by symbol id, whose value is Python's `a or b`
-  ## (`and`), with no type declared: either side's, whatever cy.nim types
+  ## (`and`), with no type declared: either side's, whatever prelude.nim types
   ## it as, and so of a type the source does not tell.
 
 proc xrAnyValue(n: PNode): bool =
   ## Whether `n` is Python's `a or b` or `a and b`, of either side's value.
   let b = xrBare(n)
   let s = xrCallee(b)
-  s != nil and s.name.s in ["and", "or"] and fromCy(s) and b.len == 3 and
+  s != nil and s.name.s in ["and", "or"] and fromPrelude(s) and b.len == 3 and
     not xrBitwise(b) and isPy(b.typ)
 
 proc xrIndex(e: var Emitter; container: PNode; indexes: openArray[PNode]) =
@@ -421,12 +421,12 @@ proc xrLeaves(n: PNode; label: PSym; inner: bool): bool =
     false
 
 proc xrBlock(e: var Emitter; n: PNode) =
-  ## A block that is a value: one that a comprehension is (cy.nim's), or
+  ## A block that is a value: one that a comprehension is (prelude.nim's), or
   ## the source's, which may not be left by `break`.
   let body = n[1]
   let last = if body.kind == nkStmtListExpr and body.len > 0: body[^1] else: body
   let made = xrCallee(last)
-  if made != nil and made.name.s == "pyComprehension" and fromCy(made):
+  if made != nil and made.name.s == "pyComprehension" and fromPrelude(made):
     # (at the `@~` the checker writes before it: the source's bracket)
     let at = n
     case xrPyName(last.typ)
@@ -488,7 +488,7 @@ proc xrWalk(e: var Emitter; n: PNode) =
       of "isNil":
         if n.len == 2 and e.xrLine(n.info).len > 0: e.xrNil(n[1], false)
       of "pyIsInstance":
-        if n.len == 3 and fromCy(s): e.xrOf(n[1], n[2])
+        if n.len == 3 and fromPrelude(s): e.xrOf(n[1], n[2])
       of "[]":
         if n.len >= 3: e.xrIndex(n[1], n.sons[2 .. ^1])
       of "[]=":
@@ -499,7 +499,7 @@ proc xrWalk(e: var Emitter; n: PNode) =
   for i in 0 ..< n.safeLen: e.xrWalk(n[i])
 
 proc xrWhens(e: var Emitter; n: PNode) =
-  ## A `when` condition that is no `bool`, which cy.nim's converters would
+  ## A `when` condition that is no `bool`, which prelude.nim's converters would
   ## make one Nim evaluates as false (`when Limit + 1:`): a number's or
   ## string's literal, arithmetic, or one of the module's constants of
   ## another type. (What else it is, the source alone does not tell.)

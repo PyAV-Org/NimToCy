@@ -1,5 +1,5 @@
 ## Python's classes, for the Nim checker: the object types, and the
-## exception classes that Nim has no type for. `cy.nim` exports them, and
+## exception classes that Nim has no type for. `prelude.nim` exports them, and
 ## declares the call that makes an instance (`PyDict(pairs)`,
 ## `TypeError("...")`): a module cannot declare a type and a proc of one name.
 ##

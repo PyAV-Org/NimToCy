@@ -1,7 +1,7 @@
 ## Declarations that let the real Nim checker (`nim check`) understand
 ## nimext source. `nimext --check` imports this module implicitly; to get
-## the same in an editor (nimsuggest), add `--import:"nimext/cy"` to the
-## project's `config.nims`/`nim.cfg`, or `import nimext/cy` in the file
+## the same in an editor (nimsuggest), add `--import:"nimext/prelude"` to the
+## project's `config.nims`/`nim.cfg`, or `import nimext/prelude` in the file
 ## (the translator ignores that import).
 ##
 ## Nothing here is translated: it only models, for the checker, what the
@@ -14,8 +14,8 @@
 import std/bitops
 export bitops   # bitand/bitor/bitxor/bitnot: Python's `& | ^ ~`
 import std/macros
-import ./cytypes
-export cytypes   # PyObject, PyDict, ... and Python's exception classes
+import ./pytypes
+export pytypes   # PyObject, PyDict, ... and Python's exception classes
 
 type
   ConstPointer* = pointer
@@ -1922,8 +1922,8 @@ macro isinstance*(x: typed; cls: untyped): untyped =
   else: classes.add cls
   result = newEmptyNode()
   for c in classes:
-    # (`slice`, a builtin that cy.nim calls, as a class: its type)
-    # (builtins that cy.nim calls, or Cython names, as classes: their types)
+    # (`slice`, a builtin that prelude.nim calls, as a class: its type)
+    # (builtins that prelude.nim calls, or Cython names, as classes: their types)
     let c =
       if c.kind != nnkIdent: c
       elif c.eqIdent("slice"): bindSym"PySlice"

@@ -113,7 +113,7 @@ proc gcCallee(e: Emitter; s: PSym): int =
   ## Whether `=destroy` may pass its object to `s`: 0, a proc of the
   ## module's, whose uses are followed; 1, another module's of the run, as
   ## the translator took them; 2, code nimext can't follow (C, Python,
-  ## cy.nim's or Nim's).
+  ## prelude.nim's or Nim's).
   if s.kind notin {skProc, skFunc, skMethod, skIterator} or
       s.magic != mNone or sfImportc in s.flags or s.ast == nil or
       s.ast.len <= bodyPos or s.ast[bodyPos].kind == nkEmpty:
@@ -294,7 +294,7 @@ proc ownCheckVarParams(e: var Emitter) =
   var procs = e.procs
   for s in e.symbols:
     if s.kind == skIterator and s.ast != nil and s.ast.len > bodyPos and
-        s.ast[bodyPos].kind != nkEmpty and not fromCy(s):
+        s.ast[bodyPos].kind != nkEmpty and not fromPrelude(s):
       procs.add s
   for s in procs:
     let t = s.typ

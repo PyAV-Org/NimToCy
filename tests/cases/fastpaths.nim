@@ -72,7 +72,7 @@ proc flagSet(flags: cint): PyBool {.def.} = PyBool(flags and 4)
 proc made(b: bool; x: int64; f: float): PyTuple {.def.} =
   (PyInt(b), PyInt(x), PyFloat(x), PyBool(f), PyBool(x), PyFloat(f))
 
-# (an error in what cy.nim's template makes is at the source's line)
+# (an error in what prelude.nim's template makes is at the source's line)
 proc intOf(o: PyObject): PyInt {.def.} = PyInt(o)
 
 # `C(args)`: the class's own vectorcall, its `__init__` of the call's

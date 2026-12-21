@@ -101,8 +101,8 @@ proc parsed*(typed: Typed; file, text: string): PNode =
   parseString(text, typed.graph.cache, typed.conf, file.absPath)
 
 proc pyStrType*(typed: Typed): PType =
-  ## cytypes' `PyStr`, Python's str (nil if no module imports it).
+  ## pytypes' `PyStr`, Python's str (nil if no module imports it).
   for m in typed.graph.ifaces:
-    if m.module != nil and m.module.name.s == "cytypes":
+    if m.module != nil and m.module.name.s == "pytypes":
       for s in orderedInterface(typed.graph, m.module, hidden = true):
         if s.kind == skType and s.name.s == "PyStr": return s.typ

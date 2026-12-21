@@ -28,7 +28,7 @@ Options:
   --directive:N=V    a Cython-style compiler directive: c_string_type
                      (bytes or str) and c_string_encoding (ascii or utf8)
   --check            type-check with the real Nim checker (`nim check`)
-                     instead of writing C; see src/nimext/cy.nim
+                     instead of writing C; see src/nimext/prelude.nim
   --check:on         type-check, then write C: nothing is written for a
                      file that the checker finds an error in
   -p, --path:DIR     search path for imported .nim modules (like `nim --path`)

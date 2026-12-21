@@ -583,7 +583,7 @@ proc ratio(num, den: cint): cdouble {.nogil, raises: [].} =
 
 proc ratios(num, den: cint): cdouble {.def.} = ratio(num, den)
 
-# `x of T` is `isinstance(x, T)`, for a class or a Python type of cy.nim.
+# `x of T` is `isinstance(x, T)`, for a class or a Python type of prelude.nim.
 proc isGadget(w: Widget): bool {.def, raises: [].} = w of Gadget
 proc isSequence(o: PyObject): bool {.def, raises: [].} =
   not (o of PyInt) and (o of PyList or o of PyTuple)
