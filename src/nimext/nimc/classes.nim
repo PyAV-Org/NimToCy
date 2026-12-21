@@ -1163,7 +1163,13 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
       L.add "static int " & setter & "(PyObject *o, PyObject *v, void *c) {"
       L.add pdecl
       if isPy(f.typ):
-        L.add "  if (!v) v = Py_None;"
+        if e.classOfType(f.typ) != nil and
+            not e.orNoneField(f):
+          # (a class's, which is never None, unless the field is `OrNone[T]`)
+          L.add "  if (!v || v == Py_None) { PyErr_SetString(PyExc_TypeError, " &
+            cstr(c.name & "." & f.name.s & " must not be None") & "); return -1; }"
+        else:
+          L.add "  if (!v) v = Py_None;"
         let (tp, exact) = e.typeTest(f.typ)
         if tp.len > 0:
           L.add "  if (" & (if exact: "__ntc_exacttest(" else: "__ntc_typetest(") &

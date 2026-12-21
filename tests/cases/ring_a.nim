@@ -3,7 +3,7 @@ from ring_b import Link, weight
 
 type
   Node* = ref object of RootObj
-    link*: Link
+    link*: OrNone[Link]
     value*: cint
 
 proc total*(n: Node): cint =

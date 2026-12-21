@@ -1,7 +1,7 @@
 from ring_a import Node, total, tagOfA
 
 type Link* = ref object of RootObj
-  target*: Node
+  target*: OrNone[Node]
   cost*: cint
 
 proc weight*(l: Link): cint =

@@ -1,0 +1,3 @@
+nil_field.nim(18, 13) Error: `b.inner` (a field of class `Inner`) can't be nil; declare it `OrNone[Inner]` if it may be
+nil_field.nim(24, 7) Error: `b.inner` (a field of class `Inner`) is never nil, so this test is always true; give it an `OrNone[...]` type if it may be
+nil_field.nim(25, 4) Error: `b.inner` (a field of class `Inner`) is never nil, so this test is always false; give it an `OrNone[...]` type if it may be

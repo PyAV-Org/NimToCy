@@ -59,7 +59,7 @@ proc `=cinit`(self: VFrm; width, height: PyObject = 0;
 
 # A field read through a field (PyAV's assertOpen)
 type Holder* = ref object of RootObj
-  point: Point
+  point: OrNone[Point]
 
 proc makeHolder(p: Point): Holder {.def.} =
   result = Holder()

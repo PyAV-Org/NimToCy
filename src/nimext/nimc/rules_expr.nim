@@ -272,6 +272,30 @@ proc xrRange(e: var Emitter; n: PNode; op: string; a, b: PNode) =
       (if not signed and c <= 0: "is never negative"
        else: "holds " & $lo & " to " & $top))
 
+var xrProc: PSym   ## the proc whose body `xrWalk` is in
+
+proc xrClassField(e: var Emitter; n: PNode): PSym =
+  ## The field that `n` reads, where its type is one of the run's classes
+  ## and the source does not declare it `OrNone[T]`: one that is never nil
+  ## (but before it is first assigned); else nil.
+  var f = xrBare(n)
+  if f.kind == nkCheckedFieldExpr: f = f[0]
+  if f.kind != nkDotExpr or f.len != 2 or f[1].kind != nkSym or
+      f[1].sym.kind != skField:
+    return nil
+  let s = f[1].sym
+  if e.ownClassOf(s.typ) == nil or e.orNoneField(s): return nil
+  s
+
+proc xrNilField(e: var Emitter; target, value: PNode) =
+  ## `nil` stored in a field of a class type that is not `OrNone[T]`.
+  if xrBare(value).kind != nkNilLit: return
+  let f = e.xrClassField(target)
+  if f == nil: return
+  let c = e.ownClassOf(f.typ).name
+  e.report(value, "`" & xrShown(target) & "` (a field of class `" & c &
+    "`) can't be nil; declare it `OrNone[" & c & "]` if it may be")
+
 proc xrNil(e: var Emitter; other: PNode; negate: bool) =
   ## `x == nil` of an `x` that is never nil: a C number, `bool` or enum, or
   ## a parameter of a Python builtin type (a field, or a variable, may hold
@@ -288,6 +312,9 @@ proc xrNil(e: var Emitter; other: PNode; negate: bool) =
   elif xrPyName(t).len > 0 and x.kind == nkSym and x.sym.kind == skParam and
       x.sym.owner != nil and not e.orNoneParam(x.sym.owner, x.sym.name.s):
     shown = "a Python `" & xrPyName(t) & "`"
+  elif (xrProc == nil or xrProc.id notin gcReached) and e.xrClassField(x) != nil:
+    # (not where `=destroy` may find it cleared: see `ownCheckGc`)
+    shown = "a field of class `" & e.ownClassOf(t).name & "`"
   if shown.len == 0: return
   e.report(x, "`" & xrShown(x) & "` (" & shown & ") is never nil, so this " &
     "test is always " & (if negate: "true" else: "false") & "; give it an " &
@@ -473,6 +500,8 @@ proc xrWalk(e: var Emitter; n: PNode) =
         if v.kind == nkSym: xrAnyValued.incl v.sym.id
   of nkBracketExpr:
     if n.len >= 2: e.xrIndex(n[0], n.sons[1 .. ^1])
+  of nkAsgn, nkFastAsgn:
+    if n.len == 2: e.xrNilField(n[0], n[1])
   of nkCallKinds:
     let s = xrCallee(n)
     if s != nil:
@@ -533,11 +562,16 @@ proc checkExprRules(e: var Emitter) =
     of skProc, skFunc, skMethod, skIterator, skConverter:
       if s.ast != nil and s.ast.len > bodyPos and sfImportc notin s.flags and
           s.magic == mNone and not s.isGenericRoutine:
+        xrProc = s
         e.xrWalk(s.ast[bodyPos])
     of skVar, skLet:
+      xrProc = nil
       if s.ast != nil and s.ast.kind == nkIdentDefs: e.xrWalk(s.ast)
     else: discard
-  for s in e.instances: e.xrWalk(s.ast[bodyPos])   # (a generic proc's, typed)
+  for s in e.instances:   # (a generic proc's, typed)
+    xrProc = s
+    e.xrWalk(s.ast[bodyPos])
+  xrProc = nil
   let text = e.sourceLines.getOrDefault(e.ownFile)
   if text.len > 0:
     e.xrWhens(parseString(text.join("\n"), newIdentCache(), e.conf, e.ownFile))

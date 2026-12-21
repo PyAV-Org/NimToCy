@@ -1238,7 +1238,7 @@ type Inner4* = ref object of RootObj
   label*: PyObject
 
 type Outer4* = ref object of RootObj
-  inner*: Inner4
+  inner*: OrNone[Inner4]
 
 proc `=init`(self: Outer4) {.def.} =
   self.inner = nil

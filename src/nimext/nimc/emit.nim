@@ -371,6 +371,32 @@ proc orNoneParam(e: var Emitter; s: PSym; name: string): bool =
   ## which Nim's type no longer tells.
   (e.sourceLine(s.info), name) in e.orNone
 
+proc orNoneField(e: var Emitter; f: PSym): bool =
+  ## Whether the source declares the field `f` `OrNone[T]`, which Nim's
+  ## type no longer tells: the type on its line, after its name (true where
+  ## the line can't be read, as of a field that may be None).
+  var path = toFullPath(e.conf, f.info.fileIndex)
+  var line = f.info.line.int
+  if path in e.lines and line in 1 .. e.lines[path].len:
+    (path, line) = e.lines[path][line - 1]   # (the source, not the checker's copy)
+  if path notin e.sourceLines:
+    e.sourceLines[path] = (try: readFile(path).splitLines except IOError: @[])
+  let lines = e.sourceLines[path]
+  if line notin 1 .. lines.len: return true
+  var text = lines[line - 1]
+  let hash = text.find('#')
+  if hash >= 0: text = text[0 ..< hash]
+  # (without its pragmas, whose arguments have colons of their own)
+  var at = text.find("{.")
+  while at >= 0:
+    let shut = text.find(".}", at + 2)
+    if shut < 0: break
+    text = text[0 ..< at] & text[shut + 2 .. ^1]
+    at = text.find("{.")
+  let colon = text.find(':')
+  if colon < 0: return true
+  text[colon + 1 .. ^1].strip.startsWith("OrNone[")
+
 proc findOrNone(e: var Emitter; source: PNode) =
   ## The parameters the source declares `OrNone[T]`, by their proc's line
   ## (and its result, as "result").

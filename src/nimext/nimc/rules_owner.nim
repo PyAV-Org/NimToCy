@@ -203,6 +203,10 @@ proc gcUses(e: Emitter; q: PSym; idx: int): seq[GcUse] =
     return
   e.gcWalkStmts(q.ast[bodyPos], t.n[idx + 1].sym, @[], result)
 
+var gcReached: HashSet[int]
+  ## the procs that a `=destroy` runs, or passes its object to (see
+  ## `ownCheckGc`), whose test of a field for nil is no mistake
+
 proc ownCheckGc(e: var Emitter) =
   ## When a class instance in a reference cycle is collected, the GC first
   ## clears its fields that hold Python objects, setting them to None
@@ -224,6 +228,7 @@ proc ownCheckGc(e: var Emitter) =
       if c != nil: result.add q
   var reported: seq[PNode]
   var cache: Table[(int, int), seq[GcUse]]
+  gcReached.clear()
   for c in e.classes:
     let d = c.destroy
     if d == nil or d.typ == nil or d.typ.n == nil or d.typ.n.len < 2: continue
@@ -233,6 +238,7 @@ proc ownCheckGc(e: var Emitter) =
       let (q, idx, via) = stack.pop()
       if (q.id, idx) in seen: continue
       seen.add (q.id, idx)
+      gcReached.incl q.id
       if (q.id, idx) notin cache: cache[(q.id, idx)] = e.gcUses(q, idx)
       for u in cache[(q.id, idx)]:
         if reported.anyIt(it == u.node): continue
