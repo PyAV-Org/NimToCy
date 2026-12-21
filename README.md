@@ -61,25 +61,10 @@ The source is real Nim: NimToCy reads it with Nim's own parser, and `--check` ru
 
 ### There Is no Nim Runtime
 
-- **Memory is Python's:** reference counted and collected by Python's GC, not Nim's ARC/ORC. A `ref object` is a Python heap type, and `=destroy` is its destructor. Nim's other hooks, `=copy`, `=sink`, `=dup` and `=wasMoved`, have nothing to hook into, and are errors.
+- It's reference counted and collected by Python's GC, not Nim's ARC/ORC. A `ref object` is a Python heap type, and `=destroy` is its destructor. Nim's other hooks, `=copy`, `=sink`, `=dup` and `=wasMoved`, have nothing to hook into, and are errors.
 - **The GC can clear fields before `=destroy` runs.** In a reference cycle, Python's GC sets an object's fields to `None` before it frees it, so `=destroy` is checked: it may read a Python field only after testing it for `nil`, unless the class is marked `{.noGcClear.}` (a cycle made only of such objects then can't be broken, and leaks). It may not pass the object to anything NimToCy can't follow (Python, C, another module's procs), which could keep a reference to it or use its fields.
-- **`string` is Nim's, and `PyStr` is Python's `str`.** A `string` is Nim's value: a length, a capacity and a buffer of UTF-8 bytes, with a NUL after the last, copied and moved as a `seq` of C values is. So `len("é!")` is 3, `s[i]` is a byte (a `char`), `s[i] = c` and `setLen` change it in place, and `s.add c` in a loop takes linear time. Comparison is bytewise. `cstring(s)` is its buffer, not a copy. A `PyStr` is a `str` and keeps Python's semantics: its `len` counts code points. `+` on either is an error, as in Nim; join them with `&`.
-  - **Where they meet, the bytes are UTF-8 with `surrogateescape`, both ways.** A `string` becomes a `str` where it leaves for Python: a `def`/`cpdef` result, an argument where a `PyStr` or `PyObject` is expected, a `{.public.}` or `{.readonly.}` field, `echo`, an item stored into a list, dict, set or tuple, and an f-string. A `str` becomes a `string` where it comes in: a `def`/`cpdef` parameter (a `TypeError` if it is not a `str`), a `PyStr` or `PyObject` assigned to a `string`, and an item read from a container. A byte that is not UTF-8 is a lone surrogate in the `str` (`"\udcc8"`), and becomes that byte again on the way back. A string literal where a `PyStr` is expected is an interned constant, made when the module is imported.
-  - **A `seq[string]` is Nim's; other containers of strings are Python's.** A `seq[string]` is a seq of Nim strings, each its own: copied with the seq and freed with it, as Nim's are (so is a `seq` of seqs, `seq[seq[int]]`, an `array[N, string]` and a `varargs[string]`). It is a list of `str` only where it crosses to Python. A `Table[string, V]`, `HashSet[string]` or a tuple that holds a string is a dict, set or tuple of `str`, each item converted where it crosses. A class's `string` field is Nim's, owned by the object. A plain `object` (or an array) that holds Python objects or strings owns them, as a tuple does: a copy takes references of its own, and an unset one starts as Nim's default (`""` of a string). One that holds a `seq` of C values owns it too: a copy copies it, and it is freed with the object. A `seq` of one, or an array of more than 16 of them, is not done yet.
   - `$x` is a `string`, and `echo` prints strings.
-- **Tables and sets are references.** `Table`, `OrderedTable` and `HashSet` are Python's `dict` and `set`, so, unlike Nim's, they are not copied on assignment: copy one with `PyDict(d)` or `PySet(s)` where Nim would. A `seq` is Nim's own layout, a length and a buffer of items, of any items (`seq[int]`, `seq[string]`, `seq[PyObject]`, ...): of Python objects, a reference each, which the seq holds.
-- **The standard library is not there.** Python's is, through `py/` imports (`from py/os import fspath`). Of Nim's, NimToCy gives Python these, each only where its module is imported, as in Nim:
-  - `std/math`: the procs of floats that Nim imports from C's `<math.h>` (`sqrt`, `ln`, `pow`, `sin`, `arctan2`, `floor`, `round`, ...) are C's, cimported from `libc.math`, with the `f` ones (`sqrtf`) for `float32`. So `round` rounds half away from 0 and gives a float, as Nim's does, not Python's, which rounds half to even and gives an int.
-  - `std/strutils`: its procs and iterators of Nim's strings, compiled from Nim's own source where the module uses them, with `std/parseutils`'. `toUpperAscii` and `toLowerAscii` are C's, and of a `PyStr` too.
-  - `std/algorithm`: `sorted`, `reversed`, `sort`, `reverse`, `isSorted`, `lowerBound`, `upperBound` and `binarySearch`, of Python's lists; and of a seq, array or openArray of numbers, chars, bools, enums or strings, in C, comparing as `system.cmp` does (`sort` is Nim's merge sort, step for step). With a `cmp` proc of the module's, only Python's.
-  - `std/sequtils`: `zip` and `unzip`, from Nim's own source, of seqs and openArrays of C values (not yet of strings or Python objects, whose tuples a seq can't hold yet). Python's `zip` is not a builtin.
-  - `std/bitops`: `bitand`, `bitor`, `bitxor` and `bitnot`, always `&`, `|`, `^` and `~`.
-  - `std/strformat`: `&"..."` and `fmt"..."` are f-strings, with Python's format specifications (`&"{x!r:>8}"`), imported or not. Importing it is allowed, but Nim's own module is left out, as its `&` would make each one ambiguous.
-  - `Inf`, `NegInf` and `NaN` are C's `INFINITY`, `-INFINITY` and `NAN`.
-
-  Other procs of Nim's library, such as `sequtils.map`, can't be called when the module runs. A `const` or `static` may still call them: they run when translating.
 - **Exceptions are Python's.** Nim's names for them are Python's classes: `CatchableError` and `Defect` are `Exception`, `IndexDefect` `IndexError`, `OverflowDefect` `OverflowError`, `DivByZeroDefect` `ZeroDivisionError`, `AssertionDefect` `AssertionError`, `RangeDefect` `ValueError` (an integer converted into a range it is not in, `Natural` say, as Nim checks it), `NilAccessDefect` `AttributeError`, `ObjectConversionDefect` `TypeError`, and `ValueError`, `KeyError`, `OSError`, `IOError` and `EOFError` their own names. Nim's other defects are `Exception`. Any of Python's exception classes may be raised and caught too (`raise TypeError("...")`, `raise X from cause`).
-- **`echo` is `print`,** of the items' `str`, side by side (`sep=""`).
 
 ### What a Module Adds
 
@@ -105,8 +90,6 @@ Some of Python's syntax is valid Nim syntax, and the checker accepts it with Pyt
 - Nim has no `b"..."`, and nor does NimToCy: a string literal is bytes where bytes are expected (a `PyBytes`, the argument of a bytes method other than `decode`), and the C string where a `char *` is. Elsewhere, write `PyBytes("...")`. `pyOr(a, b)`/`pyAnd(a, b)` are Python's value-returning `or` and `and`.
 - `(var y = f(); y != nil)` declares `y` inside an expression: Python's `(y := f()) is not None`.
 
-Python's comprehensions (`[x for x in xs]`) are not Nim syntax: write the loop. A loop that only fills a new list, set or dict becomes a comprehension in the output anyway (see **Loops**).
-
 ### Nim That Takes Another Shape
 
 A Python module can't express everything a Nim module can. These work, but differently from regular Nim, or only in a narrower form:
@@ -130,38 +113,9 @@ Some code that Nim compiles is an error, because its answer is already known or 
 - `` `=del` `` without a key on a class (a `ref object`, not a `{.pyclass.}`): use `=destroy` instead.
 - A `when` condition that is no `bool`, such as a number or a string.
 
-Not supported yet: a proc whose result is an `array` of Python objects or seqs, a `seq` of arrays (or of objects that hold seqs or Python objects), a `seq` that a closure shares, a class made with its fields named (`C(f: v)`), comprehension syntax, and Nim's other hooks.
+Not supported yet: a proc whose result is an `array` of Python objects or seqs, a `seq` of arrays (or of objects that hold seqs or Python objects), a `seq` that a closure shares, a class made with its fields named (`C(f: v)`), and Nim's other hooks.
 
 ## Reference
-
-### Types
-
-| Nim | C | Python |
-|---|---|---|
-| `int` / `uint` | `Py_ssize_t` / `size_t` | `int` |
-| `cint`, `cuint`, `clong`, `clonglong`, `cuchar`, ... | the C type | `int` |
-| `int8`, `uint8`, `int16`, ... `uint64` | `int8_t`, `uint8_t`, `int16_t`, ... `uint64_t` | `int` |
-| `float`/`float64`, `float32` | `double`, `float` | `float` |
-| `char` | `unsigned char`: `0 .. 255` to Python, as Nim's `ord` has it; C's `char` where a pointer or array holds it (a `cstring`'s) | `int` |
-| `bool` | C99 `bool` | `bool` |
-| `bint` | `int` | `bool` |
-| `ptr T`, `pointer`, `cstring` | `T *`, `void *`, `char *` | |
-| `Const[T]` | `const T` | |
-| `array[N, T]` | `T x[N]`; a proc's result, a struct of it (C returns no array), whose one member is the array | a list of its numbers, or the str of its chars |
-| `string` | a length, a capacity and a buffer of UTF-8 bytes, NUL-ended, as Nim's | `str`, by UTF-8 with `surrogateescape` |
-| `PyObject`, `PyDict`, `PyList`, `PyStr`, `PyTuple`, `PyBytes`, `Table[K, V]`, `HashSet[T]` | `PyObject *` | `object`, `dict`, `list`, `str`, ... (a `seq` is a value; a `PyList`, dict or set a reference: see [Statements and expressions](#statements-and-expressions)) |
-| `seq[T]` | a length and a buffer of items, as Nim's (of objects, references) | a `list` where Python gets or gives one |
-| `openArray[T]`, `var openArray[T]`, `varargs[T]` of C values (a plain proc's parameter) | a pointer to the first item and their number, a view of the caller's array, seq or string, as Nim's | none: a `def` or `cpdef` proc takes a `seq` |
-| `PyInt`, `PyBool`, a class imported from `py/`, a `{.pyclass.}`, a union, `Iterator[T]` | `PyObject *` | `int`, `bool`, ... |
-| `PyFloat` | `double` | `float` |
-| `type X = ref object [of B]` | a heap type, with a C struct of its fields | a class `X(B)` |
-| `type X = object` | `struct X` | |
-| `type X = enum` | a C enum | `int` |
-| `type X {.size: 1.} = enum` | kept in that many bytes, as Nim keeps it, so a struct with one has C's layout (`{.size: 2.}` `unsigned short`, `8` `unsigned long long`, signed where a value is negative) | `int` |
-| `set[E]`, `E` an enum of the module's (no explicit values, at most 64 members) | a bit set, as in Nim: `uint8_t` for up to 8 members, then `uint16_t`, `uint32_t`, `uint64_t`. `s.incl a` is `s \|= 1`, `a in s` is `(s & 1) != 0`; `+`, `*`, `-` are `\|`, `&`, `& ~` | `int` |
-| `type X = cint` | `typedef int X` | |
-| `OrNone[T]`, `PyUnion[A, B]`, `PyListOf[T]`, `PyDictOf[K, V]`, `(A, B)` | `PyObject *` | `T \| None`, `A \| B`, `list[T]`, `dict[K, V]`, `tuple[A, B]` |
-| `MemoryView[T]`, `MemoryViewC[T]` | a buffer view | a buffer of `T`s, any or C-contiguous |
 
 **Fields:** as in Nim, a field of an exported class can be used from another module only if it is declared `x*`; using a field without `*` from another module is an error. A field is visible to Python only with `{.public.}` (read and write) or `{.readonly.}`, and such a field needs no `*`.
 
