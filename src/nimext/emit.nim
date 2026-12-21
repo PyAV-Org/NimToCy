@@ -5733,8 +5733,29 @@ proc exprRaw(e: var Emitter; n: PNode): string =
       # (`T()` of a class, in a generic proc's instance: Python's `C()`)
       return e.objTmp("PyObject_CallNoArgs(" & e.classObj(n.typ, n) & ")", n)
     if n.typ != nil and n.typ.skipTypes(abstractInst).kind == tyRef:
-      e.fail(n, "a class made with its fields named (`" & typeToString(n.typ) &
-        "(f: v)`) is not done yet: make it, then set them")
+      # (`C(f: v)` of a class, Nim's: `new(C)`, which runs no `=cinit` and
+      # no `=init`, then each field named, in the order written)
+      let c = e.classOfType(n.typ.skipTypes({tyTypeDesc, tyGenericInst, tyAlias}))
+      if c == nil:
+        e.fail(n, "`" & typeToString(n.typ) & "(f: v)` of a class that is " &
+          "not one of the run's: make it, then set its attributes")
+      let t = e.classObj(n.typ, n)
+      var made = "__ntc_nim_new(" & t & ")"
+      if c.home == e.modName:
+        # (of this module's: its tp_new, called at once, as `new(C)`'s)
+        made = "__ntc_new_" & c.mang & "((PyTypeObject *)" & t & ", NULL, NULL)"
+        let proto = "static PyObject *__ntc_new_" & c.mang &
+          "(PyTypeObject *, PyObject *, PyObject *);"
+        if proto notin e.protos: e.protos.add proto
+      let o = e.objTmp(made, n)
+      for i in 1 ..< n.len:
+        let f = n[i]
+        if f.kind != nkExprColonExpr or f[0].kind != nkSym:
+          e.fail(f, "an object's field given by no name")
+        let cls = e.fieldClass(n.typ, f[0].sym)
+        if cls == nil: e.fail(f, "a field of no class of the run's")
+        e.assignInto(e.fieldAccess(cls, o, f[0].sym), f[0].sym.typ, f[1])
+      return o
     let name = e.cType(n.typ, n)
     var fields: seq[string]
     for i in 1 ..< n.len:

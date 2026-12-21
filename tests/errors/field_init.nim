@@ -90,3 +90,13 @@ type OpenCin* = ref object of RootObj              # fine: =cinit always runs
   inner: Inner
 proc `=cinit`(self: OpenCin) = self.inner = Inner()
 proc `=init`(self: OpenCin) {.def.} = discard
+
+# `C(f: v)` names the fields it assigns: one that it leaves out is assigned
+# after, as `new(C)`'s, when a variable takes the object.
+proc named*(): Made = Made(raw: 1, inner: Inner())  # fine: it names inner
+proc namedLater*(): Made =                         # fine: assigned after
+  result = Made(raw: 1)
+  result.inner = Inner()
+proc namedHalf*(): Made =                          # error: never assigned
+  result = Made(raw: 1)
+proc namedNil*(): Made = Made(inner: nil)          # error: nil

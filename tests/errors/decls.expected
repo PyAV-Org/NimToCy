@@ -1,7 +1,6 @@
 decls.nim(3, 1) Error: a generic `def`/`cpdef` proc, which Python calls, is not done: Python has no type arguments
 decls.nim(8, 3) Error: field 'where' has a C pointer/array type and cannot be exported to Python
 decls.nim(9, 3) Error: field 'sizes' has a C pointer/array type and cannot be exported to Python
-decls.nim(13, 12) Error: field initializers on a cdef class are unsupported; assign the fields after construction
 decls.nim(17, 6) Error: an imported C type must be `object`, not `ref object`
 decls.nim(18, 6) Error: {.anonymous.} is for enums
 decls.nim(20, 23) Error: a union's alternatives are Python types

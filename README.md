@@ -115,7 +115,7 @@ Some code that Nim compiles is an error, because its answer is already known or 
 - `` `=del` `` without a key on a class (a `ref object`, not a `{.pyclass.}`): use `=destroy` instead.
 - A `when` condition that is no `bool`, such as a number or a string.
 
-Not supported yet: a proc whose result is an `array` of Python objects or seqs, a `seq` of arrays (or of objects that hold seqs or Python objects), a `seq` that a closure shares, a class made with its fields named (`C(f: v)`), and Nim's other hooks.
+Not supported yet: a proc whose result is an `array` of Python objects or seqs, a `seq` of arrays (or of objects that hold seqs or Python objects), a `seq` that a closure shares, and Nim's other hooks.
 
 ## Reference
 
@@ -142,6 +142,7 @@ Not supported yet: a proc whose result is an `array` of Python objects or seqs, 
 | ``proc `=init`(self: C, ...)``, ``proc `=cinit`(self: C, ...)`` | `__init__`, and the C-level constructor that runs when the object is made, before `__init__` (neither is a Nim hook, but they are named like one). `` super().`=init`(args) `` calls the base's `__init__`. |
 | `C(x)` | Nim's conversion when `x` is of a class related to `C`, the object itself. Otherwise Python's call, which makes a new `C` of `x`, even when `x` is a `PyObject` that is a `C` already; `cast[C](x)` or a parameter typed `C` takes it as one. |
 | `new(C)` | Nim's `new`: the object with its fields zero (`nil`, `0`, `None`), running no `=cinit` (its own or its bases') and no `=init`. |
+| `C(f: v, g: w)` | Nim's object construction: the object as `new(C)` makes it (no `=cinit`, no `=init`), then each field named, a base class's too, in the order written. A field of a class type that isn't `OrNone[T]`, when not named, must be assigned before the object is used, as after `new(C)`. `C()` and `C(x)` are still Python's call of the class. |
 | `type C {.noPythonNew.} = ref object ...` | A class Python can't make: `C()` raises `TypeError: cannot create 'm.C' instances`, as do its subclasses' calls, Python's own subclasses included (`Py_TPFLAGS_DISALLOW_INSTANTIATION`). Nim code makes one with `new(C)`, in any module. Use it instead of a `=cinit` that raises. |
 | ``proc `=destroy`(self: C)`` | The class's destructor; see [Destructors and the GC](#destructors-and-the-gc) |
 | ``proc `=del`(self: C)`` | An error on a class (a `ref object`): free resources in `=destroy` instead. On a `{.pyclass.}` it is `__del__`; with a key, `` `=del`(self, key) `` is `__delitem__`. |

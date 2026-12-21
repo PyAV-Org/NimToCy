@@ -44,3 +44,37 @@ proc narrowed*(p: Piece): Block {.def.} = Block(p)
 proc noPiece*(): OrNone[Block] {.def.} =
   let p: OrNone[Piece] = nil
   Block(p)
+
+# `C(f: v)`, Nim's: the object as `new(C)` makes it (no `=cinit`, no
+# `=init`), then each field named, a base's too, in the order written
+type
+  Part* = ref object of RootObj
+    size: cint
+    label: PyStr
+    extra: PyObject
+    ratio: float
+  Whole* {.noPythonNew.} = ref object of Part
+    part: Part
+    count: int
+  Ran* = ref object of RootObj
+    ran: bool
+    n: cint
+
+proc `=cinit`(self: Ran) = self.ran = true
+
+proc partOf*(size: cint; label: PyStr): PyTuple {.def.} =
+  let p = Part(size: size, label: label, ratio: 0.5)
+  (p.size, p.label, p.extra, p.ratio)
+proc wholeOf*(count: int): PyTuple {.def.} =
+  let w = Whole(count: count, size: 2, label: "w", part: Part(size: 7, label: "in"))
+  (w.count, w.size, w.label, w.part.size, w.part.label, w.extra)
+proc wholeLater*(): PyTuple {.def.} =
+  # (a field of a class that it does not name: assigned before any use)
+  var w = Whole(count: 1, label: "x")
+  w.part = Part(label: "late")
+  (w.count, w.part.label)
+proc ranOf*(): PyTuple {.def.} =
+  let r = Ran(n: 3)
+  (r.ran, r.n, new(Ran).ran, Ran().ran)
+proc madePart*(label: PyStr): Part {.def.} = Part(label: label, extra: label)
+proc labelOf*(p: Part): PyTuple {.def.} = (p.label, p.extra)

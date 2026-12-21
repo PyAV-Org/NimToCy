@@ -502,6 +502,16 @@ proc xrWalk(e: var Emitter; n: PNode) =
     if n.len >= 2: e.xrIndex(n[0], n.sons[1 .. ^1])
   of nkAsgn, nkFastAsgn:
     if n.len == 2: e.xrNilField(n[0], n[1])
+  of nkObjConstr:
+    # (`C(f: nil)` of a field that is never None)
+    for i in 1 ..< n.len:
+      let f = n[i]
+      if f.kind == nkExprColonExpr and f[0].kind == nkSym and
+          xrBare(f[1]).kind == nkNilLit and e.ownClassOf(n.typ) != nil and
+          e.ownClassOf(f[0].sym.typ) != nil and not e.orNoneField(f[0].sym):
+        let c = e.ownClassOf(f[0].sym.typ).name
+        e.report(f[1], "`" & f[0].sym.name.s & "` (a field of class `" & c &
+          "`) can't be nil; declare it `OrNone[" & c & "]` if it may be")
   of nkCallKinds:
     let s = xrCallee(n)
     if s != nil:

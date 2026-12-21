@@ -51,4 +51,5 @@ try:
 except TypeError:
     pass
 assert mods_use.area(3, 4) == 15
+assert mods_use.counterMade(4, "t") == (4, "t")
 print("mods_use: all checks passed")

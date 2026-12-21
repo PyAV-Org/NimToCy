@@ -6,3 +6,5 @@ field_init.nim(58, 9) Error: this `return` leaves `result.inner` unassigned on s
 field_init.nim(78, 3) Error: the end of `viaHalf` leaves `result.inner` unassigned on some path, which is never None otherwise; assign it, or declare it `OrNone[...]`
 field_init.nim(83, 13) Error: `readsFirst` is handed `result` before its field `inner` is assigned, and uses it (line 70 of field_init.nim) before assigning it; assign it first, or declare it `OrNone[...]`
 field_init.nim(87, 1) Error: a Python subclass of Open may override `__init__` and not call this `=init`, leaving `self.inner` None: assign it in `=cinit`, declare it `OrNone[...]`, or mark Open {.final.}
+field_init.nim(101, 10) Error: the end of `namedHalf` leaves `result.inner` unassigned on some path, which is never None otherwise; assign it, or declare it `OrNone[...]`
+field_init.nim(102, 38) Error: `inner` (a field of class `Inner`) can't be nil; declare it `OrNone[Inner]` if it may be

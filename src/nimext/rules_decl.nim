@@ -231,9 +231,6 @@ proc checkCalls(d: var DeclSources; e: var Emitter; n: PNode) =
           e.reportTyped(n[0], "proc " & s.name.s & " of module " &
             home.splitFile.name & " takes a " & typeToString(s.typ.n[1].sym.typ) &
             "; import it to call it here")
-  if n.kind == nkObjConstr and n.len > 1 and e.isOwnClass(n.typ):
-    e.reportTyped(n[0], "field initializers on a cdef class are unsupported; " &
-      "assign the fields after construction")
   for i in 0 ..< n.safeLen:
     if n.kind in routineDefs and i != bodyPos: continue
     d.checkCalls(e, n[i])

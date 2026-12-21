@@ -38,9 +38,10 @@ proc inUnion(a, b: InitFlow): InitFlow =
   for id, v in b.unset: result.unset[id] = v
 
 proc inMade(e: var Emitter; n: PNode): ClassInfo =
-  ## The class that `n` makes, `new(C)` (the checker's `new(CPyClass)`) or
-  ## ``C.`=new`(C)``, or nil.
+  ## The class that `n` makes, `new(C)` (the checker's `new(CPyClass)`),
+  ## `C(f: v)` or ``C.`=new`(C)``, or nil.
   let b = xrBare(n)
+  if b.kind == nkObjConstr and b.len > 1: return e.ownClassOf(b.typ)
   if b.kind notin nkCallKinds or b.len < 1 or b[0].kind != nkSym: return nil
   let s = b[0].sym
   if s.magic == mNew or s.name.s in ["new", "=new"]: e.ownClassOf(b.typ) else: nil
@@ -63,6 +64,17 @@ proc inAllRequired(e: var Emitter; c: ClassInfo): seq[PSym] =
     for f in e.inRequired(b):
       if not done.anyIt(it.id == f.id): result.add f
     b = b.base
+
+proc inLeftBy(e: var Emitter; c: ClassInfo; n: PNode): seq[PSym] =
+  ## The fields that `n`, which makes a `c`, leaves None: all that `new(C)`
+  ## does, but those that `C(f: v)` names.
+  result = e.inAllRequired(c)
+  let b = xrBare(n)
+  if b.kind == nkObjConstr:
+    for i in 1 ..< b.len:
+      if b[i].kind == nkExprColonExpr and b[i][0].kind == nkSym:
+        let given = b[i][0].sym.id
+        result = result.filterIt(it.id != given)
 
 proc inUse(e: var Emitter; fl: var InitFlow; s: PSym; n: PNode) =
   ## `s`, an object being made, used where its fields may still be None.
@@ -184,7 +196,7 @@ proc inWalk(e: var Emitter; fl: var InitFlow; n: PNode; resultSym: PSym): bool =
       fl.unset.del tb.sym.id
       fl.pending.del tb.sym.id
       if made != nil:
-        fl.pending[tb.sym.id] = e.inAllRequired(made)
+        fl.pending[tb.sym.id] = e.inLeftBy(made, n[1])
         fl.made[tb.sym.id] = n[1]
       return true
     e.inWalk(fl, t, resultSym)
@@ -199,7 +211,7 @@ proc inWalk(e: var Emitter; fl: var InitFlow; n: PNode; resultSym: PSym): bool =
           else: e.inNilStore(fl, v, n[^1])
     let made = e.inMade(n[^1])
     if made != nil and n.len == 3 and n[0].kind == nkSym:
-      fl.pending[n[0].sym.id] = e.inAllRequired(made)
+      fl.pending[n[0].sym.id] = e.inLeftBy(made, n[^1])
       fl.made[n[0].sym.id] = n[^1]
     true
   of nkCallKinds:

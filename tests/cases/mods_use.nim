@@ -82,3 +82,8 @@ proc sealedSubHere*(): SealedHere {.def.} =
   result.m = 3
 
 proc area*(w, h: int): int {.def.} = corners(w, h)[3] + corners(w, h)[1]
+
+# `C(f: v)` of another module's class: made as `new(C)` makes it
+proc counterMade*(n: cint; tag: PyObject): PyTuple {.def.} =
+  let c = Counter(n: n, tag: tag)
+  (c.n, c.tag)
