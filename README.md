@@ -326,7 +326,7 @@ The APIs that 3.12's and 3.13's headers lack (`PyDict_GetItemRef`, `PyObject_Get
 - Tracebacks cite the `.nim` file, by proc and line.
 - A closure is Nim's: it shares the variables it reads with the proc that made it.
 - Modules keep their state in C variables: no subinterpreters, no reloading.
-- Modules linked into one binary (a bundle) share one copy of the runtime's cold helpers: with GCC or Clang, outside Windows, they are weak hidden symbols. A module linked alone keeps all of them, unless LTO drops what it doesn't use; `-DNIMEXT_STATIC_RUNTIME` makes them static again.
+- Modules linked into one binary (a bundle) share one copy of the runtime's cold helpers: with GCC or Clang they are weak hidden symbols, and with MSVC or clang-cl COMDATs the linker picks one of. A module linked alone keeps all of them, unless LTO drops what it doesn't use; `-DNIMEXT_STATIC_RUNTIME` makes them static again.
 
 ## Layout
 

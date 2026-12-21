@@ -82,28 +82,37 @@ static inline PyObject *__ntc_xnewref(PyObject *o) { __ntc_xincref(o); return o;
 #define __NTC_HAVE_313 __NTC_SINCE(3, 13)
 #define __NTC_HAVE_314 __NTC_SINCE(3, 14)
 
-/* What every module of a run has alike, its cold helpers and the values
-   that are the same for all of Python: one copy, the linker's, when the
-   modules are linked together (as in a bundle). (Static under MSVC, or
-   with NIMEXT_STATIC_RUNTIME, where one module alone keeps only what it
-   uses without LTO.) */
-#if (defined(__GNUC__) || defined(__clang__)) && !defined(_WIN32) && \
-    !defined(NIMEXT_STATIC_RUNTIME)
+/* What every module of a run has alike, its cold helpers (__NTC_SHARED)
+   and the values that are the same for all of Python (__NTC_SHARED_DATA):
+   one copy, the linker's, when the modules are linked together (as in a
+   bundle). With GCC or Clang, weak hidden symbols; with MSVC or clang-cl,
+   COMDATs the linker picks one of ("inline", but not inlined: the cold
+   path's own, as weak ones are). Static with NIMEXT_STATIC_RUNTIME, or
+   MinGW, where one module alone keeps only what it uses without LTO. */
+#if defined(NIMEXT_STATIC_RUNTIME)
+#define __NTC_SHARED static
+#define __NTC_SHARED_DATA static
+#elif defined(_MSC_VER)
+#define __NTC_SHARED __declspec(noinline) __inline
+#define __NTC_SHARED_DATA __declspec(selectany)
+#elif (defined(__GNUC__) || defined(__clang__)) && !defined(_WIN32)
 #define __NTC_SHARED __attribute__((weak, visibility("hidden")))
+#define __NTC_SHARED_DATA __attribute__((weak, visibility("hidden")))
 #else
 #define __NTC_SHARED static
+#define __NTC_SHARED_DATA static
 #endif
 
 /* None itself (its address, not only its value) is a few generated
    constant tables' (see emit.nim's constTuple): one variable for it,
    whichever target, so they need no target of their own. Below abi3t,
    `__ntc_start` below sets it to Py_None directly, no call needed. */
-__NTC_SHARED PyObject *__ntc_none;
+__NTC_SHARED_DATA PyObject *__ntc_none = NULL;
 #ifdef Py_TARGET_ABI3T
 /* True, False and NotImplemented too are a call each under abi3t
    (Py_GetConstantBorrowed): they, and None, are read once, when the
    module is made, and are the same objects for as long as Python runs. */
-__NTC_SHARED PyObject *__ntc_true, *__ntc_false, *__ntc_notimpl;
+__NTC_SHARED_DATA PyObject *__ntc_true = NULL, *__ntc_false = NULL, *__ntc_notimpl = NULL;
 #undef Py_None
 #define Py_None __ntc_none
 #undef Py_True
@@ -120,7 +129,7 @@ __NTC_SHARED PyObject *__ntc_true, *__ntc_false, *__ntc_notimpl;
 #define Py_IsFalse(x) ((x) == __ntc_false)
 /* Whether this Python is free-threaded, as `sys.abiflags` says ("t"),
    where a dict's lock is needed. (Without the flags: taken to be.) */
-__NTC_SHARED int __ntc_ft = 1;
+__NTC_SHARED_DATA int __ntc_ft = 1;
 #elif defined(Py_GIL_DISABLED)
 #define __ntc_ft 1   /* the full API, built against a free-threaded Python */
 #else
@@ -273,16 +282,16 @@ static __inline void __ntc_bset_op(uint8_t *r, const uint8_t *a, const uint8_t *
 
 static PyObject *__ntc_m;          /* the module */
 static PyObject *__ntc_d;          /* its dict */
-__NTC_SHARED PyObject *__ntc_builtins;   /* the builtins module */
-__NTC_SHARED PyObject *__ntc_empty_tuple;
+__NTC_SHARED_DATA PyObject *__ntc_builtins = NULL;   /* the builtins module */
+__NTC_SHARED_DATA PyObject *__ntc_empty_tuple = NULL;
 static PyObject *__ntc_modname;    /* its __name__ */
 static const char *__ntc_filename; /* the .py the line numbers are of */
 static PyObject *__ntc_tb_cache;   /* line -> code object */
 static PyObject *__ntc_tb_globals;   /* (the globals an entry is made in) */
-__NTC_SHARED PyObject *__ntc_MethodType;
+__NTC_SHARED_DATA PyObject *__ntc_MethodType = NULL;
 /* Where the data of a closure, function or generator starts in it: the
    same for each, as they derive from `object` alone. */
-__NTC_SHARED Py_ssize_t __ntc_obj_off;
+__NTC_SHARED_DATA Py_ssize_t __ntc_obj_off = 0;
 static PyObject *__ntc_FuncType;   /* functions that bind as methods */
 static PyObject *__ntc_GenType;
 static PyObject *__ntc_BoxType;
@@ -3752,7 +3761,7 @@ typedef struct { PyObject **dst; char kind; const char *s; Py_ssize_t n; } __ntc
    (NULL where this Python has none: see __ntc_builtin_at), 'U' a builtin
    type's method (NULL where it has none: see __ntc_call_meth), 'T' a tuple
    and 'F' a frozenset of other constants */
-static int __ntc_make_consts(__ntc_const *c) {
+__NTC_SHARED int __ntc_make_consts(__ntc_const *c) {
   for (; c->dst; c++) {
     PyObject *o = NULL;
     switch (c->kind) {
@@ -3810,7 +3819,7 @@ static int __ntc_make_consts(__ntc_const *c) {
 #ifdef NIMEXT_WITHOUT_ASSERTIONS
 #define __ntc_assertions_on() 0
 #else
-__NTC_SHARED int __ntc_assertions = 1;
+__NTC_SHARED_DATA int __ntc_assertions = 1;
 #define __ntc_assertions_on() __ntc_assertions
 #endif
 static int __ntc_start(PyObject *m, const char *filename) {
