@@ -1,3 +1,3 @@
 enum_obj.nim(8, 24) Error: type mismatch: `and` of a Python object and an enum; write `cint(a) and cint(b)` for its bits
 enum_obj.nim(9, 29) Error: type mismatch: `or` of an enum and a Python object; write `cint(a) or cint(b)` for its bits
-enum_obj.nim(11, 72) Error: type mismatch: `xor` of a Python object and an enum; write `cint(a) xor cint(b)` for its bits
+enum_obj.nim(11, 51) Error: type mismatch: `xor` of a Python object and an enum; write `cint(a) xor cint(b)` for its bits

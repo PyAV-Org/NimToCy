@@ -329,6 +329,7 @@ type
     file: string      ## "" for a line that is in no file
     line: int
     shift: int        ## columns added before the line's text
+    mark: int         ## where `soleMark` starts on the line (1-based), or 0
 
   Imports* = Table[string, seq[(int, string)]]
     ## for each module, by file: the line of each import statement that
@@ -2506,7 +2507,7 @@ proc layOut(members: seq[Module]; imports: Imports;
       name = up
       inc result
   # (see `sharedMembers`)
-  if members[0].shared: head.add ("import nimext_shared", ("", 0, 0))
+  if members[0].shared: head.add ("import nimext_shared", ("", 0, 0, 0))
   for index in 0 ..< members.len:
     let m = members[index]
     let file = m.file
@@ -2530,31 +2531,31 @@ proc layOut(members: seq[Module]; imports: Imports;
           # (what narrows a name stands before the line's own text)
           var shift = m.shift.getOrDefault(l)
           let narrowed = lines[l - 1].find(" {.used.} = pyNarrowed(")
-          if lines[l - 1].strip.startsWith(soleMark):
-            shift += soleMark.len
+          # (on the line of the header too, `proc f(): T = g(x)`)
+          let mark = lines[l - 1].find(soleMark) + 1
           if narrowed >= 0 and lines[l - 1].strip.startsWith("var "):
             let ends = lines[l - 1].find("); ", narrowed)
             if ends >= 0:
               shift += ends + 3 - (lines[l - 1].len - lines[l - 1].strip(
                 trailing = false).len)
-          part.add (lines[l - 1], (file, l, shift))
+          part.add (lines[l - 1], (file, l, shift, mark))
     if starts.len > 0: put(rest, 1, starts[0] - 1)
     else: put(rest, 1, lines.len)
     for (target, line) in m.extra:
       if target notin files and line notin extras:
         extras.incl line
-        late.add (line, ("", 0, 0))
+        late.add (line, ("", 0, 0, 0))
     for (given, line) in m.classes:
       let name = m.renamed.getOrDefault(given, given)
       values.add ("let " & written(name & classSuffix) & "* = PyClassOf[" &
-        written(name) & "]()", (file, line, 0))
+        written(name) & "]()", (file, line, 0, 0))
       # (what a dynamic access gives is taken for the class: see cy.nim)
       # (`_Name` and `Name` are one name to Nim, after a prefix)
       # (Its name is quoted: Nim's reordering then keeps it before every
       # proc that follows, which it otherwise may read first.)
       values.add ("converter `nimextDyn" & name.replace("_", "U") &
         "`*(x: PyDyn): " &
-        written(name) & " = discard", (file, line, 0))
+        written(name) & " = discard", (file, line, 0, 0))
       # (so a list, a set or a tuple of them: what `d.get(key, [])` gives;
       # but only of one the project writes, where one may be wanted: a
       # converter costs each call whose argument is not its parameter's)
@@ -2564,7 +2565,7 @@ proc layOut(members: seq[Module]; imports: Imports;
           continue
         values.add ("converter `nimextDyn" & kind & name.replace("_", "U") &
           "`*(x: PyDyn): " & kind & "[" & written(name) & "] = discard",
-          (file, line, 0))
+          (file, line, 0, 0))
       # (and any tuple is a tuple of them, as Cython has a `tuple`: its items
       # unchecked)
       let tupled = "PyTupleOf[" & given & "]" in wanted or
@@ -2572,7 +2573,7 @@ proc layOut(members: seq[Module]; imports: Imports;
       for given in (if tupled: @["PyTuple", "tuple[]"] else: @[]):
         values.add ("converter `nimextTupleOf" & name.replace("_", "U") &
           (if given == "PyTuple": "" else: "E") & "`*(x: " & given &
-          "): PyTupleOf[" & written(name) & "] = discard", (file, line, 0))
+          "): PyTupleOf[" & written(name) & "] = discard", (file, line, 0, 0))
       # A list or set of the class is one of each class it is `of`, as a
       # list of Python's is. (To Nim, `PyListOf[Sub]` is no `PyListOf[Base]`.)
       var base = m.bases.getOrDefault(given)
@@ -2584,11 +2585,11 @@ proc layOut(members: seq[Module]; imports: Imports;
               kind & "[" & m.renamed.getOrDefault(base, base) & "]" notin wanted:
             continue
           values.add ("when compiles(default(" & kind & "[" & up &
-            "])) and " & written(name) & " is " & up & ":", (file, line, 0))
+            "])) and " & written(name) & " is " & up & ":", (file, line, 0, 0))
           values.add ("  converter `nimext" & kind &
             name.replace("_", "U") & $depth & "`*(x: " & kind & "[" &
             written(name) & "]): " & kind & "[" & up & "] = discard",
-            (file, line, 0))
+            (file, line, 0, 0))
         var next = ""
         for other in members:
           if base in other.bases: next = other.bases[base]
@@ -2596,10 +2597,10 @@ proc layOut(members: seq[Module]; imports: Imports;
         inc depth
       if given in m.iterated:
         values.add ("iterator items*(a: " & written(name) & "): PyDyn = discard",
-          (file, line, 0))
+          (file, line, 0, 0))
       if given in m.asked:
         values.add ("proc contains*(a: " & written(name) &
-          "; b: auto): bool = discard", (file, line, 0))
+          "; b: auto): bool = discard", (file, line, 0, 0))
       for field in m.callables.getOrDefault(given):
         # `self.read(n)` calls what the field `read` holds. (Not where a
         # module has a variable, a type or an import of that name, which
@@ -2608,7 +2609,7 @@ proc layOut(members: seq[Module]; imports: Imports;
         values.add ("template " & written(field) & "*(self: " & written(name) &
           "; args: varargs[untyped]): PyDyn = pyFieldCall(self, " &
           escape(field) & ", args)",
-          (file, line, 0))
+          (file, line, 0, 0))
       # A class with `__getattr__` has whatever that gives: any name.
       var forwards = false
       for n in m.tree:
@@ -2625,13 +2626,13 @@ proc layOut(members: seq[Module]; imports: Imports;
         let names = ", [" & (m.added.getOrDefault(given) &
           (if forwards: @["*"] else: @[])).mapIt(it.escape).join(", ") & "], "
         values.add ("macro `.`*(self: " & written(name) & "; field: untyped): " &
-          call & "nil, nil" & names & "0)", (file, line, 0))
+          call & "nil, nil" & names & "0)", (file, line, 0, 0))
         values.add ("macro `.()`*(self: " & written(name) & "; field: untyped; " &
           "args: varargs[untyped]): " & call & "args, nil" & names & "1)",
-          (file, line, 0))
+          (file, line, 0, 0))
         values.add ("macro `.=`*(self: " & written(name) & "; field: untyped; " &
           "value: untyped): " & call & "nil, value" & names & "2)",
-          (file, line, 0))
+          (file, line, 0, 0))
     for i, n in m.tree:
       let first = starts[i]
       let last = if i + 1 < starts.len: starts[i + 1] - 1 else: lines.len
@@ -2657,7 +2658,7 @@ proc layOut(members: seq[Module]; imports: Imports;
             pyImports.incl piece
             kept.add piece
         if kept.len > 0:
-          head.add (indent & kept.join("; "), (file, first, 0))
+          head.add (indent & kept.join("; "), (file, first, 0, 0))
         continue
       if last < first: continue   # (two statements on one line)
       case n.kind
@@ -2675,10 +2676,10 @@ proc layOut(members: seq[Module]; imports: Imports;
           put(types, first + 1, last)
         elif line.startsWith("type "):
           # `type T = object` and its indented fields, two columns in
-          types.add ("  " & line[5 .. ^1], (file, first, -3))
+          types.add ("  " & line[5 .. ^1], (file, first, -3, 0))
           for l in first + 1 .. last:
             if lines[l - 1].strip.len > 0 and l notin m.drop:
-              types.add ("  " & lines[l - 1], (file, l, 2))
+              types.add ("  " & lines[l - 1], (file, l, 2, 0))
         else:
           put(rest, first, last)
       of nkIteratorDef:
@@ -2699,7 +2700,7 @@ proc layOut(members: seq[Module]; imports: Imports;
           let text = renderTree(twin, {renderNoComments}).replace("\n", " ")
           if text.startsWith("iterator "):
             chunk.add ("proc " & text["iterator ".len .. ^1] &
-              ": PyDyn = discard", (file, lineOf(n), 0))
+              ": PyDyn = discard", (file, lineOf(n), 0, 0))
         put(chunk, first, last)
         var uses: HashSet[string]
         proc idents(x: PNode) =
@@ -2722,16 +2723,17 @@ proc layOut(members: seq[Module]; imports: Imports;
           # (a statement, in a proc of its own that runs where it stands:
           # see `checkFiles`)
           rest.add ("proc " & topLevelProc & $index & "_" & $lineOf(n) &
-            "() {.used.} =", (file, lineOf(n), 0))
+            "() {.used.} =", (file, lineOf(n), 0, 0))
           var body: seq[(string, Origin)]
           put(body, first, last)
           for (text, o) in body:
-            rest.add ("  " & text, (o.file, o.line, o.shift + 2))
+            rest.add ("  " & text, (o.file, o.line, o.shift + 2,
+                                    (if o.mark > 0: o.mark + 2 else: 0)))
           continue
         let decl = forwardDecl(n)
         if decl.len > 0 and n.kind == nkMethodDef:
-          methods.add (depthOf(n), (decl, (file, lineOf(n), 0)))
-        elif decl.len > 0: forward.add (decl, (file, lineOf(n), 0))
+          methods.add (depthOf(n), (decl, (file, lineOf(n), 0, 0)))
+        elif decl.len > 0: forward.add (decl, (file, lineOf(n), 0, 0))
         put(rest, first, last)
   # An iterator goes after the others that it names, of any member (its
   # name too: another class's iterator of that name), as Nim reads one
@@ -2750,8 +2752,8 @@ proc layOut(members: seq[Module]; imports: Imports;
   methods.sort(proc (a, b: (int, (string, Origin))): int = cmp(a[0], b[0]))
   for (_, decl) in methods: forward.add decl
   var text = @[reorder]
-  origins = @[("", 0, 0)]
-  for part in [head, late, early, @[("type", ("", 0, 0))], types, values,
+  origins = @[("", 0, 0, 0)]
+  for part in [head, late, early, @[("type", ("", 0, 0, 0))], types, values,
                forward, iters, rest]:
     if types.len == 0 and part.len == 1 and part[0][0] == "type": continue
     for (line, origin) in part:
@@ -2871,7 +2873,7 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
     if f in merged:
       writeFile(copy, "import " & merged[f].changeFileExt("").escape &
         "\nexport " & merged[f].splitFile.name & "\n")
-      origins[copy] = @[(f, 1, 0), (f, 1, 0), (f, 1, 0)]
+      origins[copy] = @[(f, 1, 0, 0), (f, 1, 0, 0), (f, 1, 0, 0)]
       continue
     var where: seq[Origin]
     writeFile(copy, layOut(@[mods[i]], imports, where, wanted))
@@ -2937,7 +2939,12 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
           let origin = if line in 1 .. where.len: where[line - 1]
                        else: where[^1]
           if origin.file.len > 0 and colEnd > stop + 2:
-            let col = parseInt(output[stop + 2 ..< colEnd]) - origin.shift
+            var col = parseInt(output[stop + 2 ..< colEnd])
+            if origin.mark > 0 and col >= origin.mark:
+              # (past the mark the checker wrote before a body, the column
+              # of its text; on the mark, the body's)
+              col = max(origin.mark, col - soleMark.len)
+            col -= origin.shift
             fixed = origin.file & "(" & $origin.line & ", " & $max(col, 1)
             stop = colEnd
           else:
