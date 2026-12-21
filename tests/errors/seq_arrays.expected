@@ -1,1 +1,1 @@
-seq_arrays.nim(4, 7) Error: nimc: a seq of arrays is not done yet
+seq_arrays.nim(4, 7) Error: nimext: a seq of arrays is not done yet

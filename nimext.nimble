@@ -6,7 +6,7 @@ description   = "Translate Nim syntax into C for Python's free-threaded stable A
 license       = "MIT"
 srcDir        = "src"
 installExt    = @["nim", "h"]
-bin           = @["nimext", "nimc"]
+bin           = @["nimext"]
 
 # Dependencies
 

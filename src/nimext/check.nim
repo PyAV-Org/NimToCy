@@ -5,7 +5,7 @@
 ## All the files of a run are checked by one `nim check`, of a module that
 ## imports each of them: a module many of them import is checked once.
 
-import std/[os, osproc, strutils, sequtils, hashes, sets, times, tables,
+import std/[os, osproc, strutils, sequtils, hashes, sets, tables,
   algorithm]
 import compiler/renderer
 import ./parse
@@ -283,8 +283,8 @@ const reorder = "{.experimental: \"codeReordering\".}; " &
 type
   CheckRunner* = proc (nim: string; args: seq[string]): (string, int)
     ## Runs Nim's checker with `args`, as `nim` would: its messages and its
-    ## exit code. (`nimc` runs the semantic pass in process, and keeps what
-    ## it typed.)
+    ## exit code. (nimext runs the semantic pass in process, and keeps what
+    ## it typed: see front.nim.)
 
   CheckResult* = object
     output*: string         ## the compiler's messages, with the files' own paths
@@ -2763,30 +2763,20 @@ proc layOut(members: seq[Module]; imports: Imports;
 
 proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
                  extraPaths: seq[string] = @[];
-                 defines: seq[string] = @[]; cache = true;
+                 defines: seq[string] = @[];
                  imports: Imports = initTable[string, seq[(int, string)]](),
-                 runner: CheckRunner = nil;
-                 topLevelProcs = false; runName = "";
-                 keep = false;
+                 runner: CheckRunner;
+                 topLevelProcs = false;
                  texts = initTable[string, string]();
                  os = ""; cpu = ""): CheckResult =
-  ## Runs one `nim check` over `files`. `modules` are the other `.nim` files
-  ## they import, directly or not: the checker reads a copy of each file, in
-  ## which `import py/...` is rewritten (see `rewritePyImports`), and an
-  ## imported module that is not listed is read as it is.
-  ##
-  ## With `cache`, a check that passed is not run again while the files,
-  ## the options and the Nim compiler stay the same (`NIMEXT_NO_CACHE=1`
-  ## runs it anyway). That takes `modules` to be complete.
+  ## Runs one check of Nim's, as `nim check` would, over `files`, with
+  ## `runner`. `modules` are the other `.nim` files they import, directly or
+  ## not: the checker reads a copy of each file, in which `import py/...` is
+  ## rewritten (see `rewritePyImports`), and an imported module that is not
+  ## listed is read as it is.
   ##
   ## `imports` says which of the files import which: those of an import
   ## cycle are checked as one module (see `mergeCycle`).
-  ##
-  ## `runner`, if given, runs the checker in place of `nim check` (and the
-  ## cache is not used). `runName` names the tree of copies Nim reads (else
-  ## one for the process), which `keep` leaves: a runner may then hand the
-  ## command to be run later, and a second call, of the same tree, read what
-  ## it printed (the tester runs many at once so).
   ##
   ## `os` is the system the check is for, as `--os` names it ("" for the
   ## host).
@@ -2803,36 +2793,24 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
     try: nimExe()
     except OSError:
       # (a runner given NIMROOT needs no `nim`)
-      if runner != nil and existsEnv("NIMROOT"): getEnv("NIMROOT") / "bin" / "nim"
+      if existsEnv("NIMROOT"): getEnv("NIMROOT") / "bin" / "nim"
       else: raise
   let inputs = files.mapIt(absolutePath(it)).deduplicate
   var all = inputs
   for m in modules:
     if absolutePath(m) notin all: all.add absolutePath(m)
   var sources: seq[string]
-  var stamp = nim & "\n" & defines.join(" ") & "\n" & os & "\n" & cpu & "\n" & extraPaths.join("\n")
-  try:
-    let info = getFileInfo(nim)
-    stamp.add "\n" & $info.size & " " & $info.lastWriteTime.toUnix
-  except OSError: discard
   for i, f in all:
     let text = if f in texts: texts[f] else: readFile(f)
     result.texts[f] = text
     sources.add rewritePyImports(text)[0]
-    stamp.add "\n" & (if i < inputs.len: "check " else: "module ") & f &
-      "\n" & $sources[^1].len & "\n" & sources[^1]
-  let passed = support / ("passed-" & toHex(cast[uint64](hash(stamp))) & "-" &
-    $stamp.len)
-  let cached = cache and runner == nil and getEnv("NIMEXT_NO_CACHE").len == 0
-  if cached and fileExists(passed): return
 
   # A tree of its own for each run: nothing stale can satisfy an import.
-  let root = support / (if runName.len > 0: runName else: "run" & $getCurrentProcessId())
+  let root = support / ("run" & $getCurrentProcessId())
   removeDir(root)
   defer:
     # (`NIMEXT_KEEP_CHECK=1` leaves what Nim read, to look at.)
-    if keep: discard
-    elif getEnv("NIMEXT_KEEP_CHECK").len == 0: removeDir(root)
+    if getEnv("NIMEXT_KEEP_CHECK").len == 0: removeDir(root)
     else: stderr.writeLine "nimext: the checker's files are in " & root
   # The copy Nim reads of each file, and where each of its lines is from.
   var origins: Table[string, seq[Origin]]
@@ -2914,9 +2892,7 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
   if os.len > 0: args.add "--os:" & os   # (the system the C is for)
   if cpu.len > 0: args.add "--cpu:" & cpu   # (and the processor)
   args.add target
-  var (output, code) =
-    if runner != nil: runner(nim, args)
-    else: execCmdEx(quoteShell(nim) & " " & args.map(quoteShell).join(" "))
+  var (output, code) = runner(nim, args)
   if getEnv("NIMEXT_KEEP_CHECK").len > 0:
     writeFile(root / "nim-output.txt", output)   # (as Nim wrote it)
     writeFile(root / "nim-command.txt", quoteShell(nim) & " " &
@@ -2992,5 +2968,3 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
     if f in failed: result.failed.add f
   if code != 0 and result.failed.len == 0:
     result.failed = inputs   # an error that names no file of ours
-  if cached and code == 0 and result.output.len == 0:
-    writeFile(passed, "")

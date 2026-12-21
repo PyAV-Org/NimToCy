@@ -1,4 +1,4 @@
-## For `nimext --check` and nimc: `std/algorithm`'s procs of a Python
+## For Nim's checker and nimext: `std/algorithm`'s procs of a Python
 ## object, which a module that imports `std/algorithm` has besides Nim's
 ## own of an `openArray` (a `seq` keeps those). Each has no body: nimc has
 ## its C.

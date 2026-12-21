@@ -1,12 +1,12 @@
 ## Test runner.
 ##
-## 1. Checker: every case and example must pass `nimext --check`; every
-##    `tests/checkerrors/*.nim` must fail with each line of its `.expected`
-##    file appearing in the output (substring match: Nim's wording varies).
-##    `--update` rewrites these `.expected` files too.
-## 2. `nimc`: every `tests/errors/*.nim` must fail with
-##    exactly the messages in the matching `.expected` file (`--update`
-##    rewrites them), and every case and example must compile
+## 1. Errors: every `tests/errors/*.nim` must fail with exactly the
+##    messages in the matching `.expected` file, and `nimext check` of
+##    every `tests/checkerrors/*.nim` must fail with each line of its
+##    `.expected` file appearing in the output (substring match: Nim's
+##    wording varies), and write nothing. `--update` rewrites both kinds
+##    of `.expected` file.
+## 2. C: every case and example must compile
 ##    to C, once, for the free-threaded stable ABI (abi3t: 3.15 and later).
 ##    When a C compiler and a Python 3.15 or later are there
 ##    (`$NIMEXT_PYTHON_ABI3T`, `python3.15t`, `python3.15`), the cases are
@@ -23,17 +23,16 @@
 ##    found), and the full API against a free-threaded 3.14's headers
 ##    (`$NIMEXT_PYTHON_314T`, `python3.14t`) and a GIL 3.14's
 ##    (`$NIMEXT_PYTHON_314`, `python3.14`).
-## 3. Speed: `tests/bench/guard.nim`, built by nimc, is timed and the
+## 3. Speed: `tests/bench/guard.nim`, built by nimext, is timed and the
 ##    result printed; it never fails. Set `NIMEXT_BENCH=0` to skip it.
 ##
-## What runs another program (`nim check`, nimc, the C compiler, Python)
+## What runs another program (nimext, the C compiler, Python)
 ## runs as many at once as there are processors, and its results are shown
-## in order. nimc is built only when a source of it is newer than the last
+## in order. nimext is built only when a source of it is newer than the last
 ## build. The builds are in the temp dir, shared by testers: a second one
 ## stops while one runs.
 
 import std/[os, osproc, strutils, algorithm, times, exitprocs]
-import ../src/nimext/[parse, imports, check]
 
 let root = currentSourcePath.parentDir.parentDir
 let update = "--update" in commandLineParams()
@@ -99,94 +98,9 @@ proc runAll(cmds: seq[string]): seq[(string, int)] =
       finished = true
     if not finished: sleep 5
 
-var generated: seq[string]   # (every case and example, with what each
-                              # imports found: see imports.nim)
-for file in sources("tests/cases") & sources("examples"):
-  scanImports(file, @[], @["nimextTest"])
-  generated.add file
-
-echo "nim checker"
 let examples = root / "examples"
-type CheckJob = object
-  ## One `nim check`, as the command line checks its files: with the
-  ## modules they import, and which of them import each other, as the
-  ## translator found them by then.
-  files, modules, defines: seq[string]
-  imports: Imports
-  cmd: string
-var checkJobs: seq[CheckJob]
 
-proc checkLater(files, defines: seq[string]): int =
-  ## A check to run with the others (see `checkResult`): its number.
-  result = checkJobs.len
-  var job = CheckJob(files: files, modules: importedModules(), defines: defines,
-    imports: moduleImports())
-  var cmd = ""
-  discard checkFiles(files, job.modules, @[examples], defines, cache = false,
-    imports = job.imports, runName = "job" & $result, keep = true,
-    runner = proc (nim: string; args: seq[string]): (string, int) =
-      cmd = quoteShell(nim)
-      for a in args: cmd.add " " & quoteShell(a)
-      ("", 0))
-  job.cmd = cmd
-  checkJobs.add job
-
-var checkOutputs: seq[(string, int)]
-proc checkResult(k: int): CheckResult =
-  ## What check `k` found, of what its `nim check` printed.
-  let job = checkJobs[k]
-  let printed = checkOutputs[k]
-  checkFiles(job.files, job.modules, @[examples], job.defines, cache = false,
-    imports = job.imports, runName = "job" & $k,
-    runner = proc (nim: string; args: seq[string]): (string, int) = printed)
-
-var eachCase: seq[(string, int)]
-for file in generated:
-  eachCase.add (file, checkLater(@[file], @["nimextTest"]))
-let bad = sources("tests/checkerrors")
-for file in bad:
-  # (what they import; their mistakes are the checker's to find)
-  try: scanImports(file, @[], @[])
-  except NimSyntaxError: discard
-let all = generated
-# (one `nim check` for many files, which says which of them have errors)
-let together = checkLater(all & bad, @["nimextTest"])
-var eachBad: seq[(string, int)]
-for file in bad: eachBad.add (file, checkLater(@[file], @[]))
-var cmds: seq[string]
-for job in checkJobs: cmds.add job.cmd
-checkOutputs = runAll(cmds)
-
-for (file, k) in eachCase:
-  let res = checkResult(k)
-  check res.code == 0 and res.output.len == 0, "check " & file.relativePath(root)
-  if res.code != 0 or res.output.len > 0: echo res.output.indent(8)
-block:
-  let res = checkResult(together)
-  check res.code != 0 and res.failed == bad, "check all the files in one run"
-  if res.failed != bad: echo res.output.indent(8)
-for (file, k) in eachBad:
-  let res = checkResult(k)
-  let (output, code) = (res.output, res.code)
-  let expectedPath = file.changeFileExt("expected")
-  if update:
-    var lines: seq[string]
-    for line in output.splitLines:
-      if " Error: " in line and "has no type" notin line:
-        # Keep `file(line, col) Error: summary`, without directories.
-        var l = line.split(" [")[0].split(" for type")[0]
-        let at = l.find(".nim(")
-        l = l[l.rfind('/', 0, at) + 1 .. ^1]
-        if l notin lines: lines.add l
-    writeFile(expectedPath, lines.join("\n") & "\n")
-    continue
-  var missing: seq[string]
-  for want in readFile(expectedPath).strip.splitLines:
-    if want notin output: missing.add want
-  check code != 0 and missing.len == 0, "check errors " & file.relativePath(root)
-  for m in missing: echo "        missing: ", m
-
-echo "nimc"
+echo "nimext"
 block nimcStep:
   # the cases, of which each group's modules use each other (in one run)
   const nimcCases = ["cints", "carrays", "scalars", "plain", "objects",
@@ -204,7 +118,7 @@ block nimcStep:
   removeDir(nbuild)
   createDir(nbuild / "out")
   # (built again only when a source of it is newer: it takes a while)
-  let nimcExe = getTempDir() / ("nimext_nimc_bin-" & NimVersion) / "nimc"
+  let nimcExe = getTempDir() / ("nimext_bin-" & NimVersion) / "nimext"
   var stale = not fileExists(nimcExe)
   if not stale:
     let built = getLastModificationTime(nimcExe)
@@ -215,12 +129,12 @@ block nimcStep:
   if stale:
     createDir(nimcExe.parentDir)
     let (bout, bcode) = execCmdEx("nim c --hints:off -d:release -o:" &
-      quoteShell(nimcExe) & " " & quoteShell(root / "src/nimc.nim"))
-    check bcode == 0, "build nimc"
+      quoteShell(nimcExe) & " " & quoteShell(root / "src/nimext.nim"))
+    check bcode == 0, "build nimext"
     if bcode != 0:
       echo bout.indent(8)
       break nimcStep
-  else: check true, "nimc built already"
+  else: check true, "nimext built already"
   let nimRoot = findExe("nim").expandFilename.parentDir.parentDir
   var compiler = ""   # the nimble package of the compiler's sources
   for d in walkDirs(getHomeDir() / ".nimble/pkgs2/nim-" & NimVersion & "-*"):
@@ -245,10 +159,10 @@ block nimcStep:
   let nimcRuns = runAll(nimcCmds)
   for i, ex in exampleNames:
     let (xout, xcode) = nimcRuns[i]
-    check xcode == 0, "nimc " & ex
+    check xcode == 0, "nimext " & ex
     if xcode != 0: echo xout.indent(8)
   # nimext's errors: each of `tests/errors` must fail with exactly the
-  # messages of its `.expected` file (the checker's, then nimc's rules').
+  # messages of its `.expected` file (the checker's, then nimext's rules').
   block errorsStep:
     let errs = sources("tests/errors")
     var errCmds: seq[string]
@@ -271,10 +185,47 @@ block nimcStep:
       check code != 0 and msg == readFile(expectedPath),
         "errors " & file.relativePath(root)
       if msg != readFile(expectedPath): showDiff(expectedPath, msg)
-  var cases: seq[string]   # (those whose C nimc wrote)
+  # Nim's mistakes, as `nimext check` tells them: each of
+  # `tests/checkerrors` must fail with every line of its `.expected` file
+  # in what is printed, and nothing is written.
+  block checkStep:
+    let bad = sources("tests/checkerrors")
+    var checkCmds: seq[string]
+    for file in bad:
+      checkCmds.add "cd " & quoteShell(file.parentDir) & " && " & env &
+        quoteShell(nimcExe) & " check -p:" & quoteShell(examples) & " " &
+        quoteShell(file.extractFilename) & " 2>&1"
+    for i, (output, code) in runAll(checkCmds):
+      let file = bad[i]
+      let expectedPath = file.changeFileExt("expected")
+      if update:
+        var lines: seq[string]
+        for line in output.splitLines:
+          if " Error: " in line and "has no type" notin line:
+            # Keep `file(line, col) Error: summary`, without directories.
+            var l = line.split(" [")[0].split(" for type")[0]
+            let at = l.find(".nim(")
+            l = l[l.rfind('/', 0, at) + 1 .. ^1]
+            if l notin lines: lines.add l
+        writeFile(expectedPath, lines.join("\n") & "\n")
+        continue
+      var missing: seq[string]
+      for want in readFile(expectedPath).strip.splitLines:
+        if want notin output: missing.add want
+      check code != 0 and missing.len == 0 and
+        not fileExists(file.changeFileExt("c")),
+        "check errors " & file.relativePath(root)
+      for m in missing: echo "        missing: ", m
+    # (a module with no mistake: nothing said, and nothing written)
+    let good = root / "tests/cases/plain.nim"
+    let (gout, gcode) = execCmdEx(env & quoteShell(nimcExe) &
+      " check -d:nimextTest " & quoteShell(good))
+    check gcode == 0 and gout.strip.len == 0 and
+      not fileExists(good.changeFileExt("c")), "check tests/cases/plain.nim"
+  var cases: seq[string]   # (those whose C nimext wrote)
   for i, group in groups:
     let (gout, gcode) = nimcRuns[exampleNames.len + i]
-    check gcode == 0, "nimc " & group.join(" ")
+    check gcode == 0, "nimext " & group.join(" ")
     if gcode == 0: cases.add group
     else: echo gout.indent(8)
   # Pythons that load the free-threaded stable ABI: 3.15 and later.
@@ -489,7 +440,7 @@ block nimcStep:
   let src = root / "tests/bench/guard.nim"
   let (nout, ncode) = execCmdEx(env & quoteShell(nimcExe) & " --outdir:" &
     quoteShell(bench / "c") & " " & quoteShell(src))
-  check ncode == 0, "nimc guard"
+  check ncode == 0, "nimext guard"
   if ncode != 0:
     echo nout.indent(8)
     break nimcStep

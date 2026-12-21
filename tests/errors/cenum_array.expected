@@ -1,1 +1,1 @@
-cenum_array.nim(8, 7) Error: nimc: an array indexed by C's enum `SendKind` is not done yet: its values are C's, not Nim's; size it by its last member
+cenum_array.nim(8, 7) Error: nimext: an array indexed by C's enum `SendKind` is not done yet: its values are C's, not Nim's; size it by its last member

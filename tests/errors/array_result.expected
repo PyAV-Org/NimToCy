@@ -1,1 +1,1 @@
-array_result.nim(4, 1) Error: nimc: a proc's `array` result of Python objects or seqs is not done yet
+array_result.nim(4, 1) Error: nimext: a proc's `array` result of Python objects or seqs is not done yet

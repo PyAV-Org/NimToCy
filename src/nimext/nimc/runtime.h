@@ -2077,7 +2077,7 @@ __NTC_SHARED PyObject *__ntc_lazy_type(PyObject **type, Py_ssize_t *offset, void
   if (!t) {
     char msg[300];
     PyErr_Print();
-    PyOS_snprintf(msg, sizeof(msg), "nimc: %s.%s, of a module of an import cycle, "
+    PyOS_snprintf(msg, sizeof(msg), "nimext: %s.%s, of a module of an import cycle, "
       "is used before that module has made it", modname, name);
     Py_FatalError(msg);
   }
