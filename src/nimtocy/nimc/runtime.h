@@ -2198,7 +2198,12 @@ typedef struct { Py_ssize_t len; __ntc_seqp *p; } __ntc_seq;
 /* An item size of seqs (Nim's `seq[string]`, `seq[seq[T]]`), each owned. */
 #define __NTC_OWNS ((size_t)1 << (sizeof(size_t) * 8 - 1))
 #define __NTC_SEQS (sizeof(__ntc_seq) | __NTC_OWNS)
-#define __NTC_ISZ(isz) ((isz) & ~__NTC_OWNS)
+/* An item size of Python objects (Nim's `seq[PyObject]`), a reference
+   each, which the seq holds. */
+#define __NTC_OBJS ((size_t)1 << (sizeof(size_t) * 8 - 2))
+#define __NTC_PYS (sizeof(PyObject *) | __NTC_OBJS)
+#define __NTC_HOLDS (__NTC_OWNS | __NTC_OBJS)
+#define __NTC_ISZ(isz) ((isz) & ~__NTC_HOLDS)
 
 /* Its items, after the capacity. Room for one more is kept, zeroed after
    the last: a string's NUL, which makes `cstring(s)` free. */
@@ -2212,7 +2217,11 @@ static void __ntc_seq_free(__ntc_seq *s);
 /* Items `a ..< b` of `s` freed, of seqs it owns. */
 static void __ntc_seq_drop(__ntc_seq *s, Py_ssize_t a, Py_ssize_t b) {
   Py_ssize_t i;
-  if (!s->p || !(s->p->h.isz & __NTC_OWNS)) return;
+  if (!s->p || !(s->p->h.isz & __NTC_HOLDS)) return;
+  if (s->p->h.isz & __NTC_OBJS) {
+    for (i = a; i < b; i++) Py_CLEAR(__NTC_ITEMS(PyObject *, *s)[i]);
+    return;
+  }
   for (i = a; i < b; i++) __ntc_seq_free(&__NTC_ITEMS(__ntc_seq, *s)[i]);
 }
 static void __ntc_seq_free(__ntc_seq *s) {
@@ -2247,7 +2256,7 @@ static int __ntc_seq_reserve(__ntc_seq *s, Py_ssize_t need, size_t isz) {
   s->p = p;
   /* (past the last, zeroed: of seqs, all, each one that holds none) */
   memset(__NTC_ITEMS(char, *s) + (size_t)s->len * sz, 0,
-         (isz & __NTC_OWNS) ? (size_t)(cap + 1 - s->len) * sz : sz);
+         (isz & __NTC_HOLDS) ? (size_t)(cap + 1 - s->len) * sz : sz);
   return 0;
 }
 /* `dst` becomes `n` zeroed items (what it held is freed). */
@@ -2290,8 +2299,12 @@ static int __ntc_seq_dup(__ntc_seq *dst, __ntc_seq src) {
 static int __ntc_seq_copyto(void *dst, const void *src, Py_ssize_t n, size_t isz) {
   Py_ssize_t i;
   if (!n) return 0;
-  if (!(isz & __NTC_OWNS)) {
+  if (!(isz & __NTC_HOLDS)) {
     memcpy(dst, src, (size_t)n * isz);
+    return 0;
+  }
+  if (isz & __NTC_OBJS) {
+    for (i = 0; i < n; i++) ((PyObject **)dst)[i] = Py_XNewRef(((PyObject *const *)src)[i]);
     return 0;
   }
   for (i = 0; i < n; i++)
@@ -2306,7 +2319,7 @@ static int __ntc_seq_copyto(void *dst, const void *src, Py_ssize_t n, size_t isz
 __NTC_SHARED int __ntc_seq_assign(__ntc_seq *dst, __ntc_seq src, size_t isz) {
   __ntc_seq r = {0};
   if (dst->p == src.p && dst->len == src.len) return 0;
-  if (!(isz & __NTC_OWNS) && dst->p != src.p && src.len <= __NTC_CAP(*dst)) {
+  if (!(isz & __NTC_HOLDS) && dst->p != src.p && src.len <= __NTC_CAP(*dst)) {
     if (src.len) memcpy(__NTC_ITEMS(char, *dst), __NTC_ITEMS(char, src), (size_t)src.len * isz);
     dst->len = src.len;
     __NTC_END(*dst, isz);
@@ -2577,6 +2590,23 @@ static PyObject *__ntc_seq_repr(PyObject *x) {
   return r;
 }
 /* `s.pop()`'s index: the last, or -1 (an IndexError). */
+/* The collector's visit of the objects a seq holds, or its seqs do. */
+static int __ntc_seq_visit(__ntc_seq s, visitproc visit, void *arg) {
+  Py_ssize_t i;
+  int r;
+  if (!s.p || !(s.p->h.isz & __NTC_HOLDS)) return 0;
+  for (i = 0; i < s.len; i++) {
+    if (s.p->h.isz & __NTC_OBJS) Py_VISIT(__NTC_ITEMS(PyObject *, s)[i]);
+    else if ((r = __ntc_seq_visit(__NTC_ITEMS(__ntc_seq, s)[i], visit, arg))) return r;
+  }
+  return 0;
+}
+/* An object a seq held, its reference taken (None of nil). */
+static PyObject *__ntc_obj_take(PyObject **at) {
+  PyObject *o = *at;
+  *at = NULL;
+  return o ? o : Py_NewRef(Py_None);
+}
 static Py_ssize_t __ntc_seq_pop(__ntc_seq *s) {
   if (!s->len) {
     PyErr_SetString(PyExc_IndexError, "index out of bounds, the container is empty");

@@ -1,0 +1,107 @@
+## A `seq` of Python objects is Nim's: a length and a buffer of
+## references, each the seq's own, copied with it; a list only where it
+## meets Python.
+
+type
+  Node* = ref object of RootObj
+    name {.public.}: string
+    kids: seq[Node]
+  Pair = object
+    objs: seq[PyObject]
+    n: int
+
+proc made*(a, b: PyObject): seq[PyObject] {.def.} =
+  result = @[a, b]
+  result.add a
+  result.insert(b, 0)
+
+proc edited*(xs: seq[PyObject]): seq[PyObject] {.def.} =
+  var ys = xs
+  ys.delete(0)
+  ys.del(0)
+  ys[0] = "first"
+  ys.add 7
+  ys.setLen(ys.len + 1)
+  ys
+
+proc copied*(xs: seq[PyObject]): (seq[PyObject], seq[PyObject]) {.def.} =
+  var a = xs
+  let b = a
+  a.add nil
+  a[0] = 0
+  (a, b)
+
+proc walked*(xs: seq[PyObject]): (int, seq[PyObject], seq[PyObject]) {.def.} =
+  var count = 0
+  var odd: seq[PyObject]
+  for i, x in xs:
+    if i mod 2 == 1: odd.add x
+    count += 1
+  var ys = xs
+  for y in ys.mitems: y = "m"
+  (count, odd, ys)
+
+proc sliced*(xs: seq[PyObject]): (seq[PyObject], seq[PyObject]) {.def.} =
+  (xs[1 .. ^2], xs & xs[0 ..< 1])
+
+proc compared*(xs, ys: seq[PyObject]; v: PyObject): (bool, bool, string) {.def.} =
+  (xs == ys, v in xs, $xs)
+
+proc fresh*(n: int): seq[PyObject] {.def.} =
+  result = newSeq[PyObject](n)
+  result[^1] = "end"
+
+proc strs*(xs: seq[PyStr]): seq[PyStr] {.def.} =
+  result = xs
+  result.add "z"
+
+proc nested*(xss: seq[seq[PyObject]]): seq[seq[PyObject]] {.def.} =
+  result = xss
+  result[0].add "in"
+  var none: seq[PyObject]
+  none.add nil
+  result.add none
+
+proc paired*(xs: seq[PyObject]): (seq[PyObject], int) {.def.} =
+  var p = Pair(objs: xs, n: xs.len)
+  let q = p
+  p.objs.add "p"
+  (q.objs & p.objs, q.n)
+
+proc tree*(): Node {.def.} =
+  result = Node()
+  result.name = "root"
+  let kid = Node()
+  kid.name = "kid"
+  result.kids.add kid
+  kid.kids.add result   # a cycle, which the GC breaks
+
+proc kidNames*(n: Node): seq[string] {.def.} =
+  for k in n.kids: result.add k.name
+
+proc plainSeq(x: PyObject): seq[PyObject] =
+  result = @[x]
+  result.add x
+
+proc viaPlain*(x: PyObject): seq[PyObject] {.def.} = plainSeq(x)
+
+proc asList*(x: PyObject): PyList {.def.} = @[x, x]
+
+# an openArray of objects: a view of a seq's or an array's references
+proc firstAndCount(xs: openArray[PyObject]): (PyObject, int) =
+  var n = 0
+  for x in xs:
+    if x != nil: n += 1
+  (xs[0], n)
+
+proc blank(xs: var openArray[PyObject]) =
+  for x in xs.mitems: x = nil
+  xs[0] = "b"
+
+proc viewed*(xs: seq[PyObject]): (PyObject, int, seq[PyObject], PyObject) {.def.} =
+  let (f, n) = firstAndCount(xs)
+  var ys = xs
+  blank(ys)
+  var arr: array[2, PyObject]
+  arr[0] = "a"
+  (f, n, ys, firstAndCount(arr.toOpenArray(1, 1))[0])

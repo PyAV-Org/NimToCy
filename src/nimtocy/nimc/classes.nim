@@ -854,13 +854,20 @@ proc heldSeqs(e: var Emitter; f: PSym): seq[string] =
   ## The seqs of a tuple, an object or an array that the field holds.
   if f.holds or f.isWeakref: @[] else: e.seqItems(f.typ).mapIt(it[0])
 
+proc heldObjSeqs(e: var Emitter; f: PSym): seq[string] =
+  ## The seqs the field holds, itself or a tuple's, an object's or an
+  ## array's, that hold Python objects: the collector's to visit and clear.
+  if f.holds or f.isWeakref: @[]
+  elif isCSeq(f.typ): (if holdsObjs(f.typ): @[""] else: @[])
+  else: e.seqItems(f.typ).filterIt(holdsObjs(it[1])).mapIt(it[0])
+
 proc needsGc(e: var Emitter; c: ClassInfo): bool =
   ## Whether the class, or a base, holds objects: only such a class is the
   ## collector's, as in Cython.
   var c = c
   while c != nil:
     for f in c.fields:
-      if e.held(f).len > 0: return true
+      if e.held(f).len > 0 or e.heldObjSeqs(f).len > 0: return true
     c = c.base
 
 proc classStruct(e: var Emitter; c: ClassInfo; lazy = false) =
@@ -1070,6 +1077,9 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
     L.add "  { int r = __ntc_trav_" & c.base.mang & "(o, visit, arg); if (r) return r; }"
   for f in c.fields:
     for (q, _) in e.held(f): L.add "  Py_VISIT(" & p & "->" & fieldName(f) & q & ");"
+    for q in e.heldObjSeqs(f):
+      L.add "  { int r = __ntc_seq_visit(" & p & "->" & fieldName(f) & q &
+        ", visit, arg); if (r) return r; }"
   L.add "  return 0;"
   L.add "}"
   # (`{.noGcClear.}`: the collector leaves the fields, for `=destroy`, its
@@ -1081,6 +1091,8 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
     for f in c.fields:
       for (q, _) in e.held(f):
         L.add "  __NTC_SET(" & p & "->" & fieldName(f) & q & ", Py_NewRef(Py_None));"
+      for q in e.heldObjSeqs(f):
+        L.add "  __ntc_seq_free(&" & p & "->" & fieldName(f) & q & ");"
     if c.base != nil: L.add "  __ntc_clear_" & c.base.mang & "(o);"
   else: L.add "  (void)o;"
   L.add "  return 0;"

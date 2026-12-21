@@ -47,11 +47,12 @@ type
   ptrdiff_t* = int
 
   OrNone*[T] = T                 ## `T | None`
-  PyListOf*[T: ref object] = ref object of PyList
-    ## `list[T]`: its items are `T`s, Python objects (a class's too)
+  PyListOf*[T] = ref object of PyList
+    ## `list[T]`: its items are `T`s, Python objects or classes (nimc
+    ## says so: see `cType`)
   PySetOf*[T] = ref object of PySet    ## `set[T]`
   PyDictOf*[K, V] = PyDict       ## `dict[K, V]`
-  PyTupleOf*[T: ref object] = ref object of PyTuple
+  PyTupleOf*[T] = ref object of PyTuple
     ## `tuple[T, ...]`: its items are `T`s, Python objects
   PyKwargs* = PyDict             ## `**kwargs`
   # `PyUnion[A, B, ...]`: the checker counts its members (a generic type
@@ -1712,6 +1713,18 @@ iterator pairs*[T](a: PyListOf[T]): (int, T) = discard
 iterator pairs*(a: PyList | PyTuple): (int, PyDyn) = discard
   ## of any list or tuple: its index is an `int` all the same
 proc add*(a: PyList; x: auto) {.capi: "PyList_Append(#1, #2)".} = discard
+# (a seq of objects is Nim's: these, which take an `openArray`, are its
+# own, not a list's that the seq converts to)
+template `[]`*[T: ref object; U, V](s: seq[T]; x: HSlice[U, V]): seq[T] =
+  system.`[]`(s, x)
+template `&`*[T: ref object](a, b: seq[T]): seq[T] = system.`&`(a, b)
+template `&`*[T: ref object](a: seq[T]; b: T): seq[T] = system.`&`(a, b)
+template `&`*[T: ref object](a: T; b: seq[T]): seq[T] = system.`&`(a, b)
+template contains*[T: ref object](a: seq[T]; x: T): bool = system.contains(a, x)
+template add*[T: not ref](a: var seq[PyObject]; x: T) =
+  ## `xs.add 0` of a seq of objects: into the seq itself, the value boxed
+  ## (not into a list converted from it)
+  system.add(a, toPy(x))
 proc incl*(a: PySet; x: auto) {.capi: "PySet_Add(#1, #2)".} = discard
   ## `s.incl x`: Python's `s.add(x)`
 proc excl*(a: PySet; x: auto) {.capi: "(PySet_Discard(#1, #2) < 0 ? -1 : 0)".} = discard
