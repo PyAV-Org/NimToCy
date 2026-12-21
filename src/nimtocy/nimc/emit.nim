@@ -8709,6 +8709,9 @@ proc box(e: var Emitter; t: PType; c: string; n: PNode): string =
       return "PyLong_FromUnsignedLongLong((unsigned long long)(" & c & "))"
     if tt.kind == tyArray:
       let item = tt.elementType.skipTypes(abstractRange + {tyGenericInst, tyAlias})
+      if item.kind == tyEmpty:
+        # (`[]`, of nothing, where a Python value is expected: an empty list)
+        return "PyList_New(0)"
       if item.kind == tyChar:
         # (a C string in an array: Python's str of it, to its NUL)
         return "PyUnicode_FromString((const char *)" & c & ")"

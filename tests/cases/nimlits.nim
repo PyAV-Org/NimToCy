@@ -120,3 +120,13 @@ proc noShapes*(): PyListOf[OrNone[Shape]] {.def.} = returned(nil)
 proc called(f: PyObject; a, b: PyObject): PyObject = f([a, b], axis = 2)
 
 proc listArg*(f: PyObject): PyObject {.def.} = called(f, 1, "x")
+
+# an empty `[]` where a Python value is expected, outside a `{.def.}` proc:
+# in an `if` expression's branch, and as an argument: an empty list
+proc listOrEmpty(x: PyObject): PyList =
+  return (if x != nil: PyList(x) else: [])
+
+proc defaulted(d: PyDict; k: PyObject): PyObject = d.setdefault(k, [])
+
+proc empties*(x: PyObject; d: PyDict): (PyList, PyObject) {.def.} =
+  (listOrEmpty(x), defaulted(d, 1))

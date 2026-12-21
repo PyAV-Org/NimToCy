@@ -30,3 +30,7 @@ assert m.noShapes() == [None]
 assert m.tails(sq) == (4, 1), m.tails(sq)
 assert m.listArg(lambda xs, axis: (xs, axis)) == ([1, "x"], 2)
 print("nimlits: lists where expected checked")
+d = {}
+assert m.empties(None, d) == ([], []) and d == {1: []}
+assert m.empties((1, 2), d)[0] == [1, 2] and m.empties(None, d)[1] is d[1]
+print("nimlits: empty lists checked")
