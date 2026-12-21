@@ -19,7 +19,7 @@ proc compilerRoot(): string =
   for sub in ["pkgs2", "pkgs"]:
     for d in listDirs(nimbleDir / sub):
       if d.extractFilename.startsWith("nim-") and usable(d): found.add d
-  # (the one of the running compiler's version, so that NimToCy parses as
+  # (the one of the running compiler's version, so that nimext parses as
   # the `nim check` of `--check` does; else the newest)
   for d in found:
     if d.extractFilename.startsWith("nim-" & NimVersion & "-"): return d
@@ -31,4 +31,4 @@ let root = compilerRoot()
 if root.len > 0:
   switch("path", root)
 else:
-  echo "nimtocy: Nim compiler sources not found; run `nimble install nim@" & NimVersion & "`"
+  echo "nimext: Nim compiler sources not found; run `nimble install nim@" & NimVersion & "`"

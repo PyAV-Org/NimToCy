@@ -607,7 +607,7 @@ proc hasTick(on: bool): bool {.def.} =
 
 # `when`: only the branch Nim would compile is translated. Conditions may use
 # consts, {.compileTime.} procs and `defined` (the tester passes
-# -d:nimtocyTest).
+# -d:nimextTest).
 const Tier = 2
 proc doubled(x: int): int {.compileTime.} = 2 * x
 
@@ -622,7 +622,7 @@ type Rig = ref object of RootObj
     boost: cint
 
 proc rigged(x: cint): cint {.def.} =
-  when defined(nimtocyTest) and not defined(nimtocyNever):
+  when defined(nimextTest) and not defined(nimextNever):
     result = x + 1
   else:
     result = x

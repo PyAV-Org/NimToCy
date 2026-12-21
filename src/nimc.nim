@@ -1,4 +1,4 @@
-## `nimc`: compiles NimToCy's Nim straight to C for Python's C API (one C
+## `nimc`: compiles nimext's Nim straight to C for Python's C API (one C
 ## for 3.15's abi3t, 3.12's limited API and the full API), from the typed
 ## tree of Nim's own semantic pass.
 ##
@@ -11,9 +11,9 @@
 ## compiler's semantic pass is linked in).
 
 import std/[os, osproc, streams, parseopt, strutils, sequtils, algorithm, tables, sets]
-import nimtocy/[check, parse, imports]
+import nimext/[check, parse, imports]
 import compiler/[ast, renderer]
-import nimtocy/nimc/[front, emit, platforms]
+import nimext/nimc/[front, emit, platforms]
 
 proc eachSystem(outdir: string; on: seq[Target]): int =
   ## nimc run again for each of `on` (`--os`, `--cpu`), into a folder of its
@@ -158,7 +158,7 @@ proc main() =
   for _, insts in typed.graph.procInstCache:
     for inst in insts:
       run.instArgs[inst.sym.id] = inst.concreteTypes[0 ..< inst.genericParamsCount]
-  # (Cython's directives, as nimtocy takes them, that change C)
+  # (Cython's directives, as nimext takes them, that change C)
   for d in directives:
     let parts = d.split('=', 1)
     if parts.len != 2: quit "nimc: --directive takes NAME=VALUE, not: " & d
@@ -236,7 +236,7 @@ proc main() =
       failed = true
   findMethods(run)
   settle(run)
-  # (NimToCy's rules beyond Nim's: every module's errors, then nothing is
+  # (nimext's rules beyond Nim's: every module's errors, then nothing is
   # written)
   for (f, e) in emitters.mitems:
     for msg in checkRules(e):

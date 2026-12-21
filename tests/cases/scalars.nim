@@ -82,7 +82,7 @@ proc zeroes*(): PyList {.def.} =
   let r = zeroStruct()
   result.add (r.a, r.b)
 
-# `cpuEndian`: the C compiler's own build host decides, not nimtocy's
+# `cpuEndian`: the C compiler's own build host decides, not nimext's
 let isBig: bool = cpuEndian == bigEndian
 proc isBigEndian*(): bool {.def.} = isBig
 

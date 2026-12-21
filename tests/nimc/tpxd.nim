@@ -3,7 +3,7 @@
 ## every `.pxd` form `pxdparse.nim` is meant to handle. Run with:
 ##   nim r --hints:off tests/nimc/tpxd.nim
 import std/[os, strutils]
-import "../../src/nimtocy/nimc/pxdparse"
+import "../../src/nimext/nimc/pxdparse"
 
 const pyavDir = "/Users/wyatt/projects/PyAV/generated"
 

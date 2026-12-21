@@ -1,18 +1,21 @@
-# NimToCy
+# nimext
 
-NimToCy turns Nim into Python extension modules. You write a `.nim` file, in Nim, typed and checked by Nim's own checker, and get a module that Python imports. NimToCy writes C itself, one self-contained `name.c` per module, that serves three targets: Python 3.15's free-threaded stable ABI (`abi3t`), 3.12's limited API (run by 3.12 through 3.14 with the GIL), and the full API of a free-threaded Python. See [The C backend](#the-c-backend).
+nimext turns Nim into Python extension modules. You write a `.nim` file, in Nim, typed and checked by Nim's own checker, and get a module that Python imports. nimext writes C itself, one self-contained `name.c` per module, that serves three targets: Python 3.15's free-threaded stable ABI (`abi3t`), 3.12's limited API (run by 3.12 through 3.14 with the GIL), and the full API of a free-threaded Python. See [The C backend](#the-c-backend).
+
+nimext was called NimToCy, from when it translated Nim into Cython; it has written C itself since, and the old name and repository URL lead here.
 
 The code is Nim, and most of it means what it means in Nim. [How it differs from regular Nim](#how-it-differs-from-regular-nim) is the part to read first.
 
 **Requirements:** Nim 2.4, with its compiler sources (see [Layout](#layout)).
 
 ```sh
-nimble build
-./nimtocy examples/codec_context.nim          # writes codec_context.c
-./nimtocy -o:build src/*.nim                  # writes build/*.c
-./nimtocy -o:generated -p:. av include        # whole trees: generated/av/..., generated/include/...
-./nimtocy --check -p:examples examples/filters.nim  # type-check with `nim check`
-./nimtocy --check:on -p:examples examples/*.nim     # type-check, then write C
+git clone https://github.com/PyAV-Org/nimext.git
+cd nimext && nimble build
+./nimext examples/codec_context.nim          # writes codec_context.c
+./nimext -o:build src/*.nim                  # writes build/*.c
+./nimext -o:generated -p:. av include        # whole trees: generated/av/..., generated/include/...
+./nimext --check -p:examples examples/filters.nim  # type-check with `nim check`
+./nimext --check:on -p:examples examples/*.nim     # type-check, then write C
 nimble test
 ```
 
@@ -47,7 +50,7 @@ proc wrapCodecContext*(c_ctx: ptr AVCodecContext;
   return pyCtx
 ```
 
-`nimtocy -p:examples examples/codec_context.nim` writes `codec_context.c`:
+`nimext -p:examples examples/codec_context.nim` writes `codec_context.c`:
 a heap type `CodecContext`, with `options` a public `dict` attribute and
 `_shared_options` a Python object field; a vtable slot for `init`, which
 `VideoCodecContext` may override; and `wrapCodecContext` as a C function
@@ -57,18 +60,18 @@ The example is [`examples/codec_context.nim`](examples/codec_context.nim).
 
 ## How It Differs from Regular Nim
 
-The source is real Nim: NimToCy reads it with Nim's own parser, and `--check` runs Nim's own `nim check` over it. Where Nim and Python disagree, NimToCy follows Nim or rejects the code. What changes is what the code runs on. There is no Nim runtime, so memory and containers are Python's; a module adds a vocabulary for Python's side; and a few of Nim's features take a different shape, or are errors, because a Python module can't express them.
+The source is real Nim: nimext reads it with Nim's own parser, and `--check` runs Nim's own `nim check` over it. Where Nim and Python disagree, nimext follows Nim or rejects the code. What changes is what the code runs on. There is no Nim runtime, so memory and containers are Python's; a module adds a vocabulary for Python's side; and a few of Nim's features take a different shape, or are errors, because a Python module can't express them.
 
 ### There Is no Nim Runtime
 
 - It's reference counted and collected by Python's GC, not Nim's ARC/ORC. A `ref object` is a Python heap type, and `=destroy` is its destructor. Nim's other hooks, `=copy`, `=sink`, `=dup` and `=wasMoved`, have nothing to hook into, and are errors.
-- **The GC can clear fields before `=destroy` runs.** In a reference cycle, Python's GC sets an object's fields to `None` before it frees it, so `=destroy` is checked: it may read a Python field only after testing it for `nil`, unless the class is marked `{.noGcClear.}` (a cycle made only of such objects then can't be broken, and leaks). It may not pass the object to anything NimToCy can't follow (Python, C, another module's procs), which could keep a reference to it or use its fields.
+- **The GC can clear fields before `=destroy` runs.** In a reference cycle, Python's GC sets an object's fields to `None` before it frees it, so `=destroy` is checked: it may read a Python field only after testing it for `nil`, unless the class is marked `{.noGcClear.}` (a cycle made only of such objects then can't be broken, and leaks). It may not pass the object to anything nimext can't follow (Python, C, another module's procs), which could keep a reference to it or use its fields.
   - `$x` is a `string`, and `echo` prints strings.
 - **Exceptions are Python's.** Nim's names for them are Python's classes: `CatchableError` and `Defect` are `Exception`, `IndexDefect` `IndexError`, `OverflowDefect` `OverflowError`, `DivByZeroDefect` `ZeroDivisionError`, `AssertionDefect` `AssertionError`, `RangeDefect` `ValueError` (an integer converted into a range it is not in, `Natural` say, as Nim checks it), `NilAccessDefect` `AttributeError`, `ObjectConversionDefect` `TypeError`, and `ValueError`, `KeyError`, `OSError`, `IOError` and `EOFError` their own names. Nim's other defects are `Exception`. Any of Python's exception classes may be raised and caught too (`raise TypeError("...")`, `raise X from cause`).
 
 ### What a Module Adds
 
-A module of declarations, [`src/nimtocy/cy.nim`](src/nimtocy/cy.nim), is imported implicitly when the checker reads the source. It is Python's side, written as Nim:
+A module of declarations, [`src/nimext/cy.nim`](src/nimext/cy.nim), is imported implicitly when the checker reads the source. It is Python's side, written as Nim:
 
 - **Python's types:** `PyObject` (any object), `PyDict`, `PyList`, `PySet`, `PyTuple`, `PyBytes`, `PyInt`, `PyFloat`, `PyBool`, and typed forms (`PyListOf[T]`, `PyDictOf[K, V]`, `OrNone[T]`, `PyUnion[A, B]`, `(A, B)`), `MemoryView[T]`, `Iterator[T]`, `PyKwargs`.
 - **Python's names for a proc:** `{.def.}` is a Python function or method, `{.cpdef.}` both a C function and a Python one, and a plain `proc` a C function, which Python can't call.
@@ -87,7 +90,7 @@ Some of Python's syntax is valid Nim syntax, and the checker accepts it with Pyt
 - In a `{.def.}` proc, `[a, b]` is Python's list, of any values (a list of like C values is still a C array), and `let t = (a, b)`, of no type, Python's tuple. Elsewhere, in a plain or `cpdef` proc and at the top level, they are Nim's: `let x = [a, b]`, of no type, is a `seq` (`seq[string]` of strings), another `[a, b]` an array, and `(a, b)` a tuple. A type said, `let t: (int, string)` or `let x: seq[T]`, is always Nim's. Where a `PyList` or `PyListOf[C]` is expected (`var x: PyList = [y]`, a result, an argument), an array or seq of objects is converted to a list of them. `{a, b}` and `{k: v}` are Python's set and dict, of any values. In `x in {1, 2}` of int literals, the set is Python's where `x` is a Python object, so any ints work (`-4`, `300`), and Nim's own where `x` is a number.
 - `with x as y:`, `global x`, `del x`, `raise E from e`, `a is b` and `a isnot b`, `yieldFrom x`, `a[i, j]`.
 - Python's builtins: `isinstance`, `getattr`, `hasattr`, `str`, `dict`, `list`, `bytes`, `range(n)` as a value, and calls with `*args` and `**kwargs`. `print`, `sorted` and `reversed` need `from py/builtins import ...`, since Nim's `echo` and `std/algorithm` are there.
-- Nim has no `b"..."`, and nor does NimToCy: a string literal is bytes where bytes are expected (a `PyBytes`, the argument of a bytes method other than `decode`), and the C string where a `char *` is. Elsewhere, write `PyBytes("...")`. `pyOr(a, b)`/`pyAnd(a, b)` are Python's value-returning `or` and `and`.
+- Nim has no `b"..."`, and nor does nimext: a string literal is bytes where bytes are expected (a `PyBytes`, the argument of a bytes method other than `decode`), and the C string where a `char *` is. Elsewhere, write `PyBytes("...")`. `pyOr(a, b)`/`pyAnd(a, b)` are Python's value-returning `or` and `and`.
 - `(var y = f(); y != nil)` declares `y` inside an expression: Python's `(y := f()) is not None`.
 
 ### Nim That Takes Another Shape
@@ -157,7 +160,7 @@ Not supported yet: a proc whose result is an `array` of Python objects or seqs, 
 - **`round(x, places)`** is Nim's, `round(x * 10^places) / 10^places`, so `round(2.675, 2)` is 2.68 (2.675 × 100 is 267.5 in a double), where Python's decimal rounding gives 2.67.
 - **Blocks:** `block:` is its statements, in a scope of their own, and `break name` leaves it, as in Nim. `let v = block: ...`, `v = block: ...` and `return block: ...` take the block's last expression; such a block can't be left by `break`.
 - **Scope:** a local belongs to the block that declares it, as in Nim. Using it after that block has ended (a `var` in one branch of an `if`, assigned in the other; a loop variable after its loop) is an error, though Python would allow it: declare it before the block. `releaseGil:` and `acquireGil:` are templates, not blocks, so what they declare stays visible.
-- **Assertions:** `assert c, msg` is Python's `assert`: off when Python runs with `-O`, condition and all, as Nim's is with `--assertions:off`. The module reads `sys.flags.optimize` as it starts; C built with `-DNIMTOCY_WITHOUT_ASSERTIONS` drops it. `doAssert` is always on, as in Nim: `if not c: raise AssertionError(msg)`. Either raises `AssertionError` with the message alone, not Nim's text of the condition.
+- **Assertions:** `assert c, msg` is Python's `assert`: off when Python runs with `-O`, condition and all, as Nim's is with `--assertions:off`. The module reads `sys.flags.optimize` as it starts; C built with `-DNIMEXT_WITHOUT_ASSERTIONS` drops it. `doAssert` is always on, as in Nim: `if not c: raise AssertionError(msg)`. Either raises `AssertionError` with the message alone, not Nim's text of the condition.
 - **Immutability:** as in Nim, parameters (but `sink` ones), `let`s and loop variables can't be assigned, nor can what they hold by value: a field or item of a C struct or array, or a list, which `add`, `xs[i] = v`, `del xs[i]` and Python's in-place methods (`append`, `extend`, `insert`, `pop`, `remove`, `clear`, `sort`, `reverse`) change. To change a copy, shadow it: `var x = x` (for a list, `x = list(x)`).
 - **A `seq` is a value, a `PyList` a reference:** a `seq[T]` or `bytearray` is a value, as in Nim. Storing one that something else holds (a parameter, field, item, global or `lent` result) copies it: `var b = a`, `b = a`, `Box(items: a)`, `xs.add a`, a `sink` argument, and returning a parameter or a field; and a parameter's or a `let`'s is not changed. Nothing is copied where Nim would move instead: a new value, or the proc's own variable read for the last time (not in a loop it outlives, nor by a closure or a `defer`). Nor is a location that gets a new value on the next line (`let b = self.xs` then `self.xs = []`). A `PyList` or `PyListOf[T]` is a reference, as Python's list is and as cy.nim declares it: never copied, and a parameter's may be changed (`xs.add 1` changes the caller's list). Copy one with `PyList(xs)`.
 - **A `seq`** (`seq[int]`, `seq[cdouble]`, `seq[char]`, `seq[bool]`, `seq[Color]` of a C enum, `seq[ptr T]` of C pointers, `seq[PyObject]` or of a class), or of strings or seqs, is not a list: as in Nim, it is a length and a pointer to its capacity and items, allocated with `PyMem_*`, in a C struct that the function holding it frees as it ends (a generator's when it is let go). Indexes are checked, with Nim's messages, as `IndexError`. `newSeq`, `newSeqOfCap`, `@[...]`, `@arr`, `len`, `high`, `add`, `setLen`, `pop`, `delete`, `insert`, `del`, `&`, `&=`, `==`, `in`, `$`, `[]`, `[]=`, slices, `for x in s`, `for i, x in s`, `mitems` and `mpairs` work on one; `s.toPy` makes a list. A def proc takes any iterable of the items for a seq parameter and returns a list for a seq result.
@@ -168,7 +171,7 @@ Not supported yet: a proc whose result is an `array` of Python objects or seqs, 
 - **Dicts and sets are references,** as lists are: `PyDict`, `PySet`, their `Of` forms and `PyKwargs` are Nim's `TableRef` and `ref HashSet`, never copied, as in Python: a getter that returns a field's dict hands the caller that dict (`container.metadata["title"] = ...`). `Table`, `OrderedTable` and `HashSet` become the same `dict` and `set`, so they are references too; copy one with `PyDict(d)` or `PySet(s)` where Nim would.
 - **Conditions:** as in Nim, a C pointer or a class instance is not a `bool`: test it with `== nil` or `!= nil`. A Python value (`PyObject`, `PyList`, `PyStr`, ...) keeps Python's truthiness, so `if xs:` tests for an empty list. Where a class has `=bool` or `len`, which Python's truth test would call, call it yourself.
 - **`var` parameters:** a C proc (or an imported C function) may take `x: var T` of a C type, passed by reference as Nim does: a pointer that the body reads and writes. The argument must be a variable that may be changed. A module's C proc may also take `var` of a Python type (`acc: var PyObject`, `b: var Box`), given a variable or a field, as a `PyObject **`. Python callers can't pass a variable, so `var` on a def or cpdef proc is an error. A `method`'s or an iterator's `var` of a Python type, and a `var` C array, are errors too.
-- **Discarding:** as in Nim, a value may not be thrown away silently. A call or expression used as a statement is an error when it has a value; write `discard f(x)`, or mark the proc `{.discardable.}` when callers usually ignore its result (an error-checking helper, say). Only what NimToCy can type is checked: a call into Python (an untyped or `auto` callee) is not.
+- **Discarding:** as in Nim, a value may not be thrown away silently. A call or expression used as a statement is an error when it has a value; write `discard f(x)`, or mark the proc `{.discardable.}` when callers usually ignore its result (an error-checking helper, say). Only what nimext can type is checked: a call into Python (an untyped or `auto` callee) is not.
 - **Comparisons the types decide:** a comparison whose answer the types already give is an error. That covers `==`/`!=` of values that are never equal: a `str` with a number, `bytes`, a `list` or another builtin (`s == 3`), two of Python's unlike builtins (`list` and `dict`), two unlike enums, an enum or C number with a `str`, a pointer with a Python object, and two `{.final.}` classes without `=eq` when neither derives from the other. It also covers `nil` compared with a value that is never nil: a C number, `bool` or enum, or a parameter of `PyStr`, `PyList` and the like (a field, or a variable declared without a value, may hold None). An integer compared with a literal it can never reach is an error too: `u == -1` or `u < 0` of an unsigned `u`, `i == 300` of an `int8`. And so is `c of Dog` when `c` is a `Cat` and neither class derives from the other (a class has one base). A class that is not final, or that defines `=eq`, may equal anything.
 - **Limits:** `high(T)` and `low(T)` of an integer type are C's names for them: `high(int32)` is `INT32_MAX`, `low(cint)` is `INT_MIN`, `high(int)` is `PTRDIFF_MAX` (a `Py_ssize_t`), and `low` of an unsigned type is `0`.
 - **Loops:** `for i in a..b`, `a..<b`, `countup` and `countdown` count with a C integer. `for i, x in xs` and `xs.pairs` are Nim's `pairs`: a class's own `pairs` iterator, a dict's items, and of a list, tuple, `str`, `bytes`, `bytearray` or C array, a C integer index with each item. Python's `enumerate` is not declared, as Nim has none: `for i, x in xs` is it. Two loop variables over a value of unknown type unpack its items, as in Python. `for a, b in xs.items` of tuples (a seq's, an array's or an openArray's) names each one's fields, lent as Nim's are: a string or object is not copied. Three or more loop variables unpack as Python does in a `{.def.}` proc only. `mitems` and `mpairs` change each item in place, of a C array, a `seq` or an openArray.
@@ -183,10 +186,10 @@ A name that Nim can't tell apart from another (`py_result`/`pyResult`, or `resul
 
 ### Destructors and the GC
 
-When a class instance in a reference cycle is collected, the GC first clears its fields that hold Python objects, setting them to `None`, and only then runs `=destroy`. A field's declared class does not hold then, so reading a C field or calling a method through it would read `None`'s memory. NimToCy therefore checks `=destroy`, and every proc or method it passes the object to:
+When a class instance in a reference cycle is collected, the GC first clears its fields that hold Python objects, setting them to `None`, and only then runs `=destroy`. A field's declared class does not hold then, so reading a C field or calling a method through it would read `None`'s memory. nimext therefore checks `=destroy`, and every proc or method it passes the object to:
 
 - A field holding a Python object may only be compared with `nil`, tested for truth or assigned, unless a test has shown it is not `nil`: inside `if self.f != nil:` (or `if self.f:`), or after `if self.f == nil: return`.
-- The object may not be passed to anything NimToCy can't follow (Python, C, another module's procs), which could keep a reference to it or use its fields.
+- The object may not be passed to anything nimext can't follow (Python, C, another module's procs), which could keep a reference to it or use its fields.
 
 ```nim
 proc `=destroy`(self: Holder) =
@@ -262,20 +265,20 @@ The Nim checker doesn't model the GIL: code without it must not touch Python obj
 
 ## Type Checking
 
-`nimtocy --check file.nim` runs `nim check` with [`src/nimtocy/cy.nim`](src/nimtocy/cy.nim) imported implicitly. That module describes NimToCy's vocabulary to the checker:
+`nimext --check file.nim` runs `nim check` with [`src/nimext/cy.nim`](src/nimext/cy.nim) imported implicitly. That module describes nimext's vocabulary to the checker:
 - the Python types (`PyObject`, `PyDict`, ...), with permissive operators, attribute access and conversions;
 - `Const[T]`;
-- the NimToCy pragmas (`cpdef`, `def`, `readonly`, `public`, `nogil`, `withGil`, `property`, `pyclass`, `exceptval`, ...) and helper types (`OrNone`, `PyListOf`, `KwOnly`, ...);
+- the nimext pragmas (`cpdef`, `def`, `readonly`, `public`, `nogil`, `withGil`, `property`, `pyclass`, `exceptval`, ...) and helper types (`OrNone`, `PyListOf`, `KwOnly`, ...);
 - the GIL blocks.
 
-The checker catches Nim's mistakes, such as wrong argument types, misspelled fields, missing arguments to C functions and undeclared names (see `tests/checkerrors/`). NimToCy's own rules (see [How it differs](#how-it-differs-from-regular-nim)) are nimc's, on the tree Nim typed, once the checker has passed (see `tests/errors/`).
+The checker catches Nim's mistakes, such as wrong argument types, misspelled fields, missing arguments to C functions and undeclared names (see `tests/checkerrors/`). nimext's own rules (see [How it differs](#how-it-differs-from-regular-nim)) are nimc's, on the tree Nim typed, once the checker has passed (see `tests/errors/`).
 
 `--check:on` translates and checks in the same run, and writes nothing for a file the checker finds an error in. Either way, all the files of a run are checked by one `nim check`, which reads each module once, and a check that passed isn't run again until a file, an option or the Nim compiler changes.
 
 What the checker accepts beyond regular Nim:
 
-- **Reading the source:** the checker reads each module as its imports, its types in one type section, a forward declaration of each proc, then the rest (with Nim's experimental `codeReordering`), so declarations can come in any order. A file that another one `include`s is checked as part of that one. Where the checker rewrites a line (as for `CPyClass`), columns after that point are off by what it added. `NIMTOCY_KEEP_CHECK=1` leaves the files Nim read in the temp dir, with `nim-command.txt` and `nim-output.txt`.
-- **Cython's modules:** `libc/...` and `cpython/...` have no `.nim` file. The checker gets declarations for the common ones from [`src/nimtocy/stubs/`](src/nimtocy/stubs).
+- **Reading the source:** the checker reads each module as its imports, its types in one type section, a forward declaration of each proc, then the rest (with Nim's experimental `codeReordering`), so declarations can come in any order. A file that another one `include`s is checked as part of that one. Where the checker rewrites a line (as for `CPyClass`), columns after that point are off by what it added. `NIMEXT_KEEP_CHECK=1` leaves the files Nim read in the temp dir, with `nim-command.txt` and `nim-output.txt`.
+- **Cython's modules:** `libc/...` and `cpython/...` have no `.nim` file. The checker gets declarations for the common ones from [`src/nimext/stubs/`](src/nimext/stubs).
 - **Modules that import each other** are read as one module, and each message is reported at the line of the file it is from. So within a cycle, a name that one module doesn't export is visible to the others, two of them can't declare a type or variable of one name, and a class of another that a file names without importing it is still undeclared. A name that two of them each keep to themselves (a type, a variable or a proc of no class, a `{.def.}` proc and `` `=getattr` `` too) gets a name of its own in each (`cinitSentinelIn3`); Python still sees the source's name. A method of a base class may be overridden in a module of the cycle that comes first, an iterator may loop over another's, and each module that does `import py/m` has its own `m`.
 - **Names:** `import m as name` gives only `name.x`, so a module's names do not clash with what a `from ... import` gives; a module may import from itself; an `{.anonymous.}` enum's name may be used again in another file; and `` `_ Name` `` is a name like any other.
 - **Python's statements:** Python's exception classes and `raise ValueError("...")`, `raise X from cause`, f-strings (`&"{x!r}"`, which may name what is declared below them), `with`, `global`, `del`, `yieldFrom`, `a is b` and `a isnot b` of any two values, `a[i, j]`, `NotImplemented`, and a call of a Python object whose result is left unused. `except X` and `except (X, Y)` of a class that a module makes or imports from Python catch any exception; the names are still checked, and what is no class is an error.
@@ -301,21 +304,21 @@ What the checker accepts beyond regular Nim:
 
 ## The C Backend
 
-`nimtocy` writes C with `nimc`, which `nimble build` builds beside it. nimc compiles the Nim itself, from the tree that Nim's own semantic pass types. One `name.c` serves three targets, picked by what the build defines (and, failing that, by `<patchlevel.h>`'s version: `Py_TARGET_ABI3T` on 3.15's headers or later, the full API below):
+`nimext` writes C with `nimc`, which `nimble build` builds beside it. nimc compiles the Nim itself, from the tree that Nim's own semantic pass types. One `name.c` serves three targets, picked by what the build defines (and, failing that, by `<patchlevel.h>`'s version: `Py_TARGET_ABI3T` on 3.15's headers or later, the full API below):
 
 1. **abi3t**, Python 3.15's stable ABI for free-threaded builds ([PEP 803](https://peps.python.org/pep-0803/)): one binary that every CPython from 3.15 on loads, with the GIL or without.
 2. **The limited API of 3.12** (`-DPy_LIMITED_API=0x030C0000`), against 3.12's headers: one binary that 3.12, 3.13 and 3.14 (with the GIL) all load.
 3. **The full API**, no limited macro, against a free-threaded Python's headers (`Py_GIL_DISABLED`): one binary for that one build.
 
 ```sh
-./nimtocy -o:build pkg                     # build/pkg/**/name.c
+./nimext -o:build pkg                     # build/pkg/**/name.c
 cc -shared -fPIC -I"$(python3.15 -c 'import sysconfig; print(sysconfig.get_paths()["include"])')" \
    build/pkg/name.c -o build/pkg/name.abi3t.so   # macOS: add -undefined dynamic_lookup
 ```
 
-Give all the files of a project in one run: their modules call each other's procs. Each `name.c` is one self-contained file: it includes `Python.h` and the C headers the module names. Link it with whatever C libraries the module wraps. On abi3t it exports `PyModExport_name` ([PEP 793](https://peps.python.org/pep-0793/)) and declares that it needs no GIL, and the built file's suffix is `.abi3t.so` (`.pyd` on Windows). On the other two targets it is a multi-phase module (`PyInit_name` returning `PyModuleDef_Init(&def)`), with the suffix `.abi3.so` for target 2 or the version's own (`.cpython-314t-darwin.so`, say) for target 3. `NIMTOCY_NO_PYINIT_EXPORT`, defined at the build, keeps `PyInit_name` out of the binary's exported symbols on targets 2 and 3, for linking many modules into one binary under a renamed entry point each, as PyAV's `setup.py` does for its bundle; on abi3t, `-D"PyMODEXPORT_FUNC=PySlot *"` does the same for `PyModExport_name`.
+Give all the files of a project in one run: their modules call each other's procs. Each `name.c` is one self-contained file: it includes `Python.h` and the C headers the module names. Link it with whatever C libraries the module wraps. On abi3t it exports `PyModExport_name` ([PEP 793](https://peps.python.org/pep-0793/)) and declares that it needs no GIL, and the built file's suffix is `.abi3t.so` (`.pyd` on Windows). On the other two targets it is a multi-phase module (`PyInit_name` returning `PyModuleDef_Init(&def)`), with the suffix `.abi3.so` for target 2 or the version's own (`.cpython-314t-darwin.so`, say) for target 3. `NIMEXT_NO_PYINIT_EXPORT`, defined at the build, keeps `PyInit_name` out of the binary's exported symbols on targets 2 and 3, for linking many modules into one binary under a renamed entry point each, as PyAV's `setup.py` does for its bundle; on abi3t, `-D"PyMODEXPORT_FUNC=PySlot *"` does the same for `PyModExport_name`.
 
-The APIs that 3.12's and 3.13's headers lack (`PyDict_GetItemRef`, `PyObject_GetOptionalAttr[String]`, `PyObject_HasAttrWithError`, `PyList_GetItemRef`, `PyIter_NextItem`, `PyUnicode_Equal`, the critical sections, `%T`/`%N` in `PyErr_Format`) are shimmed in runtime.h behind version checks. `Py_tp_vectorcall` (3.13+ in the limited API) is left out of a type's slots below that, which still construct through `tp_new`/`tp_init`. On target 2, 3.12's headers make `Py_INCREF`, `Py_DECREF`, `Py_XINCREF`, `Py_XDECREF`, `Py_NewRef` and `Py_XNewRef` calls into Python; runtime.h makes them inline again, as the full API has them, for 64-bit builds (a debug Python's total of references is then off). `-DNIMTOCY_CALL_REFCOUNT` keeps the calls. Two bugs in 3.12's and 3.13's `PyType_FromMetaclass` are worked around there: it takes a `Py_RELATIVE_OFFSET` `__weaklistoffset__`/`__dictoffset__`/`__vectorcalloffset__` at face value, with no offset added for where a class's own fields start (patched by hand before such a type is made); and a class with a relative `__dictoffset__` raises a `SystemError` from `PyObject_GenericGetAttr` on a missing attribute while its instance dict is unset (worked around with the class's own `tp_getattro`/`tp_setattro`). On Windows, target 3 also needs `/DPy_GIL_DISABLED=1` on the compiler's command line: the prebuilt `pyconfig.h` there links the `t`-suffixed import library (`python314t.lib`) only when the build defines the macro.
+The APIs that 3.12's and 3.13's headers lack (`PyDict_GetItemRef`, `PyObject_GetOptionalAttr[String]`, `PyObject_HasAttrWithError`, `PyList_GetItemRef`, `PyIter_NextItem`, `PyUnicode_Equal`, the critical sections, `%T`/`%N` in `PyErr_Format`) are shimmed in runtime.h behind version checks. `Py_tp_vectorcall` (3.13+ in the limited API) is left out of a type's slots below that, which still construct through `tp_new`/`tp_init`. On target 2, 3.12's headers make `Py_INCREF`, `Py_DECREF`, `Py_XINCREF`, `Py_XDECREF`, `Py_NewRef` and `Py_XNewRef` calls into Python; runtime.h makes them inline again, as the full API has them, for 64-bit builds (a debug Python's total of references is then off). `-DNIMEXT_CALL_REFCOUNT` keeps the calls. Two bugs in 3.12's and 3.13's `PyType_FromMetaclass` are worked around there: it takes a `Py_RELATIVE_OFFSET` `__weaklistoffset__`/`__dictoffset__`/`__vectorcalloffset__` at face value, with no offset added for where a class's own fields start (patched by hand before such a type is made); and a class with a relative `__dictoffset__` raises a `SystemError` from `PyObject_GenericGetAttr` on a missing attribute while its instance dict is unset (worked around with the class's own `tp_getattro`/`tp_setattro`). On Windows, target 3 also needs `/DPy_GIL_DISABLED=1` on the compiler's command line: the prebuilt `pyconfig.h` there links the `t`-suffixed import library (`python314t.lib`) only when the build defines the macro.
 
 - `--directive:c_string_type=str --directive:c_string_encoding=utf8` (Cython's directive names, kept for compatibility): a `char *` becomes a `str`, and a `str` a `char *`.
 - Each module has a `__test__` of its properties' docstrings that have examples, so doctest finds those, which it can't find on an extension type; it finds a function's or a method's itself, so each runs once.
@@ -323,32 +326,32 @@ The APIs that 3.12's and 3.13's headers lack (`PyDict_GetItemRef`, `PyObject_Get
 - Tracebacks cite the `.nim` file, by proc and line.
 - A closure is Nim's: it shares the variables it reads with the proc that made it.
 - Modules keep their state in C variables: no subinterpreters, no reloading.
-- Modules linked into one binary (a bundle) share one copy of the runtime's cold helpers: with GCC or Clang, outside Windows, they are weak hidden symbols. A module linked alone keeps all of them, unless LTO drops what it doesn't use; `-DNIMTOCY_STATIC_RUNTIME` makes them static again.
+- Modules linked into one binary (a bundle) share one copy of the runtime's cold helpers: with GCC or Clang, outside Windows, they are weak hidden symbols. A module linked alone keeps all of them, unless LTO drops what it doesn't use; `-DNIMEXT_STATIC_RUNTIME` makes them static again.
 
 ## Layout
 
 ```
-src/nimtocy.nim            CLI
-src/nimtocy/parse.nim      wrapper over compiler/parser
-src/nimtocy/imports.nim    finds what a run's files import, for the checker
-src/nimtocy/check.nim      `--check`: runs `nim check` with cy.nim
-src/nimtocy/cy.nim         declarations for the Nim checker (embedded)
-src/nimtocy/cytypes.nim    Python's object and exception types, for cy.nim
-src/nimtocy/stubs/         Cython's libc/ and cpython/ modules, for the checker (embedded)
+src/nimext.nim            CLI
+src/nimext/parse.nim      wrapper over compiler/parser
+src/nimext/imports.nim    finds what a run's files import, for the checker
+src/nimext/check.nim      `--check`: runs `nim check` with cy.nim
+src/nimext/cy.nim         declarations for the Nim checker (embedded)
+src/nimext/cytypes.nim    Python's object and exception types, for cy.nim
+src/nimext/stubs/         Cython's libc/ and cpython/ modules, for the checker (embedded)
 src/nimc.nim               `nimc`: Nim to C
-src/nimtocy/nimc/          its front end (Nim's semantic pass) and its C
+src/nimext/nimc/          its front end (Nim's semantic pass) and its C
   emit.nim, classes.nim      code generation, of procs and of classes
-  rules.nim, rules_*.nim     NimToCy's rules beyond Nim's, on the typed tree
+  rules.nim, rules_*.nim     nimext's rules beyond Nim's, on the typed tree
   stdpxd.nim, pxdparse.nim   Cython's libc/ and cpython/ modules, as C declarations
   runtime.h                  the C that every generated file starts with (embedded)
 examples/                  codec-context and GIL examples, libav bindings in Nim
 tests/cases/               feature tests (+ *_check.py behavior checks)
-tests/errors/              the errors of NimToCy's rules, as nimc reports them
+tests/errors/              the errors of nimext's rules, as nimc reports them
 tests/checkerrors/         mistakes `--check` must catch
 tests/nimc/                the .pxd parser, on its own (`nim r tests/nimc/tpxd.nim`)
 tests/bench/               nimc's C, timed
 ```
 
-`nimble test` runs the Nim checker over every example and case, and nimc over each of `tests/errors`, whose messages must be those expected. It compiles every case and example with nimc; with a C compiler and a Python 3.15 or later (`NIMTOCY_PYTHON_ABI3T`, else `python3.15t` and `python3.15`), it builds the test cases as `.abi3t.so` once and runs the checks with each of those Pythons. The same C is then built again for the other two targets, each skipped when its Python is missing: `-DPy_LIMITED_API=0x030C0000` against a 3.12's headers (`NIMTOCY_PYTHON_312`, else `python3.12`; run by it, and by 3.13 and 3.14 too, `NIMTOCY_PYTHON_313`/`NIMTOCY_PYTHON_314`, when found), and the full API against a free-threaded 3.14's headers (`NIMTOCY_PYTHON_314T`, else `python3.14t`) and a GIL 3.14's (`NIMTOCY_PYTHON_314`, else `python3.14`). Last, it times `tests/bench/guard.nim` built by nimc, with the first of those Pythons that has the GIL, and prints the table. It runs its programs as many at once as there are processors, builds nimc again only when a source of it changed, and stops if another tester is running, since they share build directories in the temp dir.
+`nimble test` runs the Nim checker over every example and case, and nimc over each of `tests/errors`, whose messages must be those expected. It compiles every case and example with nimc; with a C compiler and a Python 3.15 or later (`NIMEXT_PYTHON_ABI3T`, else `python3.15t` and `python3.15`), it builds the test cases as `.abi3t.so` once and runs the checks with each of those Pythons. The same C is then built again for the other two targets, each skipped when its Python is missing: `-DPy_LIMITED_API=0x030C0000` against a 3.12's headers (`NIMEXT_PYTHON_312`, else `python3.12`; run by it, and by 3.13 and 3.14 too, `NIMEXT_PYTHON_313`/`NIMEXT_PYTHON_314`, when found), and the full API against a free-threaded 3.14's headers (`NIMEXT_PYTHON_314T`, else `python3.14t`) and a GIL 3.14's (`NIMEXT_PYTHON_314`, else `python3.14`). Last, it times `tests/bench/guard.nim` built by nimc, with the first of those Pythons that has the GIL, and prints the table. It runs its programs as many at once as there are processors, builds nimc again only when a source of it changed, and stops if another tester is running, since they share build directories in the temp dir.
 
 The compiler's parser comes from the Nim sources. `config.nims` uses the running compiler's tree if it is complete. Otherwise (Homebrew ships it without `dist/`) it falls back to the nimble `nim` package of the same version (`nimble install nim@2.4.4`).

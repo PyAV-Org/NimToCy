@@ -1,6 +1,6 @@
 ## Test runner.
 ##
-## 1. Checker: every case and example must pass `nimtocy --check`; every
+## 1. Checker: every case and example must pass `nimext --check`; every
 ##    `tests/checkerrors/*.nim` must fail with each line of its `.expected`
 ##    file appearing in the output (substring match: Nim's wording varies).
 ##    `--update` rewrites these `.expected` files too.
@@ -9,7 +9,7 @@
 ##    rewrites them), and every case and example must compile
 ##    to C, once, for the free-threaded stable ABI (abi3t: 3.15 and later).
 ##    When a C compiler and a Python 3.15 or later are there
-##    (`$NIMTOCY_PYTHON_ABI3T`, `python3.15t`, `python3.15`), the cases are
+##    (`$NIMEXT_PYTHON_ABI3T`, `python3.15t`, `python3.15`), the cases are
 ##    built as `.abi3t.so`, with `-Wall -Werror` (and the warnings of
 ##    unreachable code and of a sign compare), and with each such
 ##    Python every one is imported and the `<name>_check.py` scripts are
@@ -18,13 +18,13 @@
 ##    library's headers, need only compile to C.) The same C is then built
 ##    again for two more targets, each skipped (with its own Python
 ##    missing): `-DPy_LIMITED_API=0x030C0000` against a 3.12's headers
-##    (`$NIMTOCY_PYTHON_312`, `python3.12`; run by it, and by 3.13 and 3.14
-##    too, `$NIMTOCY_PYTHON_313`/`$NIMTOCY_PYTHON_314`, when the GIL and
+##    (`$NIMEXT_PYTHON_312`, `python3.12`; run by it, and by 3.13 and 3.14
+##    too, `$NIMEXT_PYTHON_313`/`$NIMEXT_PYTHON_314`, when the GIL and
 ##    found), and the full API against a free-threaded 3.14's headers
-##    (`$NIMTOCY_PYTHON_314T`, `python3.14t`) and a GIL 3.14's
-##    (`$NIMTOCY_PYTHON_314`, `python3.14`).
+##    (`$NIMEXT_PYTHON_314T`, `python3.14t`) and a GIL 3.14's
+##    (`$NIMEXT_PYTHON_314`, `python3.14`).
 ## 3. Speed: `tests/bench/guard.nim`, built by nimc, is timed and the
-##    result printed; it never fails. Set `NIMTOCY_BENCH=0` to skip it.
+##    result printed; it never fails. Set `NIMEXT_BENCH=0` to skip it.
 ##
 ## What runs another program (`nim check`, nimc, the C compiler, Python)
 ## runs as many at once as there are processors, and its results are shown
@@ -33,7 +33,7 @@
 ## stops while one runs.
 
 import std/[os, osproc, strutils, algorithm, times, exitprocs]
-import ../src/nimtocy/[parse, imports, check]
+import ../src/nimext/[parse, imports, check]
 
 let root = currentSourcePath.parentDir.parentDir
 let update = "--update" in commandLineParams()
@@ -47,7 +47,7 @@ proc check(ok: bool; what: string) =
     inc failures
 
 proc showDiff(expectedPath, actual: string) =
-  let tmp = getTempDir() / "nimtocy_actual.txt"
+  let tmp = getTempDir() / "nimext_actual.txt"
   writeFile(tmp, actual)
   discard execCmd("diff -u " & quoteShell(expectedPath) & " " & quoteShell(tmp))
 
@@ -56,7 +56,7 @@ proc sources(dir: string): seq[string] =
   result.sort()
 
 # (one tester at a time: the builds below are in shared directories)
-let lockFile = getTempDir() / "nimtocy_tester.lock"
+let lockFile = getTempDir() / "nimext_tester.lock"
 if fileExists(lockFile):
   let pid = readFile(lockFile).strip
   if pid.len > 0 and pid != $getCurrentProcessId() and
@@ -67,7 +67,7 @@ if fileExists(lockFile):
 writeFile(lockFile, $getCurrentProcessId())
 addExitProc(proc () = removeFile(lockFile))
 
-let jobsDir = getTempDir() / "nimtocy_jobs"
+let jobsDir = getTempDir() / "nimext_jobs"
 removeDir(jobsDir)
 createDir(jobsDir)
 var jobCount = 0
@@ -102,7 +102,7 @@ proc runAll(cmds: seq[string]): seq[(string, int)] =
 var generated: seq[string]   # (every case and example, with what each
                               # imports found: see imports.nim)
 for file in sources("tests/cases") & sources("examples"):
-  scanImports(file, @[], @["nimtocyTest"])
+  scanImports(file, @[], @["nimextTest"])
   generated.add file
 
 echo "nim checker"
@@ -142,7 +142,7 @@ proc checkResult(k: int): CheckResult =
 
 var eachCase: seq[(string, int)]
 for file in generated:
-  eachCase.add (file, checkLater(@[file], @["nimtocyTest"]))
+  eachCase.add (file, checkLater(@[file], @["nimextTest"]))
 let bad = sources("tests/checkerrors")
 for file in bad:
   # (what they import; their mistakes are the checker's to find)
@@ -150,7 +150,7 @@ for file in bad:
   except NimSyntaxError: discard
 let all = generated
 # (one `nim check` for many files, which says which of them have errors)
-let together = checkLater(all & bad, @["nimtocyTest"])
+let together = checkLater(all & bad, @["nimextTest"])
 var eachBad: seq[(string, int)]
 for file in bad: eachBad.add (file, checkLater(@[file], @[]))
 var cmds: seq[string]
@@ -200,11 +200,11 @@ block nimcStep:
     @["shapes", "tiles", "shapes_use"], @["cnums", "cnums_use"],
     @["ways", "ways_use"], @["kin_sub", "kin_base", "kin_more"],
     @["generics_base", "generics_use"]]
-  let nbuild = getTempDir() / "nimtocy_nimc"
+  let nbuild = getTempDir() / "nimext_nimc"
   removeDir(nbuild)
   createDir(nbuild / "out")
   # (built again only when a source of it is newer: it takes a while)
-  let nimcExe = getTempDir() / ("nimtocy_nimc_bin-" & NimVersion) / "nimc"
+  let nimcExe = getTempDir() / ("nimext_nimc_bin-" & NimVersion) / "nimc"
   var stale = not fileExists(nimcExe)
   if not stale:
     let built = getLastModificationTime(nimcExe)
@@ -234,20 +234,20 @@ block nimcStep:
   var nimcCmds: seq[string]
   for ex in exampleNames:
     nimcCmds.add env & quoteShell(nimcExe) &
-      " -d:nimtocyTest -p:" & quoteShell(examples) & " --outdir:" &
+      " -d:nimextTest -p:" & quoteShell(examples) & " --outdir:" &
       quoteShell(nbuild / "examples") & " " & quoteShell(examples / ex & ".nim")
   for group in groups:
     var srcs = ""
     for name in group:
       srcs.add " " & quoteShell(root / "tests/cases" / name & ".nim")
     nimcCmds.add env & quoteShell(nimcExe) &
-      " -d:nimtocyTest --outdir:" & quoteShell(nbuild / "out") & srcs
+      " -d:nimextTest --outdir:" & quoteShell(nbuild / "out") & srcs
   let nimcRuns = runAll(nimcCmds)
   for i, ex in exampleNames:
     let (xout, xcode) = nimcRuns[i]
     check xcode == 0, "nimc " & ex
     if xcode != 0: echo xout.indent(8)
-  # NimToCy's errors: each of `tests/errors` must fail with exactly the
+  # nimext's errors: each of `tests/errors` must fail with exactly the
   # messages of its `.expected` file (the checker's, then nimc's rules').
   block errorsStep:
     let errs = sources("tests/errors")
@@ -280,7 +280,7 @@ block nimcStep:
   # Pythons that load the free-threaded stable ABI: 3.15 and later.
   var pythons: seq[string]
   var includeDir = ""
-  for candidate in [getEnv("NIMTOCY_PYTHON_ABI3T"), "python3.15t", "python3.15"]:
+  for candidate in [getEnv("NIMEXT_PYTHON_ABI3T"), "python3.15t", "python3.15"]:
     if candidate.len == 0: continue
     let (output, code) = execCmdEx(quoteShell(candidate) & " -c \"import sys, " &
       "sysconfig; print(int(sys.version_info >= (3, 15)), " &
@@ -295,7 +295,7 @@ block nimcStep:
     break nimcStep
   if pythons.len == 0 or execCmdEx(quoteShell(cc) & " --version").exitCode != 0:
     echo "  skip  (building the modules: needs a C compiler and Python 3.15;",
-      " set NIMTOCY_PYTHON_ABI3T)"
+      " set NIMEXT_PYTHON_ABI3T)"
     break nimcStep
   let shared = when defined(macosx): "-shared -undefined dynamic_lookup"
                else: "-shared -fPIC"
@@ -371,7 +371,7 @@ block nimcStep:
   # 3.12 itself and (if there, the GIL) by 3.13 and 3.14 too.
   block target312:
     var py312, inc312 = ""
-    for candidate in [getEnv("NIMTOCY_PYTHON_312"), "python3.12"]:
+    for candidate in [getEnv("NIMEXT_PYTHON_312"), "python3.12"]:
       if candidate.len == 0: continue
       let (output, code) = execCmdEx(quoteShell(candidate) &
         " -c \"import sys, sysconfig; print(int(sys.version_info >= (3, 12) " &
@@ -383,12 +383,12 @@ block nimcStep:
       inc312 = parts[1]
       break
     if py312.len == 0:
-      echo "  skip  (target 2: needs a 3.12 Python; set NIMTOCY_PYTHON_312)"
+      echo "  skip  (target 2: needs a 3.12 Python; set NIMEXT_PYTHON_312)"
       break target312
     var pythons312 = @[py312]
     var seen312 = @[findExe(py312).expandFilename]
-    for candidate in [getEnv("NIMTOCY_PYTHON_313"), "python3.13",
-                      getEnv("NIMTOCY_PYTHON_314"), "python3.14"]:
+    for candidate in [getEnv("NIMEXT_PYTHON_313"), "python3.13",
+                      getEnv("NIMEXT_PYTHON_314"), "python3.14"]:
       if candidate.len == 0: continue
       let found = findExe(candidate)
       let resolved = if found.len > 0: found.expandFilename else: ""
@@ -433,8 +433,8 @@ block nimcStep:
   # headers (Py_GIL_DISABLED): a 3.14t build, run by 3.14t itself; and the
   # same against a GIL 3.14's, as a PyPy or a build without the limited API
   # makes it.
-  for (label, envVar, exe, ft) in [("3.14t", "NIMTOCY_PYTHON_314T", "python3.14t", true),
-                                   ("3.14", "NIMTOCY_PYTHON_314", "python3.14", false)]:
+  for (label, envVar, exe, ft) in [("3.14t", "NIMEXT_PYTHON_314T", "python3.14t", true),
+                                   ("3.14", "NIMEXT_PYTHON_314", "python3.14", false)]:
     var py, incDir = ""
     for candidate in [getEnv(envVar), exe]:
       if candidate.len == 0: continue
@@ -479,11 +479,11 @@ block nimcStep:
       if code != 0: echo output.indent(8)
 
   echo "speed"
-  if getEnv("NIMTOCY_BENCH") == "0":
-    echo "  skip  (NIMTOCY_BENCH=0)"
+  if getEnv("NIMEXT_BENCH") == "0":
+    echo "  skip  (NIMEXT_BENCH=0)"
     break nimcStep
   let bpy = pythons[0]
-  let bench = getTempDir() / "nimtocy_bench"
+  let bench = getTempDir() / "nimext_bench"
   removeDir(bench)
   createDir(bench / "c")
   let src = root / "tests/bench/guard.nim"
