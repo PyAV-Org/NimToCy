@@ -1,6 +1,6 @@
 ## For Nim's checker and nimext: `std/algorithm`'s procs of a Python
 ## object, which a module that imports `std/algorithm` has besides Nim's
-## own of an `openArray` (a `seq` keeps those). Each has no body: nimc has
+## own of an `openArray` (a `seq` keeps those). Each has no body: nimext has
 ## its C.
 ## A sequence is any of Python's (a list, a tuple, a str); `sorted` and
 ## `reversed` take any iterable, as Python's do, and give a list.

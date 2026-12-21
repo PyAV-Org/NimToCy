@@ -4,9 +4,8 @@
 ## with `-d:nimcore`: see nimext.nims).
 
 import std/[os, osproc, streams, parseopt, strutils, sequtils, algorithm, tables, sets]
-import nimext/[check, parse, imports]
+import nimext/[check, parse, imports, front, emit, platforms]
 import compiler/[ast, renderer]
-import nimext/nimc/[front, emit, platforms]
 
 const usage = """
 nimext - compile Nim into C for Python's free-threaded stable ABI
@@ -150,7 +149,7 @@ proc main() =
   # is checked as one module). (Every file is read, and its syntax errors
   # told, before any check.)
   var broken = false
-  # (each file read once: the check, and what nimc reads of it later, take
+  # (each file read once: the check, and what nimext reads of it later, take
   # this text, if the file changes meanwhile)
   var texts: Table[string, string]
   for f in given:
@@ -238,12 +237,12 @@ proc main() =
           s.owner != nil and s.owner.id in cycle:
         seen.incl s.id
         syms.add s
-    if getEnv("NIMC_DUMP").len > 0:
-      # (each proc's typed body, as nimc reads it)
+    if getEnv("NIMEXT_DUMP").len > 0:
+      # (each proc's typed body, as nimext reads it)
       for s in syms:
         if s.kind in {skProc, skFunc, skMethod, skIterator} and s.ast != nil and s.ast.len > bodyPos:
           stderr.writeLine "proc ", s.name.s, ":\n", renderTree(s.ast[bodyPos]).indent(2)
-          if s.name.s == getEnv("NIMC_TREE"):
+          if s.name.s == getEnv("NIMEXT_TREE"):
             proc show(n: PNode; d: int) =
               stderr.writeLine repeat("  ", d), n.kind, " ", (if n.typ != nil: typeToString(n.typ) else: "-"),
                 " ", n.info.line, ":", n.info.col, (if n.kind == nkSym: " " & n.sym.name.s & " " & $n.sym.kind else: "")
@@ -253,14 +252,14 @@ proc main() =
       emitters.add (f, prepare(run, typed.conf, m, syms,
         run.modules[absPath(f)], f, res.lines,
         typed.parsed(f, res.texts[absPath(f)]), typed.sources, res.texts))
-    except NimcError as e:
+    except NimextError as e:
       # (each file's error: one run reports those of all of them)
       stderr.writeLine e.msg
       failed = true
   linkClasses(run)
   for (f, e) in emitters.mitems:
     try: analyze(e)
-    except NimcError as err:
+    except NimextError as err:
       stderr.writeLine err.msg
       failed = true
   findMethods(run)
@@ -276,7 +275,7 @@ proc main() =
     try:
       let c = finish(e)
       if not checking: update(destOf(outdir, f, place.getOrDefault(f)), c)
-    except NimcError as err:
+    except NimextError as err:
       stderr.writeLine err.msg
       failed = true
   if failed: quit 1

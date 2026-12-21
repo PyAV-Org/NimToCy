@@ -1,5 +1,5 @@
 ## Generic procs of C values: Nim makes an instance of one for each list
-## of type arguments it is called with, inferred or explicit, and nimc
+## of type arguments it is called with, inferred or explicit, and nimext
 ## writes each instance the module uses as a C function of its own.
 
 import std/[math, sequtils, algorithm]

@@ -1,4 +1,4 @@
-## A str's methods of a value of no type nimc knows (a `PyObject`): an
+## A str's methods of a value of no type nimext knows (a `PyObject`): an
 ## exact str's in C, any other object's its own method; and cpython's
 ## `PyUnicode_` functions, which give a str.
 

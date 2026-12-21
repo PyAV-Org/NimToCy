@@ -3,13 +3,13 @@
 # The rules of declarations: what a module may call of another (a plain
 # proc of a class is its module's, and needs `*` and an import, as Nim has
 # it, although the checker lets a class's procs be found as Python finds
-# its methods), what a type may declare, and what nimc can't compile of
+# its methods), what a type may declare, and what nimext can't compile of
 # them (generic procs, a class's fields given to its constructor).
 # Some read the source as written (its imports, a name's `*`), which the
 # checker's copy changes.
 
-import ../parse
-import ../imports
+import ./parse
+import ./imports
 import compiler/pathutils
 
 type DeclSources = object
@@ -320,7 +320,7 @@ proc checkUnions(d: var DeclSources; e: var Emitter) =
           "a union's alternatives are Python types")
 
 proc checkGenerics(d: var DeclSources; e: var Emitter) =
-  ## Generic procs that nimc writes no instance of: a `def` or `cpdef`
+  ## Generic procs that nimext writes no instance of: a `def` or `cpdef`
   ## one, which Python would call, and a method or an iterator. (Another's
   ## instances are written where they are used: see `findInstances`.)
   let t = d.tree(e, e.ownFile)

@@ -182,7 +182,7 @@ static inline int PyUnicode_Equal(PyObject *a, PyObject *b) {
 #define Py_BEGIN_CRITICAL_SECTION(op) {
 #define Py_END_CRITICAL_SECTION() }
 #endif
-/* A critical section of nimc's own (`with lock(x)`-like code, which holds
+/* A critical section of nimext's own (`with lock(x)`-like code, which holds
    it across gotos): CPython's where a build may run free-threaded (abi3t,
    or the full API of a free-threaded Python); else nothing at all, as the
    GIL is always held, and with the GIL CPython's struct is incomplete. */
@@ -204,7 +204,7 @@ static inline int PyIter_NextItem(PyObject *it, PyObject **out) {
 #if defined(Py_LIMITED_API) && !defined(Py_TARGET_ABI3T)
 /* Not in the limited API at any version. Resurrection is handled as the
    real one does it, but through Py_REFCNT/Py_SET_REFCNT: a heap type's
-   own fields are opaque here. Only for a type nimc made with
+   own fields are opaque here. Only for a type nimext made with
    PyType_FromSpec, which PyType_GetSlot requires. */
 static int PyObject_CallFinalizerFromDealloc(PyObject *self) {
   Py_ssize_t left;
@@ -338,7 +338,7 @@ static PyObject *__ntc_callm(PyObject *name, PyObject *o, PyObject *a, PyObject 
   return PyObject_VectorcallMethod(name, v, 1 + (a != NULL) + (b != NULL), NULL);
 }
 
-/* A str's methods, of a str and arguments that nimc has for `str`s (which
+/* A str's methods, of a str and arguments that nimext has for `str`s (which
    Cython calls at once too: a `str` of its is one, of no look). None's
    is Python's AttributeError; the PyUnicode_ functions refuse any other
    object that is no str. (x_str: x is a literal, of no look either) */
@@ -391,7 +391,7 @@ static PyObject *__ntc_str_split(PyObject *s, PyObject *sep, PyObject *name) {
   return __ntc_callm(name, s, sep, NULL);
 }
 
-/* A str's methods of an object of no type nimc knows (a `PyObject`): an
+/* A str's methods of an object of no type nimext knows (a `PyObject`): an
    exact str's as above, in C; any other object's (a subclass of str's
    too) its own, by name. Each a new reference. */
 static PyObject *__ntc_any_tailmatch(PyObject *o, PyObject *x, int dir, PyObject *name) {
@@ -650,7 +650,7 @@ static PyObject *__ntc_global(PyObject *name) {
   return NULL;
 }
 
-/* `(a, b) = o` (nimc's): o's n items, as a tuple, or NULL when it has
+/* `(a, b) = o` (nimext's): o's n items, as a tuple, or NULL when it has
    more or fewer */
 __NTC_SHARED int __ntc_unpack(PyObject *seq, Py_ssize_t n, PyObject **out);
 __NTC_SHARED PyObject *__ntc_unpack_tuple(PyObject *o, Py_ssize_t n) {
@@ -667,14 +667,14 @@ __NTC_SHARED PyObject *__ntc_unpack_tuple(PyObject *o, Py_ssize_t n) {
   return r;
 }
 
-/* f(*args, **kw) (nimc's), which takes args' and kw's references */
+/* f(*args, **kw) (nimext's), which takes args' and kw's references */
 static PyObject *__ntc_call_kw(PyObject *f, PyObject *args, PyObject *kw) {
   PyObject *r = (f && args && kw) ? PyObject_Call(f, args, kw) : NULL;
   Py_XDECREF(args); Py_XDECREF(kw);
   return r;
 }
 
-/* Nim's `echo` (nimc's): print the items' str, side by side */
+/* Nim's `echo` (nimext's): print the items' str, side by side */
 static int __ntc_echo(PyObject *items) {
   PyObject *empty, *strs, *line, *print, *r;
   Py_ssize_t i, n = PyTuple_Size(items);
@@ -2237,7 +2237,7 @@ static PyObject *__ntc_mv_object(const __ntc_memview *v) {
 
 /* As Nim's: its length and a pointer to its capacity, which the items
    follow, NULL while it has none (two words, as `sizeof(seq[T])` is). A
-   seq is a value: each variable owns its items, which nimc frees as the
+   seq is a value: each variable owns its items, which nimext frees as the
    function that has it ends (a parameter's are its caller's). Its block
    keeps its items' size too, `__NTC_OWNS` of items that are seqs or
    strings of its own, which it frees and copies with it. */
@@ -3094,7 +3094,7 @@ static PyObject *__ntc_box_new(size_t size, int (*traverse)(void *, visitproc, v
   return o;
 }
 
-/* A Nim closure (nimc's): its C function, which takes `env` last, and the
+/* A Nim closure (nimext's): its C function, which takes `env` last, and the
    environment of the variables it shares with the proc that made it. */
 typedef struct { void *fn; PyObject *env; } __ntc_nclo;
 #define __NTC_NCLO(o) ((__ntc_nclo *)__NTC_BOX(o)->data)
@@ -3112,7 +3112,7 @@ static PyObject *__ntc_nclo_new(void *fn, PyObject *env) {
 /* ---- std/algorithm's procs of a comparison (see pyalgorithm.nim) ------- */
 
 /* a `cmp(x, y)`: a C function of two objects (fn), or else an object, a
-   closure of nimc's or a Python callable (o); an int, -1 with an
+   closure of nimext's or a Python callable (o); an int, -1 with an
    exception if it raised */
 typedef struct { Py_ssize_t (*fn)(PyObject *, PyObject *); PyObject *o; } __ntc_cmpf;
 static Py_ssize_t __ntc_cmpf_call(const __ntc_cmpf *c, PyObject *x, PyObject *y) {
@@ -3768,7 +3768,7 @@ __NTC_SHARED int __ntc_make_consts(__ntc_const *c) {
       case 'b': o = PyBytes_FromStringAndSize(c->s, c->n); break;
       case 'i': o = PyLong_FromString(c->s, NULL, 10); break;
       case 'f': o = PyFloat_FromDouble(PyOS_string_to_double(c->s, NULL, NULL)); break;
-      case 't': o = PyTuple_New(0); break;   /* (nimc's: `()`) */
+      case 't': o = PyTuple_New(0); break;   /* (nimext's: `()`) */
       case 'B':
         if (PyObject_GetOptionalAttrString(__ntc_builtins, c->s, &o) < 0) return -1;
         *c->dst = o;
@@ -3781,7 +3781,7 @@ __NTC_SHARED int __ntc_make_consts(__ntc_const *c) {
         *c->dst = o;
         continue;
       }
-      case 'T': {   /* (nimc's: a tuple of the constants made before it) */
+      case 'T': {   /* (nimext's: a tuple of the constants made before it) */
         PyObject **const *xs = (PyObject **const *)(const void *)c->s;
         Py_ssize_t i;
         o = PyTuple_New(c->n);
@@ -3789,12 +3789,12 @@ __NTC_SHARED int __ntc_make_consts(__ntc_const *c) {
           if (PyTuple_SetItem(o, i, Py_NewRef(*xs[i])) < 0) Py_CLEAR(o);
         break;
       }
-      case 'L': {   /* (nimc's: a slice of the two constants made before it) */
+      case 'L': {   /* (nimext's: a slice of the two constants made before it) */
         PyObject **const *xs = (PyObject **const *)(const void *)c->s;
         o = PySlice_New(*xs[0], *xs[1], NULL);
         break;
       }
-      case 'F': {   /* (nimc's: a frozenset of the constants made before it,
+      case 'F': {   /* (nimext's: a frozenset of the constants made before it,
                        for `x in {"a", "b"}`, as Cython has one) */
         PyObject **const *xs = (PyObject **const *)(const void *)c->s;
         Py_ssize_t i;

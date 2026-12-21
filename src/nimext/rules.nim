@@ -10,7 +10,7 @@
 #   rules_owner.nim   `=destroy` and the GC, lent/sink, var parameters,
 #                     tuple targets, default arguments
 #   rules_expr.nim    comparisons, nil, conditions, indexing, blocks, ...
-#   rules_decl.nim    declarations, imports, fields, and what nimc can't
+#   rules_decl.nim    declarations, imports, fields, and what nimext can't
 #                     compile
 #   rules_init.nim    class fields assigned where an object is made
 

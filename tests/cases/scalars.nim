@@ -40,7 +40,7 @@ proc widened*(a: int32; u: uint8; w: uint32; h: int16): PyTuple {.def.} =
   let small: float32 = h
   (big + unsigned + wide, half * 0.5, small, a * 0.5 + u)
 
-# a float that Python makes of C numbers: as nimc computes it, a C double
+# a float that Python makes of C numbers: as nimext computes it, a C double
 proc timeOf*(pts: int64; num, den: cint): PyFloat {.def.} =
   PyFloat(pts) * num / den
 

@@ -1,4 +1,4 @@
-"""Times guard.nim as nimc built it.
+"""Times guard.nim as nimext built it.
 
     python guard_run.py C_DIR
 

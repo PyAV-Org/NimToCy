@@ -1,4 +1,4 @@
-## Generators and Nim closures: Stage 4 of nimc.
+## Generators and Nim closures: Stage 4 of nimext.
 
 iterator countTo*(n: cint): Iterator[PyInt] {.def.} =
   ## Counts from 0.

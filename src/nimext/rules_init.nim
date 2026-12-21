@@ -391,7 +391,7 @@ proc checkInitRules(e: var Emitter) =
     if s.name.s in ["=cinit", "=init"]: continue   # (below, of its class)
     var fl = InitFlow()
     let r = inResultSym(s)
-    # (not nimc's own, as the converters a dynamic access gives through)
+    # (not nimext's own, as the converters a dynamic access gives through)
     if r != nil and s.kind != skIterator and not s.name.s.startsWith("nimext") and
         e.inNeverNil(r):
       fl.unset[r.id] = r

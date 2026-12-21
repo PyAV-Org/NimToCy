@@ -1,11 +1,11 @@
-## `nimc`'s front end: Nim's semantic pass, run in process over the files
+## nimext's front end: Nim's semantic pass, run in process over the files
 ## that `--check` prepares (see check.nim), so that what it typed stays in
 ## memory for the back end.
 
 import std/[os, parseopt, strutils, tables]
 import compiler/[ast, commands, condsyms, idents, lineinfos,
   modulegraphs, options, pathutils, pipelines, cmdlinehelper, msgs, parser]
-import ../check
+import ./check
 
 type
   Typed* = ref object

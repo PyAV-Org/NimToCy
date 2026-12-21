@@ -1,4 +1,4 @@
-## Declarations nimc can't compile, or that Python would read otherwise.
+## Declarations nimext can't compile, or that Python would read otherwise.
 
 proc ident*[T](x: T): T {.def.} = x
 proc twice*(a: cint): cint {.def.} = a * 2

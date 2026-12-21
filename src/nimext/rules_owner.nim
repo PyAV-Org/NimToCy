@@ -1,10 +1,10 @@
 # Included by rules.nim: see there. The rules of what owns what: a class's
 # `=destroy` and the GC (`ownCheckGc`), `{.noGcClear.}` and `=del`, and `var`
-# parameters that nimc can't pass.
+# parameters that nimext can't pass.
 #
 # Most of what nimext's translator checked here Nim's checker checks now (`lent`
 # and `sink` results and parameters, a `var` argument that is no variable,
-# `(a, b) = t` of an undeclared `b`), or nimc does as Nim does (a call of a
+# `(a, b) = t` of an undeclared `b`), or nimext does as Nim does (a call of a
 # proc with a `var` parameter of a Python type anywhere, one variable
 # passed to two of them, a change of one in a `finally`; a default value,
 # made at each call by the def proc's wrapper, after the module's start).

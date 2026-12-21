@@ -101,39 +101,39 @@ proc runAll(cmds: seq[string]): seq[(string, int)] =
 let examples = root / "examples"
 
 echo "nimext"
-block nimcStep:
+block nimextStep:
   # the cases, of which each group's modules use each other (in one run)
-  const nimcCases = ["cints", "carrays", "scalars", "plain", "objects",
+  const nimextCases = ["cints", "carrays", "scalars", "plain", "objects",
     "raising", "calls", "comprehensions", "counters", "dispatch", "specials",
     "iters", "pyclasses", "statics", "hooks", "pyextras", "docs", "closures",
     "idioms", "classes", "blocks", "literals", "forms", "gaps", "narrow",
     "features", "fastpaths", "enumsets", "asciicase", "algorithms", "compiletime", "seqs",
     "cursors", "objtuples", "varparams", "calldefaults", "exprs", "decls",
     "leeway", "nimstrings", "openarrays", "speeds", "generics", "systems", "monotime", "strseqs", "arrays_out", "seqalgos", "strutilsmod", "nimlits", "objseqs", "cpus", "anystr", "classfields", "defaults", "codegendecl"]
-  const nimcGroups = [@["mods_base", "mods_use"], @["ring_a", "ring_b"],
+  const nimextGroups = [@["mods_base", "mods_use"], @["ring_a", "ring_b"],
     @["shapes", "tiles", "shapes_use"], @["cnums", "cnums_use"],
     @["ways", "ways_use"], @["kin_sub", "kin_base", "kin_more"],
     @["generics_base", "generics_use"]]
-  let nbuild = getTempDir() / "nimext_nimc"
+  let nbuild = getTempDir() / "nimext_build"
   removeDir(nbuild)
   createDir(nbuild / "out")
   # (built again only when a source of it is newer: it takes a while)
-  let nimcExe = getTempDir() / ("nimext_bin-" & NimVersion) / "nimext"
-  var stale = not fileExists(nimcExe)
+  let nimextExe = getTempDir() / ("nimext_bin-" & NimVersion) / "nimext"
+  var stale = not fileExists(nimextExe)
   if not stale:
-    let built = getLastModificationTime(nimcExe)
+    let built = getLastModificationTime(nimextExe)
     for f in walkDirRec(root / "src"):
       if getLastModificationTime(f) > built:
         stale = true
         break
   if stale:
-    createDir(nimcExe.parentDir)
+    createDir(nimextExe.parentDir)
     let (bout, bcode) = execCmdEx("nim c --hints:off -d:release -o:" &
-      quoteShell(nimcExe) & " " & quoteShell(root / "src/nimext.nim"))
+      quoteShell(nimextExe) & " " & quoteShell(root / "src/nimext.nim"))
     check bcode == 0, "build nimext"
     if bcode != 0:
       echo bout.indent(8)
-      break nimcStep
+      break nimextStep
   else: check true, "nimext built already"
   let nimRoot = findExe("nim").expandFilename.parentDir.parentDir
   var compiler = ""   # the nimble package of the compiler's sources
@@ -143,22 +143,22 @@ block nimcStep:
               "NIMROOT=" & quoteShell(compiler) & " " else: ""
   const exampleNames = ["libav", "codec_context", "filters"]
   var groups: seq[seq[string]]
-  for name in nimcCases: groups.add @[name]
-  groups.add nimcGroups
-  var nimcCmds: seq[string]
+  for name in nimextCases: groups.add @[name]
+  groups.add nimextGroups
+  var nimextCmds: seq[string]
   for ex in exampleNames:
-    nimcCmds.add env & quoteShell(nimcExe) &
+    nimextCmds.add env & quoteShell(nimextExe) &
       " -d:nimextTest -p:" & quoteShell(examples) & " --outdir:" &
       quoteShell(nbuild / "examples") & " " & quoteShell(examples / ex & ".nim")
   for group in groups:
     var srcs = ""
     for name in group:
       srcs.add " " & quoteShell(root / "tests/cases" / name & ".nim")
-    nimcCmds.add env & quoteShell(nimcExe) &
+    nimextCmds.add env & quoteShell(nimextExe) &
       " -d:nimextTest --outdir:" & quoteShell(nbuild / "out") & srcs
-  let nimcRuns = runAll(nimcCmds)
+  let nimextRuns = runAll(nimextCmds)
   for i, ex in exampleNames:
-    let (xout, xcode) = nimcRuns[i]
+    let (xout, xcode) = nimextRuns[i]
     check xcode == 0, "nimext " & ex
     if xcode != 0: echo xout.indent(8)
   # nimext's errors: each of `tests/errors` must fail with exactly the
@@ -168,7 +168,7 @@ block nimcStep:
     var errCmds: seq[string]
     for file in errs:
       errCmds.add "cd " & quoteShell(file.parentDir) & " && " & env &
-        quoteShell(nimcExe) & " --outdir:" & quoteShell(nbuild / "errors") &
+        quoteShell(nimextExe) & " --outdir:" & quoteShell(nbuild / "errors") &
         " " & quoteShell(file.extractFilename) & " 2>&1"
     for i, (output, code) in runAll(errCmds):
       let file = errs[i]
@@ -193,7 +193,7 @@ block nimcStep:
     var checkCmds: seq[string]
     for file in bad:
       checkCmds.add "cd " & quoteShell(file.parentDir) & " && " & env &
-        quoteShell(nimcExe) & " check -p:" & quoteShell(examples) & " " &
+        quoteShell(nimextExe) & " check -p:" & quoteShell(examples) & " " &
         quoteShell(file.extractFilename) & " 2>&1"
     for i, (output, code) in runAll(checkCmds):
       let file = bad[i]
@@ -218,13 +218,13 @@ block nimcStep:
       for m in missing: echo "        missing: ", m
     # (a module with no mistake: nothing said, and nothing written)
     let good = root / "tests/cases/plain.nim"
-    let (gout, gcode) = execCmdEx(env & quoteShell(nimcExe) &
+    let (gout, gcode) = execCmdEx(env & quoteShell(nimextExe) &
       " check -d:nimextTest " & quoteShell(good))
     check gcode == 0 and gout.strip.len == 0 and
       not fileExists(good.changeFileExt("c")), "check tests/cases/plain.nim"
   var cases: seq[string]   # (those whose C nimext wrote)
   for i, group in groups:
-    let (gout, gcode) = nimcRuns[exampleNames.len + i]
+    let (gout, gcode) = nimextRuns[exampleNames.len + i]
     check gcode == 0, "nimext " & group.join(" ")
     if gcode == 0: cases.add group
     else: echo gout.indent(8)
@@ -243,11 +243,11 @@ block nimcStep:
   let cc = getEnv("CC", "cc")
   when defined(windows):
     echo "  skip  (building the modules: not on Windows)"
-    break nimcStep
+    break nimextStep
   if pythons.len == 0 or execCmdEx(quoteShell(cc) & " --version").exitCode != 0:
     echo "  skip  (building the modules: needs a C compiler and Python 3.15;",
       " set NIMEXT_PYTHON_ABI3T)"
-    break nimcStep
+    break nimextStep
   let shared = when defined(macosx): "-shared -undefined dynamic_lookup"
                else: "-shared -fPIC"
   const x86 = defined(macosx) and hostCPU == "arm64"
@@ -432,18 +432,18 @@ block nimcStep:
   echo "speed"
   if getEnv("NIMEXT_BENCH") == "0":
     echo "  skip  (NIMEXT_BENCH=0)"
-    break nimcStep
+    break nimextStep
   let bpy = pythons[0]
   let bench = getTempDir() / "nimext_bench"
   removeDir(bench)
   createDir(bench / "c")
   let src = root / "tests/bench/guard.nim"
-  let (nout, ncode) = execCmdEx(env & quoteShell(nimcExe) & " --outdir:" &
+  let (nout, ncode) = execCmdEx(env & quoteShell(nimextExe) & " --outdir:" &
     quoteShell(bench / "c") & " " & quoteShell(src))
   check ncode == 0, "nimext guard"
   if ncode != 0:
     echo nout.indent(8)
-    break nimcStep
+    break nimextStep
   let (output, code) = execCmdEx(
     quoteShell(cc) & " " & shared & " -O2 -I" & quoteShell(includeDir) &
       " -o " & quoteShell(bench / "c/guard.abi3t.so") & " " &

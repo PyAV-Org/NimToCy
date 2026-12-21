@@ -1,4 +1,4 @@
-# What Nim's checker tells of `{.raises.}` (nimc runs it first): what a
+# What Nim's checker tells of `{.raises.}` (nimext runs it first): what a
 # proc may raise that its list does not allow, a method's override, a
 # proc that a proc type of `{.raises: [].}` can't take.
 proc parse(n: cint): cint {.raises: [ValueError].} =

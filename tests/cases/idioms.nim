@@ -1,4 +1,4 @@
-## What a project's modules write of Python and C that nimc reads: the
+## What a project's modules write of Python and C that nimext reads: the
 ## builtins by name, a critical section, classes as values, casts to a
 ## class, C strings of Python's, and the C functions Cython declares.
 from libc/string import strlen, memcpy
@@ -550,7 +550,7 @@ proc present*(a: PyObject) {.def.} =
   doAssert a != nil, &"missing {a}"
 
 # A module's variable of no type is Python's global, the module's attribute:
-# a proc that only gives it a new value may fail (nimc stores it in the
+# a proc that only gives it a new value may fail (nimext stores it in the
 # module's dict too)
 var ticks = 0
 proc tick() = ticks += 1

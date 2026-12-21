@@ -1,4 +1,4 @@
-## Nim's closures, for nimc (included by emit.nim). A proc whose variables
+## Nim's closures, for nimext (included by emit.nim). A proc whose variables
 ## its nested procs (and lambdas) use keeps them in its env, a box of the
 ## runtime's made as it starts: the proc and its closures share them, as
 ## Nim's do. A nested proc is a C function that takes the env last; a
@@ -135,7 +135,7 @@ proc envDefines(e: var Emitter; s: PSym; undo: bool): string =
 
 proc closureValue(e: var Emitter; s: PSym; n: PNode): string =
   ## A nested proc as a value: a closure of its function and the env.
-  if s.id notin e.nestedOf: e.fail(n, "a closure that nimc did not find")
+  if s.id notin e.nestedOf: e.fail(n, "a closure that nimext did not find")
   let env = if e.fn.sym != nil and (e.fn.sym.id in e.envVars or e.fn.sym.id in e.nestedOf):
               "__ntc_env" else: "NULL"
   e.objTmp("__ntc_nclo_new((void *)" & e.procName(s) & ", " & env & ")", n)

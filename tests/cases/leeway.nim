@@ -1,4 +1,4 @@
-## What the translator refused, for Cython's sake, that nimc compiles with
+## What the translator refused, for Cython's sake, that nimext compiles with
 ## Nim's meaning: a class's proc of a method's name, special methods
 ## declared with `method`, a setter without its property, a class's
 ## `=init_subclass`, a special name of one's own, a Python class's `=new`

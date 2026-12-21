@@ -155,7 +155,7 @@ class L(list):
     def count(self, x):
         return 99
 assert m.counted3o(lambda: [3]) == 1
-try:   # (Cython refuses the subclass; nimc calls its own method)
+try:   # (Cython refuses the subclass; nimext calls its own method)
     assert m.counted3o(lambda: L([3])) == 99
 except TypeError:
     assert not m.__file__.endswith(".abi3t.so")

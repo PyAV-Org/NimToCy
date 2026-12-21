@@ -1,4 +1,4 @@
-## A proc of Nim's library that nimc can't compile yet: said where the
+## A proc of Nim's library that nimext can't compile yet: said where the
 ## module uses it.
 
 import std/times

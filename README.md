@@ -338,11 +338,12 @@ src/nimext/check.nim      what Nim's checker reads of each file, with prelude.ni
 src/nimext/prelude.nim         declarations for the Nim checker (embedded)
 src/nimext/pytypes.nim    Python's object and exception types, for prelude.nim
 src/nimext/stubs/         Cython's libc/ and cpython/ modules, for the checker (embedded)
-src/nimext/nimc/          the compiler: its front end (Nim's semantic pass) and its C
-  emit.nim, classes.nim      code generation, of procs and of classes
-  rules.nim, rules_*.nim     nimext's rules beyond Nim's, on the typed tree
-  stdfuncs.nim               the C names of Cython's libc/ and cpython/ modules
-  runtime.h                  the C that every generated file starts with (embedded)
+src/nimext/front.nim      Nim's semantic pass, run in process
+src/nimext/emit.nim, classes.nim, closures.nim   code generation
+src/nimext/rules.nim, rules_*.nim   nimext's rules beyond Nim's, on the typed tree
+src/nimext/platforms.nim  one C for every system and processor
+src/nimext/stdfuncs.nim   the C names of Cython's libc/ and cpython/ modules
+src/nimext/runtime.h      the C that every generated file starts with (embedded)
 examples/                  codec-context and GIL examples, libav bindings in Nim
 tests/cases/               feature tests (+ *_check.py behavior checks)
 tests/errors/              the errors of nimext's rules

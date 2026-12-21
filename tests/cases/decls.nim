@@ -1,5 +1,5 @@
 ## Declarations that the translator rejected, as Cython had no way to
-## write them, and nimc compiles from Nim's typed tree, as Nim has them:
+## write them, and nimext compiles from Nim's typed tree, as Nim has them:
 ## templates and macros, converters, generic object types, types and
 ## compile-time procs declared in a proc, `import ... except`, pragma
 ## blocks, sets of an enum with holes, and loops that change an array's

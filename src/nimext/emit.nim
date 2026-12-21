@@ -1,16 +1,16 @@
-## `nimc`'s back end: C for one module, from Nim's typed tree, on its
+## nimext's back end: C for one module, from Nim's typed tree, on its
 ## runtime (runtime.h).
 
 import std/[os, strutils, tables, sets, algorithm, sequtils]
 import compiler/[ast, options, renderer, types, msgs, int128, lineinfos, platform]
-import ../check
+import ./check
 import ./stdfuncs
 from ./platforms import libModules, plainLibModules
 
 const runtimeH = staticRead("runtime.h")
 
 type
-  NimcError* = object of CatchableError
+  NimextError* = object of CatchableError
 
   UnwindKind = enum
     uHandler   ## an `except` branch (or `finally` after an error)
@@ -159,7 +159,7 @@ type
     instanceIds: HashSet[int]   ## (theirs, by symbol id)
     inlineIters: seq[PSym]      ## Nim's library's iterators it inlines (see `inlineFor`)
     instanceErrors: seq[(PNode, string)]
-      ## the uses of instances that nimc writes no C of, and why
+      ## the uses of instances that nimext writes no C of, and why
     libUse: Table[int, (PNode, PSym)]
       ## of a proc of Nim's library that it compiles (see `libProc`), the
       ## module's use that it is for: its call, and the proc it calls
@@ -265,17 +265,17 @@ proc where(e: Emitter; n: PNode): string =
 
 proc fail(e: Emitter; n: PNode; msg: string) {.noreturn.} =
   when compileOption("stacktrace"):
-    if existsEnv("NIMC_TRACE"): stderr.writeLine getStackTrace()
+    if existsEnv("NIMEXT_TRACE"): stderr.writeLine getStackTrace()
   let (use, lib) = e.libRoot
   if use != nil and n != nil and toFullPath(e.conf, n.info.fileIndex) notin e.lines:
-    # (in a proc of Nim's library that nimc compiles: at the module's use
+    # (in a proc of Nim's library that nimext compiles: at the module's use
     # of it, with where in Nim's it is)
     var m = lib.owner
     while m != nil and m.kind != skModule: m = m.owner
-    raise newException(NimcError, e.where(use) & "Error: nimext: Nim's `" &
+    raise newException(NimextError, e.where(use) & "Error: nimext: Nim's `" &
       lib.name.s & "` (of " & m.name.s & ") can't be compiled yet: " & msg &
       " (at " & e.where(n).strip.extractFilename & ")")
-  raise newException(NimcError, e.where(n) & "Error: nimext: " & msg)
+  raise newException(NimextError, e.where(n) & "Error: nimext: " & msg)
 
 proc cstr(s: string): string =
   result = "\""
@@ -2396,7 +2396,7 @@ proc oaCall(e: var Emitter; n: PNode; s: PSym): (bool, string) =
   (false, "")
 
 proc noOpenArrays(e: var Emitter; s: PSym) =
-  ## An openArray parameter where nimc has none: of a `def` or `cpdef`
+  ## An openArray parameter where nimext has none: of a `def` or `cpdef`
   ## proc's, which Python calls (Nim's is a view of its caller's items, a
   ## parameter's type only), or of Python objects.
   if s.typ == nil or s.typ.n == nil: return
@@ -3712,7 +3712,7 @@ proc knownMethod(e: var Emitter; recv: PNode; o, name: string; items: seq[PNode]
         ", " & nm & ")", n)
     else: ""
   of "":
-    # (an object of no type nimc knows: an exact str's in C, any other's
+    # (an object of no type nimext knows: an exact str's in C, any other's
     # its own method, by name, as `dynCall` has it)
     case name
     of "startswith", "endswith", "find", "rfind", "count", "removeprefix",
@@ -4834,7 +4834,7 @@ proc methodCall(e: var Emitter; n: PNode; s: PSym): string =
   ## A `method`'s call: the one of the object's class, from its vtable.
   if s.id notin e.run.slotOf:
     # (its class's module failed before its methods were found)
-    e.fail(n, "the method `" & s.name.s & "` of a class nimc did not read")
+    e.fail(n, "the method `" & s.name.s & "` of a class nimext did not read")
   let (intro, i) = e.run.slotOf[s.id]
   discard e.classOfType(intro.t)   # (one of another module's: it uses it)
   var marks = @[e.fn.lines.len]
@@ -5884,7 +5884,7 @@ proc cRange(e: var Emitter; key: PNode): (string, string) =
    "((Py_ssize_t)(" & e.expr(hi) & ")" & (if incl: " + 1)" else: ")"))
 
 proc isCursor(e: Emitter; s: PSym): bool =
-  ## Whether `s` is a `{.cursor.}` local that nimc borrows: a seq of C values
+  ## Whether `s` is a `{.cursor.}` local that nimext borrows: a seq of C values
   ## or a Python object (not one a closure shares, which its env holds).
   sfCursor in s.flags and s.kind in {skVar, skLet} and sfGlobal notin s.flags and
     (isCSeq(s.typ) or isPy(s.typ)) and s.id notin e.envField and not e.fn.gen
@@ -6874,7 +6874,7 @@ proc pairsLoop(e: var Emitter; n: PNode) =
 
 proc libIterator(e: Emitter; s: PSym): bool =
   ## Whether `s` is an inline iterator of `libModules` or
-  ## `plainLibModules`, of a body: nimc inlines it, as Nim does.
+  ## `plainLibModules`, of a body: nimext inlines it, as Nim does.
   let m = moduleOf(s)
   s.kind == skIterator and m != nil and
     (m.name.s in libModules or m.name.s in plainLibModules) and
@@ -7094,7 +7094,7 @@ proc forStmt(e: var Emitter; n: PNode) =
     var args: seq[DynArg]
     for i in 1 ..< call.len: args.add DynArg(kind: 'p', value: e.obj(call[i]))
     let home = e.homeFile(it)
-    if home notin e.run.modules: e.fail(n, "a generator of a module nimc did not compile")
+    if home notin e.run.modules: e.fail(n, "a generator of a module nimext did not compile")
     let g =
       if call.len > 1 and isPy(call[1].typ) and
           it.typ.n.len > 1 and it.typ.n[1].kind == nkSym and it.typ.n[1].sym.name.s == "self":
@@ -7969,7 +7969,7 @@ proc stmt0(e: var Emitter; n: PNode) =
       e.fn.blocks[at].used = true
       e.ln "goto " & b.label & ";"
     else:
-      if n[0].kind != nkEmpty: e.fail(n, "a `break` out of a block nimc did not see")
+      if n[0].kind != nkEmpty: e.fail(n, "a `break` out of a block nimext did not see")
       e.leaveLoop(n)
       e.ln "break;"
   of nkContinueStmt:
@@ -8188,7 +8188,7 @@ proc varArg(n: PNode; i: int): PNode =
 
 proc writesPyGlobal(n: PNode): bool =
   ## Whether code gives a new value to a module's variable declared without
-  ## a type: Python's global to the translator, which nimc stores in the
+  ## a type: Python's global to the translator, which nimext stores in the
   ## module's dict too, and that may fail (see `mirrorGlobal`).
   if n == nil: return false
   case n.kind
@@ -9235,7 +9235,7 @@ proc mirrorGlobal(e: var Emitter; s: PSym; n: PNode) =
   e.pop
 
 proc topLevel*(conf: ConfigRef; n: PNode; inWhen = false): PNode =
-  ## The first of a module's statements that nimc cannot run yet, or nil:
+  ## The first of a module's statements that nimext cannot run yet, or nil:
   ## one in a top-level `when` (where the checker leaves it as it is; one
   ## that is not is in a proc of its own: see `checkFiles`).
   case n.kind
@@ -9311,9 +9311,9 @@ proc holdsPy(t: PType): bool =
 const libGenerics = ["sum", "prod", "cumsummed", "max", "min", "find",
                      "count", "deduplicate", "floorDiv", "floorMod", "fill", "fillImpl",
                      "zip", "unzip"]
-  ## Generic procs of Nim's library that nimc compiles from their own Nim,
+  ## Generic procs of Nim's library that nimext compiles from their own Nim,
   ## as instances of the module's: `sum(s)` of a seq of C values. (Others
-  ## of the library are Python's, or C that nimc writes itself.)
+  ## of the library are Python's, or C that nimext writes itself.)
 
 proc libGeneric(e: Emitter; g: PSym): bool =
   ## Whether `g` is one of `libGenerics`, as Nim's library has it: of a
@@ -9382,7 +9382,7 @@ proc findInstances(e: var Emitter; roots: seq[PNode]) =
         if not e.libGeneric(g): bad = ""
         elif py: bad = "a generic proc of Python objects is not done yet"
         if bad.len > 0:
-          # (one of Nim's library: what nimc writes for it otherwise, as
+          # (one of Nim's library: what nimext writes for it otherwise, as
           # Python's `max(a, b)` of objects)
           if not e.libGeneric(g): e.instanceErrors.add (n, bad)
           return
@@ -9433,7 +9433,7 @@ proc prepare*(run: Run; conf: ConfigRef; module: PSym; symbols: seq[PSym];
               source: PNode;
               sources: Table[string, seq[string]];
               texts: Table[string, string]): Emitter =
-  ## What nimc learns of a module (of the source file `ownFile`, whose
+  ## What nimext learns of a module (of the source file `ownFile`, whose
   ## top-level symbols are `symbols`) before any of the run's is written:
   ## its classes, and its procs' calls, of which `settle` then finds those
   ## that may raise. `lines` maps the lines of the checker's copies to the

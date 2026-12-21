@@ -2058,7 +2058,7 @@ proc classesAsValues(mods: var seq[Module]; imports: Imports; root: string) =
             elif t.kind in {nkCommand, nkTypeOfExpr} and t.len > 0 and t[^1].kind == nkIdent:
               t = t[^1]
             ofClass = declName(t) in cycleClasses
-          # (and one that Python sees as the module's, `=getattr` too: nimc
+          # (and one that Python sees as the module's, `=getattr` too: nimext
           # gives it the source's name back; see `sourceName`)
           if n[namePos].kind in {nkIdent, nkPostfix, nkAccQuoted} and not ofClass:
             declare(n[namePos])

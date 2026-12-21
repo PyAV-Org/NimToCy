@@ -1,4 +1,4 @@
-## A generic iterator, which nimc makes no generator of.
+## A generic iterator, which nimext makes no generator of.
 
 iterator upto[T](n: T): T =
   var i = T(0)

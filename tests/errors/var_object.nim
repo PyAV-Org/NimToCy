@@ -1,5 +1,5 @@
 # A `var` parameter is the caller's variable: Python callers can't pass
-# one, and nimc passes one of a Python type only to a module's proc (not
+# one, and nimext passes one of a Python type only to a module's proc (not
 # through a method's vtable, nor to an iterator), and no C array.
 proc fromPython(acc: var PyObject) {.def.} =
   acc = 1

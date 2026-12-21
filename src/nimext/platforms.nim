@@ -1,4 +1,4 @@
-## The C of every system Python runs on, from one file: nimc checks and
+## The C of every system Python runs on, from one file: nimext checks and
 ## emits a module once for each (`targets`), as Nim compiles it there, and
 ## merges their C line by line. What they share is written once; what
 ## differs is under `#if`, for each system the C it compiled. (A `when`
@@ -7,13 +7,13 @@
 import std/[strutils, sequtils]
 
 const libModules* = ["monotimes", "times", "winlean"]
-  ## Modules of Nim's library whose procs, generic or not, nimc compiles
+  ## Modules of Nim's library whose procs, generic or not, nimext compiles
   ## from their Nim, as the module's own, where it uses them (see emit.nim's
   ## `libProc`). Each tests the system: a module that imports one is each
   ## system's.
 
 const plainLibModules* = ["strutils", "parseutils", "strimpl"]
-  ## Modules of Nim's library whose procs nimc compiles from their Nim too,
+  ## Modules of Nim's library whose procs nimext compiles from their Nim too,
   ## as `libModules`', but whose C is every system's.
 
 const targets* = ["windows", "macosx", "linux"]
@@ -53,11 +53,11 @@ proc cpuCondition(cpu: string): string =
   else: "(!" & arm64 & " && !" & i386 & " && !" & arm & " && !" & riscv64 & ")"
 
 type Target* = tuple[os, cpu: string]
-  ## A system and processor nimc compiles a module for: "" for either is
+  ## A system and processor nimext compiles a module for: "" for either is
   ## any (the module tests only the other).
 
 proc label*(t: Target): string =
-  ## `windows`, `i386`, `windows/i386`: as nimc tells it.
+  ## `windows`, `i386`, `windows/i386`: as nimext tells it.
   if t.os.len > 0 and t.cpu.len > 0: t.os & "/" & t.cpu
   else: t.os & t.cpu
 

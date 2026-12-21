@@ -1,5 +1,5 @@
 ## The C functions, variables and constants of Cython's own modules
-## (`libc.string`, `cpython.bytes`): what nimc calls of them, and how each
+## (`libc.string`, `cpython.bytes`): what nimext calls of them, and how each
 ## fails. `libc.*` is as the C headers have it, and `cpython.*` as far as
 ## the limited API does (a macro that is not in it has the name of the
 ## function that is).
@@ -18,7 +18,7 @@ func libc(header: string; names: varargs[string]): seq[Entry] =
   for name in names: result.add (name, StdFunc(c: name, header: header))
 
 func py(name: string; c = ""; exc = ""; check = false): Entry =
-  ## A name of `Python.h` (header `*`: nimc includes it already): C's `c`
+  ## A name of `Python.h` (header `*`: nimext includes it already): C's `c`
   ## where that is another, failing with `exc` (`check`: and an error set).
   (name, StdFunc(c: (if c.len > 0: c else: name), header: "*", exc: exc,
     check: check))

@@ -1,6 +1,6 @@
 # A class's procs, as Python has them: one attribute of a name, spelled as
 # its base spells it, and no `__new__` of an extension type. (What Nim's
-# checker tells: see checkerrors/procs_nim.nim; what nimc compiles that
+# checker tells: see checkerrors/procs_nim.nim; what nimext compiles that
 # the translator refused: cases/leeway.nim.)
 type Twice = ref object of RootObj
   n: int

@@ -48,7 +48,7 @@ type
 
   OrNone*[T] = T                 ## `T | None`
   PyListOf*[T] = ref object of PyList
-    ## `list[T]`: its items are `T`s, Python objects or classes (nimc
+    ## `list[T]`: its items are `T`s, Python objects or classes (nimext
     ## says so: see `cType`)
   PySetOf*[T] = ref object of PySet    ## `set[T]`
   PyDictOf*[K, V] = PyDict       ## `dict[K, V]`
@@ -87,7 +87,7 @@ macro `[]`*(m: PyLiteralMaker; values: varargs[untyped]): untyped =
 
 template cpdef*() {.pragma.}     ## `cpdef` / `@cython.ccall`
 template capi*(pattern: string) {.pragma.}
-  ## The C that a back end (nimc) writes for a call of a proc of Python's
+  ## The C that a back end (nimext) writes for a call of a proc of Python's
   ## here, with `#1`, `#2` for its arguments as Python objects and `$1`,
   ## `$2` as C values. How it reports an error follows from the result's
   ## type: NULL for an object; `< 0` for a `bool` or no result; -1 with an
@@ -141,7 +141,7 @@ proc pyGilRelease*(state: cint) {.capi: "PyGILState_Release((PyGILState_STATE)$1
 
 template releaseGil*(body: untyped) =
   ## `with cython.nogil:` -- release the GIL for `body`. (No scope of its
-  ## own, as Cython's has none. nimc reads the thread's state saved before
+  ## own, as Cython's has none. nimext reads the thread's state saved before
   ## `body` and restored after, and restores it however `body` ends.)
   let gilSaved = pySaveThread()
   {.push warning[UnreachableCode]: off.}   # (the restore, after a body
@@ -369,7 +369,7 @@ proc pyCatchClass*(cls: PyObject) = discard
 macro pyCatching*(n: static[int]): untyped =
   ## The start of the body of `pyCaught`'s `except` branch, as the checker
   ## writes it: a `pyCatchClass` of each of its classes, which a back end
-  ## (nimc) tests the exception against.
+  ## (nimext) tests the exception against.
   result = newStmtList()
   for i in countdown(pyCaughtClasses.high, 0):
     if pyCaughtClasses[i][0] == n:
@@ -1620,7 +1620,7 @@ proc `or`*[A, B](a: A; b: B): B = discard
   ## or two integers it is Nim's.)
 proc `and`*[A, B](a: A; b: B): B = discard
 # (a Python object with one of C's enums: an error, as Nim has no `and` of
-# an enum; the translator took it for `&` and nimc for Python's `and`. A
+# an enum; the translator took it for `&` and nimext for Python's `and`. A
 # `PyDyn` has its own, else the generic `and` above takes it.)
 proc `and`*[T: enum](a: PyObject; b: T): PyObject {.error: "type mismatch: `and` of a Python object and an enum; write `cint(a) and cint(b)` for its bits".}
 proc `and`*[T: enum](a: PyDyn; b: T): PyDyn {.error: "type mismatch: `and` of a Python object and an enum; write `cint(a) and cint(b)` for its bits".}
@@ -2048,7 +2048,7 @@ proc pyDelAttr*[O](o: O; name: static[string]) = discard   ## `del o.name`
 proc pyDelName*[T](x: var T) = discard   ## `del x`, of a local: unbinds it
 macro del*(targets: varargs[untyped]): untyped =
   ## `del o[key]`, `del o.name` (each a call that a back end that reads the
-  ## typed tree, nimc, sees), and `del name`, which unbinds it.
+  ## typed tree, nimext, sees), and `del name`, which unbinds it.
   result = newStmtList()
   for t in targets:
     if t.kind == nnkBracketExpr and t.len == 2:
@@ -2064,7 +2064,7 @@ macro del*(targets: varargs[untyped]): untyped =
   if result.len == 0: result.add nnkDiscardStmt.newTree(newEmptyNode())
 proc yieldFrom*[T](source: T) = discard
   ## `yield from source` (a call, which a back end that reads the typed
-  ## tree, nimc, sees)
+  ## tree, nimext, sees)
   ## `yield from source`
 
 proc b*(s: string): PyBytes {.error: "`b\"...\"` is Python's bytes literal, which Nim has not: write the string literal alone where bytes are expected (a `PyBytes`, a bytes method's argument, a `char *`), else `PyBytes(\"...\")`".} = discard
