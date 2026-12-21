@@ -85,6 +85,55 @@ proc importsAlgorithm(stmt: string): bool =
     at = s.find("std/", at + 4)
   false
 
+proc dropStrformat(stmt: string): string =
+  ## `stmt`, an `import` or `from` statement, without `std/strformat`,
+  ## whose `&"..."` and `fmt"..."` cy.nim has (Python's f-strings), or ""
+  ## if it has none. (Nim's would make each call ambiguous.)
+  proc isIt(item: string): bool =
+    var t = item.strip
+    if t.startsWith("std/"): t = t[4 .. ^1].strip
+    t == "strformat" or t.startsWith("strformat ")   # (`strformat as f`)
+  let flat = stmt.multiReplace(("\n", " "), ("\t", " "))
+  let body = flat.strip
+  if body.startsWith("from "):
+    let words = body.splitWhitespace
+    return (if words.len > 1 and isIt(words[1]): " " else: "")
+  if not body.startsWith("import "): return ""
+  var code = body[7 .. ^1]
+  var comment = ""
+  let hashPos = code.find('#')
+  if hashPos >= 0: (comment = code[hashPos .. ^1]; code = code[0 ..< hashPos])
+  # (the items, split at the commas that are in no `[...]`)
+  var items: seq[string]
+  var depth = 0
+  var cur = ""
+  for c in code:
+    if c == '[': inc depth
+    elif c == ']': dec depth
+    if c == ',' and depth == 0: (items.add cur; cur = "")
+    else: cur.add c
+  items.add cur
+  var kept: seq[string]
+  var found = false
+  for item in items:
+    let t = item.strip
+    if isIt(t):
+      found = true
+      continue
+    let open = t.find('[')
+    if open > 0 and t.endsWith("]"):
+      var inner: seq[string]
+      for m in t[open + 1 ..< ^1].split(','):
+        if m.strip.len == 0: continue
+        if m.strip.splitWhitespace[0] == "strformat" and t[0 ..< open].strip == "std/":
+          found = true
+        else: inner.add m.strip
+      if inner.len > 0: kept.add t[0 ..< open] & "[" & inner.join(", ") & "]"
+    elif t.len > 0: kept.add t
+  if not found: return ""
+  if kept.len == 0: return " " & comment
+  "import " & kept.join(", ") & (if comment.len > 0: " " & comment else: "")
+
 proc rewritePyImports*(source: string): (string, bool) =
   ## Python modules have no Nim declarations: for the checker,
   ## `import py/math` becomes `let math = pyImport("math")` (a dynamic
@@ -150,6 +199,15 @@ proc rewritePyImports*(source: string): (string, bool) =
     while stmt.count('[') > stmt.count(']') and stop + 1 < lines.len:
       inc stop
       stmt.add "\n" & lines[stop]
+    let dropped = dropStrformat(stmt)
+    if dropped.len > 0:
+      # (on the statement's first line, from where it starts)
+      let indent = lines[i].len - lines[i].strip(trailing = false).len
+      lines[i] = lines[i][0 ..< indent] & dropped.strip
+      for k in i + 1 .. stop: lines[k] = ""
+      stmt = lines[i]
+      stop = i
+      changed = true
     if importsAlgorithm(stmt):
       var code = lines[stop]
       let hashPos = code.find('#')

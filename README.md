@@ -74,7 +74,7 @@ The source is real Nim: NimToCy reads it with Nim's own parser, and `--check` ru
   - `std/algorithm`: `sorted`, `reversed`, `sort`, `reverse`, `isSorted`, `lowerBound`, `upperBound` and `binarySearch`, of Python's lists; and of a seq, array or openArray of numbers, chars, bools, enums or strings, in C, comparing as `system.cmp` does (`sort` is Nim's merge sort, step for step). With a `cmp` proc of the module's, only Python's.
   - `std/sequtils`: `zip` and `unzip`, from Nim's own source, of seqs and openArrays of C values (not yet of strings or Python objects, whose tuples a seq can't hold yet). Python's `zip` is not a builtin.
   - `std/bitops`: `bitand`, `bitor`, `bitxor` and `bitnot`, always `&`, `|`, `^` and `~`.
-  - `std/strformat`: `&"..."` is an f-string, with Python's format specifications (`&"{x!r:>8}"`).
+  - `std/strformat`: `&"..."` and `fmt"..."` are f-strings, with Python's format specifications (`&"{x!r:>8}"`), imported or not. Importing it is allowed, but Nim's own module is left out, as its `&` would make each one ambiguous.
   - `Inf`, `NegInf` and `NaN` are C's `INFINITY`, `-INFINITY` and `NAN`.
 
   Other procs of Nim's library, such as `sequtils.map`, can't be called when the module runs. A `const` or `static` may still call them: they run when translating.
