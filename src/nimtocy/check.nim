@@ -1367,6 +1367,10 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
               nkCast, nkPrefix, nkAccQuoted, nkCharLit .. nkTripleStrLit}:
             found.add v
           else: plain = false
+        if last.kind == nkBracket:
+          # (`[a, b]`, the proc's value: the list it gives, where one is,
+          # which the bracket's own walk makes; see `emptyList`)
+          tailValues.add last
         if plain: gather(last)
         if plain:
           for v in found:

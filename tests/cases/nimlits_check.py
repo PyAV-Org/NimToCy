@@ -27,5 +27,6 @@ print("nimlits: __all__ checked")
 sq = m.Square()
 assert m.shapes(sq) == ([sq], [sq, None]), m.shapes(sq)
 assert m.noShapes() == [None]
+assert m.tails(sq) == (4, 1), m.tails(sq)
 assert m.listArg(lambda xs, axis: (xs, axis)) == ([1, "x"], 2)
 print("nimlits: lists where expected checked")

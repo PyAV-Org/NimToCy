@@ -101,8 +101,18 @@ proc returned(s: Square): PyListOf[OrNone[Shape]] =
   if s == nil: return [nil]
   return [s, nil]
 
+method tailOf(self: Shape; s: OrNone[Shape]): PyListOf[OrNone[Shape]] {.base.} =
+  var sq = Square()
+  sq.sides = 4
+  if s == nil: return [nil]
+  [sq]   # (a subclass's, after statements)
+
 proc shapes*(s: Square): (PyListOf[OrNone[Shape]], PyListOf[OrNone[Shape]]) {.def.} =
   (lastOf(s), returned(s))
+
+proc tails*(s: Square): (int, int) {.def.} =
+  let t = Shape().tailOf(s)
+  (Shape(t[0]).sides, Shape().tailOf(nil).len)
 
 proc noShapes*(): PyListOf[OrNone[Shape]] {.def.} = returned(nil)
 
