@@ -130,6 +130,7 @@ Not supported yet: a proc whose result is an `array` of Python objects or seqs, 
 | `{.cpdef.}` | A C function, and a Python one too |
 | `{.def.}` | A Python function |
 | `{.inline.}`, `{.nogil.}`, `{.raises: [].}` | An inline C function; one that runs without the GIL; one that raises nothing, so its callers check no error |
+| `{.codegenDecl: "...".}` | The proc's whole C header, as Nim's is: `$1` its result's type, `$2` its name, `$3` its parameters (or `$#` each in turn), and its linkage too (`static` only if the pattern says so). A `when` on the system picks one per target, e.g. `__attribute__((target_clones("default", "avx2")))` for Linux on x86-64 alone. |
 | `method m(self: C, ...)` | A vtable slot of class `C`; see [Python-level constructs](#python-level-constructs) for how methods map. |
 | `let PyDunderAll = [...]` | `__all__ = [...]` |
 | `` `=x` ``, `x` one of Python's special names (its data model's methods, and attributes such as `name`, `qualname`, `module`, `doc`, `dict`, `mro`) | `__x__`. `` x.`=name` `` is `x.__name__`; ``proc `=lt`(self: C; other: auto): bool`` is `__lt__(self, other)`, a Python method without `{.def.}`; ``proc `=new`(cls: typedesc[C]; ...)`` is `__new__(cls, ...)`; a field `` `=weakref`: PyObject `` makes a class weakly referenceable. Python's spelling is kept (`=class_getitem`, not `=classGetitem`), and any other `` `=x` `` is `__x__` too, but Nim's own hooks (`=copy`, `=sink`, `=dup`, `=wasMoved`), which are errors. |

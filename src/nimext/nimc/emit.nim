@@ -8104,6 +8104,23 @@ proc signature(e: var Emitter; s: PSym; name: string; names = true): string =
   rt & (if rt.endsWith("*"): "" else: " ") & name & "(" &
     (if params.len == 0: "void" else: params.join(", ")) & ")"
 
+proc procHeader(e: var Emitter; s: PSym; sig, name: string): string =
+  ## A proc's C header, `sig` its declaration: static, as every function
+  ## of a module is, unless the proc has a `{.codegenDecl.}`, whose
+  ## pattern is the whole header as Nim's is (its linkage too): `$1` the
+  ## result's type, `$2` the name, `$3` the parameters, in parentheses (or
+  ## `$#` each in turn).
+  if sfCodegenDecl notin s.flags or s.constraint == nil or
+      s.constraint.kind notin {nkStrLit .. nkTripleStrLit}:
+    return "static " & sig
+  let at = sig.find(name & "(")
+  let ret = sig[0 ..< at].strip
+  let params = sig[at + name.len .. ^1]
+  try: s.constraint.strVal % [ret, name, params]
+  except ValueError:
+    e.fail(s.ast, "this `codegenDecl` pattern is not one Nim reads: " & s.constraint.strVal)
+    "static " & sig
+
 proc touchesPython(n: PNode): bool =
   ## Whether code works with Python: an object, a `raise`, a `try`.
   if n == nil: return false
@@ -8546,7 +8563,8 @@ proc emitProc(e: var Emitter; s: PSym) =
   let name = e.procName(s)
   e.envNames(s)   # (before the signature, which names a shared parameter)
   let sig = e.signature(s, name)
-  e.protos.add "static " & sig & ";"
+  let header = e.procHeader(s, sig, name)
+  e.protos.add header & ";"
   let fallible = s.id in e.fallible
   # (a result that starts as a new list, dict or set, which may fail)
   let rt = s.typ.returnType
@@ -8614,7 +8632,7 @@ proc emitProc(e: var Emitter; s: PSym) =
     e.ln "return " & e.retExpr(e.fn.ret, e.localName(e.fn.resultSym), s.ast) & ";"
   var head: seq[string]
   for d in e.fn.decls: head.add "  " & d
-  e.bodies.add e.envDefines(s, false) & "static " & sig & " {\n" &
+  e.bodies.add e.envDefines(s, false) & header & " {\n" &
     (head & pruneDead(e.fn.lines)).join("\n") & "\n}" & (let u = e.envDefines(s, true);
       if u.len > 0: "\n" & u.strip else: "")
   if (sfExported in s.flags or s.kind == skMethod or s.id in e.run.shared) and
