@@ -2260,7 +2260,7 @@ typedef struct { Py_ssize_t len; __ntc_seqp *p; } __ntc_seq;
   do { if ((s).p) memset(__NTC_ITEMS(char, s) + (size_t)(s).len * __NTC_ISZ(isz), 0, \
                          __NTC_ISZ(isz)); } while (0)
 
-static void __ntc_seq_free(__ntc_seq *s);
+__NTC_SHARED void __ntc_seq_free(__ntc_seq *s);
 /* Items `a ..< b` of `s` freed, of seqs it owns. */
 static void __ntc_seq_drop(__ntc_seq *s, Py_ssize_t a, Py_ssize_t b) {
   Py_ssize_t i;
@@ -2271,7 +2271,7 @@ static void __ntc_seq_drop(__ntc_seq *s, Py_ssize_t a, Py_ssize_t b) {
   }
   for (i = a; i < b; i++) __ntc_seq_free(&__NTC_ITEMS(__ntc_seq, *s)[i]);
 }
-static void __ntc_seq_free(__ntc_seq *s) {
+__NTC_SHARED void __ntc_seq_free(__ntc_seq *s) {
   __ntc_seq_drop(s, 0, s->len);
   PyMem_Free(s->p);
   s->p = NULL; s->len = 0;
@@ -2307,7 +2307,7 @@ static int __ntc_seq_reserve(__ntc_seq *s, Py_ssize_t need, size_t isz) {
   return 0;
 }
 /* `dst` becomes `n` zeroed items (what it held is freed). */
-static int __ntc_seq_new(__ntc_seq *dst, Py_ssize_t n, size_t isz) {
+__NTC_SHARED int __ntc_seq_new(__ntc_seq *dst, Py_ssize_t n, size_t isz) {
   __ntc_seq r = {0};
   size_t sz = __NTC_ISZ(isz);
   if (n < 0) {
@@ -2329,7 +2329,7 @@ static int __ntc_seq_new(__ntc_seq *dst, Py_ssize_t n, size_t isz) {
 }
 /* `n` items at `src` put at `dst`, zeroed: copies of them, each a seq of
    its own where they are seqs (`isz` of `__NTC_OWNS`). */
-static int __ntc_seq_copyto(void *dst, const void *src, Py_ssize_t n, size_t isz);
+__NTC_SHARED int __ntc_seq_copyto(void *dst, const void *src, Py_ssize_t n, size_t isz);
 /* `*dst`, whatever it held (not freed), a copy of `src`, whose items'
    size it keeps. */
 static int __ntc_seq_dup(__ntc_seq *dst, __ntc_seq src) {
@@ -2343,7 +2343,7 @@ static int __ntc_seq_dup(__ntc_seq *dst, __ntc_seq src) {
   }
   return 0;
 }
-static int __ntc_seq_copyto(void *dst, const void *src, Py_ssize_t n, size_t isz) {
+__NTC_SHARED int __ntc_seq_copyto(void *dst, const void *src, Py_ssize_t n, size_t isz) {
   Py_ssize_t i;
   if (!n) return 0;
   if (!(isz & __NTC_HOLDS)) {
