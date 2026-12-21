@@ -382,6 +382,53 @@ static PyObject *__ntc_str_split(PyObject *s, PyObject *sep, PyObject *name) {
   return __ntc_callm(name, s, sep, NULL);
 }
 
+/* A str's methods of an object of no type nimc knows (a `PyObject`): an
+   exact str's as above, in C; any other object's (a subclass of str's
+   too) its own, by name. Each a new reference. */
+static PyObject *__ntc_any_tailmatch(PyObject *o, PyObject *x, int dir, PyObject *name) {
+  Py_ssize_t r;
+  if (!PyUnicode_CheckExact(o) || !PyUnicode_Check(x)) return __ntc_callm(name, o, x, NULL);
+  r = PyUnicode_Tailmatch(o, x, 0, PY_SSIZE_T_MAX, dir);
+  return r < 0 ? NULL : Py_NewRef(r ? Py_True : Py_False);
+}
+
+/* o.find(x) (dir 1), o.rfind(x) (-1), o.count(x) (0) */
+static PyObject *__ntc_any_find(PyObject *o, PyObject *x, int dir, PyObject *name) {
+  Py_ssize_t r;
+  if (!PyUnicode_CheckExact(o) || !PyUnicode_Check(x)) return __ntc_callm(name, o, x, NULL);
+  r = dir == 0 ? PyUnicode_Count(o, x, 0, PY_SSIZE_T_MAX)
+               : PyUnicode_Find(o, x, 0, PY_SSIZE_T_MAX, dir);
+  return r < (dir == 0 ? 0 : -1) ? NULL : PyLong_FromSsize_t(r);
+}
+
+/* o.removeprefix(x) (dir -1), o.removesuffix(x) (1) */
+static PyObject *__ntc_any_affix(PyObject *o, PyObject *x, int dir, PyObject *name) {
+  Py_ssize_t r, n, k;
+  if (!PyUnicode_CheckExact(o) || !PyUnicode_Check(x)) return __ntc_callm(name, o, x, NULL);
+  r = PyUnicode_Tailmatch(o, x, 0, PY_SSIZE_T_MAX, dir);
+  if (r < 0) return NULL;
+  if (!r) return Py_NewRef(o);
+  n = PyUnicode_GetLength(o);
+  k = PyUnicode_GetLength(x);
+  return dir < 0 ? PyUnicode_Substring(o, k, n) : PyUnicode_Substring(o, 0, n - k);
+}
+
+static PyObject *__ntc_any_replace(PyObject *o, PyObject *a, PyObject *b, PyObject *name) {
+  if (!PyUnicode_CheckExact(o)) return __ntc_callm(name, o, a, b);
+  return PyUnicode_Replace(o, a, b, -1);
+}
+
+static PyObject *__ntc_any_join(PyObject *o, PyObject *xs, PyObject *name) {
+  if (!PyUnicode_CheckExact(o)) return __ntc_callm(name, o, xs, NULL);
+  return PyUnicode_Join(o, xs);
+}
+
+/* o.split() (sep NULL) or o.split(sep) */
+static PyObject *__ntc_any_split(PyObject *o, PyObject *sep, PyObject *name) {
+  if (!PyUnicode_CheckExact(o)) return __ntc_callm(name, o, sep, NULL);
+  return PyUnicode_Split(o, sep == Py_None ? NULL : sep, -1);
+}
+
 /* d.get(k) or d.get(k, dflt) */
 static PyObject *__ntc_dict_get(PyObject *d, PyObject *k, PyObject *dflt, PyObject *name) {
   PyObject *r;

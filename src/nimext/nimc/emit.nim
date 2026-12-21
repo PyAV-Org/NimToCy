@@ -3671,6 +3671,10 @@ proc knownMethod(e: var Emitter; recv: PNode; o, name: string; items: seq[PNode]
          else: "0") & ", " & nm & ");"
       e.chk(t & " == -2", n)
       e.objTmp("PyLong_FromSsize_t(" & t & ")", n)
+    of "removeprefix", "removesuffix":
+      if args.len != 1: return ""
+      e.objTmp("__ntc_any_affix(" & o & ", " & args[0].value & ", " &
+        (if name == "removeprefix": "-1" else: "1") & ", " & nm & ")", n)
     of "replace":
       if args.len != 2 or not isStr(0) or not isStr(1): return ""
       e.objTmp("__ntc_str_replace(" & o & ", " & args[0].value & ", " & args[1].value &
@@ -3681,6 +3685,35 @@ proc knownMethod(e: var Emitter; recv: PNode; o, name: string; items: seq[PNode]
     of "split":
       if args.len > 1 or args.len == 1 and not isStr(0): return ""
       e.objTmp("__ntc_str_split(" & o & ", " & (if args.len == 0: "NULL" else: args[0].value) &
+        ", " & nm & ")", n)
+    else: ""
+  of "":
+    # (an object of no type nimc knows: an exact str's in C, any other's
+    # its own method, by name, as `dynCall` has it)
+    case name
+    of "startswith", "endswith", "find", "rfind", "count", "removeprefix",
+        "removesuffix":
+      if args.len != 1: return ""
+      let (f, dir) = case name
+        of "startswith": ("tailmatch", "-1")
+        of "endswith": ("tailmatch", "1")
+        of "find": ("find", "1")
+        of "rfind": ("find", "-1")
+        of "count": ("find", "0")
+        of "removeprefix": ("affix", "-1")
+        else: ("affix", "1")
+      e.objTmp("__ntc_any_" & f & "(" & o & ", " & args[0].value & ", " & dir & ", " &
+        nm & ")", n)
+    of "replace":
+      if args.len != 2: return ""
+      e.objTmp("__ntc_any_replace(" & o & ", " & args[0].value & ", " & args[1].value &
+        ", " & nm & ")", n)
+    of "join":
+      if args.len != 1: return ""
+      e.objTmp("__ntc_any_join(" & o & ", " & args[0].value & ", " & nm & ")", n)
+    of "split":
+      if args.len > 1: return ""
+      e.objTmp("__ntc_any_split(" & o & ", " & (if args.len == 0: "NULL" else: args[0].value) &
         ", " & nm & ")", n)
     else: ""
   of "dict":
