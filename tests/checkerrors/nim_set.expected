@@ -1,0 +1,3 @@
+nim_set.nim(9, 18) Error: type mismatch: got 'set[Flag]' for 's' but expected 'PySet
+nim_set.nim(14, 7) Error: type mismatch
+nim_set.nim(17, 5) Error: type mismatch

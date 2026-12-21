@@ -16,4 +16,12 @@ assert m.echoed() == "Exec/mid", m.echoed()
 assert m.sizes() == (1, 4, 2), m.sizes()
 assert m.dtype(1) == (True, "cB", 1, 3, "wB"), m.dtype(1)
 assert m.dtype(7) == (False, "cC", 7, 3, "wB"), m.dtype(7)
+assert m.looped(4) == ["Read", "Exec", 1, 2], m.looped(4)
+assert m.loopedLive() == (97 + 100, 97 + 98 + 100, 1 + 2 + 5, 10), m.loopedLive()
+assert m.ranged() == (2, 1, True, "{Read, Exec}"), m.ranged()
+assert m.flagged() == 3 and m.flagged(4) == 5, (m.flagged(), m.flagged(4))
+for bad, err in ((-1, OverflowError), (256, OverflowError), ("x", TypeError)):
+    try: m.flagged(bad)
+    except err: pass
+    else: raise AssertionError(bad)
 print("enumsets ok")

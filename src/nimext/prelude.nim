@@ -504,8 +504,8 @@ template `.()`*(e: ref Exception; field: untyped;
 converter toPyTuple*[T: tuple](x: T): PyTuple = discard   ## `(a, b)`
 converter toPy*[T: tuple](x: T): PyObject = discard
 converter toPyList*(x: array[0, PyObject]): PyList = discard   ## `[]`
-converter toPySet*[T](x: set[T]): PySet = discard              ## `{a, b}`
-converter toPy*[T](x: set[T]): PyObject = discard
+# (Nim's own set, `set[T]`, is no Python object: nothing makes one a `PySet`
+# or a `PyObject` but what asks for it)
 
 template pyItemOf*(x: typed): typedesc =
   ## The type of a Python list's or set's items of which `x` is one: a

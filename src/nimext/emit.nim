@@ -7175,6 +7175,33 @@ proc forStmt(e: var Emitter; n: PNode) =
       e.oaLoop(call[1], nil, v, n[2], n)
       return
     let a = call[1].typ.skipTypes(abstractVar + {tyGenericInst, tyAlias})
+    if a.skipTypes(abstractRange).kind == tySet:
+      # (Nim's set: its members in order. Nim's `items` is inlined with a
+      # variable, or a field of one, in its place, so what the body does
+      # to that set the loop sees; any other value is worked out once.)
+      proc live(x: PNode): bool =
+        case x.kind
+        of nkSym: true
+        of nkDotExpr, nkDerefExpr, nkHiddenDeref, nkAddr, nkHiddenAddr: live(x[0])
+        else: false
+      let st = a.skipTypes(abstractRange)
+      let first = toInt64(firstOrd(e.conf, st.elementType))
+      let count = toInt64(lengthOrd(e.conf, st.elementType))
+      let big = e.bigSet(st) > 0
+      let s = e.cVar(e.cType(st, n))
+      let again = live(call[1])
+      if not again: e.ln s & " = " & e.expr(call[1]) & ";"
+      e.ln "for (" & e.forInit("Py_ssize_t", [(k, "0")]) & "; " & k & " < " & $count & "; " & k & "++) {"
+      if again:
+        inc e.fn.ind
+        e.ln s & " = " & e.expr(call[1]) & ";"
+        dec e.fn.ind
+      e.ln "  if (!" & (if big: "__NTC_BSET_HAS(" & s & ".b, " & k & ")"
+                        else: "((" & s & " >> " & k & ") & 1)") & ") continue;"
+      e.ln "  " & e.hoist(e.decl(v.typ, name, n), e.castTo(v.typ, k & " + (" & $first & ")", n))
+      e.body(n[2])
+      e.ln "}"
+      return
     let (lo, hi) = e.arrayBounds(call[1])
     if hi < lo - 1: e.fail(n, "a `for` over a `" & typeToString(a) & "` is not done yet")
     let len = hi - lo + 1
@@ -8976,6 +9003,9 @@ proc unbox(e: var Emitter; t: PType; o, dst, fail: string; n: PNode): string =
           {tyChar, tyInt8, tyUInt8}:
       # (a C string: the object's own bytes, a str's being its UTF-8)
       return "if (!(" & dst & " = (" & ct & ")__ntc_as_cstring(" & o & "))) " & fail & ";"
+    if tt.kind == tySet and e.bigSet(tt) == 0:
+      # (a bit set: of an integer that has its bits, as `box` makes it)
+      return "__NTC_AS_INT(" & ct & ", " & o & ", " & dst & ", " & fail & ");"
     e.fail(n, "a `" & typeToString(t) & "` from Python is not done yet")
 
 proc emitWrapper(e: var Emitter; s: PSym; register = true) =
