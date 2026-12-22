@@ -1349,6 +1349,14 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
       return
     if c > 0 and m.lines[l - 1][c - 1] == '@': return   # `@[...]`: a seq
     if n.kind == nkCurly and n.len == 0: return   # `{}`: Nim's empty set
+    if n.kind == nkBracket and m.lines[l - 1][0 ..< c].strip(leading = false).endsWith(" %"):
+      # (`"$1 $2" % [a, b]`, where `std/strutils` is imported: Nim's array,
+      # which its `%` takes; Python's `%` takes a tuple)
+      for line in m.lines:
+        let t = line.strip
+        if (t.startsWith("import ") or t.startsWith("from ")) and
+            t.contains("strutils"):
+          return
     if n.kind == nkTableConstr:
       # (`{k: v}.toTable`, where `std/tables` is imported: Nim's own pairs,
       # of which it makes its table, no dict)

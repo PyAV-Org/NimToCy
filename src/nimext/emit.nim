@@ -1850,6 +1850,7 @@ proc kindOf(t: PType): Kind =
   of tyTuple: kTuple
   else: kOther
 
+proc isNimException(t: PType): bool
 proc excClass(e: Emitter; t: PType; n: PNode): string
 
 proc fromSystem(s: PSym): bool =
@@ -6222,6 +6223,11 @@ proc exprRaw(e: var Emitter; n: PNode): string =
       let r = e.objTmp("PyObject_GetAttr(" & e.obj(o) & ", " &
         e.konst('n', n[1].sym.name.s) & ")", n)
       return (if isPy(n.typ): r else: e.unboxed(n.typ, r, n))
+    if n[1].sym.name.s == "msg" and isNimException(n[0].typ):
+      # (a caught exception's message, Nim's: Python's `str` of it)
+      var o = n[0]
+      if o.kind in {nkHiddenDeref, nkDerefExpr}: o = o[0]
+      return e.unboxed(n.typ, e.objTmp("PyObject_Str(" & e.obj(o) & ")", n), n)
     let cls = e.fieldClass(n[0].typ, n[1].sym)
     if cls != nil:
       # (a class's field: in its struct, through the object)
@@ -7754,6 +7760,15 @@ proc leaveLoop(e: var Emitter; n: PNode) =
   while first > 0 and e.fn.unwind[first - 1].loops >= e.fn.loops: dec first
   e.leave(first, n)
 
+
+proc isNimException(t: PType): bool =
+  ## Whether `t` is one of Nim's exception types: an object of `Exception`.
+  var t = t.skipTypes({tyGenericInst, tyAlias, tyRef, tyVar, tyLent})
+  while t != nil and t.kind == tyObject:
+    if t.sym != nil and t.sym.name.s == "Exception" and fromSystem(t.sym): return true
+    t = t.baseClass
+    if t != nil: t = t.skipTypes({tyGenericInst, tyAlias, tyRef})
+  false
 
 proc excClass(e: Emitter; t: PType; n: PNode): string =
   ## The Python class of one of Nim's exception types.
@@ -10211,6 +10226,7 @@ proc finish*(e: var Emitter): string =
       e.emitWrapper(s, register = false)   # (what the type's slots call)
   for s in e.instances:
     # (the instances of generic procs it uses: see `findInstances`)
+    if s.id in e.nestedOf: continue   # (a proc inside one: with it, below)
     e.emitProc(s)
     for n in e.nested.getOrDefault(s.id): e.emitProc(n)
   for c in e.classes: e.emitClass(c)
