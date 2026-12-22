@@ -1,6 +1,6 @@
 # nimext
 
-nimext turns Nim into Python extension modules. You write a `.nim` file, typed and checked by Nim's own checker, and get a module that Python imports. nimext writes C itself, one self-contained `name.c` per module. It supports Python 3.12 and later. 
+nimext turns Nim into Python extension modules. You write a `.nim` file, typed and checked by Nim's own checker, and get a module that Python imports. nimext writes C itself, one self-contained `name.c` per module. It supports Python 3.11 and later. 
 
 **Requirements:** Nim 2.4, with its compiler sources.
 
@@ -89,7 +89,7 @@ One C file can build many outputs, based on what the C build defines
 
 | Target | How to pick it | File suffix |
 |--------|----------------|-------------|
-| The full API | The default with headers older than 3.15 | e.g. `.cpython-314t-darwin.so` |
+| The full API | The default with headers older than 3.15 | e.g. `.cpython-314-darwin.so` |
 | The limited API | e.g. `-DPy_LIMITED_API=0x030C0000` for 3.12 | `.abi3.so` |
 | `abi3t`, the free-threaded stable ABI ([PEP 803](https://peps.python.org/pep-0803/)) | the default with 3.15's headers or later | `.abi3t.so` |
 
