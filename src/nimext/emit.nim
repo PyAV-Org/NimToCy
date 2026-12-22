@@ -5314,7 +5314,10 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
     if s.name.s == "addFloat" and n.len == 3 and isNStr(n[1].typ) and
         not e.objMade(seqArg(n[1])):
       # (a float's text, after the string's)
-      e.chk("__ntc_nstr_addf(&" & e.seqLv(n[1]) & ", (double)(" & e.expr(n[2]) & ")) < 0", n)
+      if n[2].typ.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind == tyFloat32:
+        e.chk("__ntc_nstr_addf32(&" & e.seqLv(n[1]) & ", (float)(" & e.expr(n[2]) & ")) < 0", n)
+      else:
+        e.chk("__ntc_nstr_addf(&" & e.seqLv(n[1]) & ", (double)(" & e.expr(n[2]) & ")) < 0", n)
       return ""
     if s.name.s == "$" and n.len == 2:
       return e.objTmp("PyObject_Str(" & e.obj(n[1]) & ")", n)

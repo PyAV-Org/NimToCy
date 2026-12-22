@@ -3153,6 +3153,26 @@ static int __ntc_nstr_addf(__ntc_seq *s, double v) {
   PyMem_Free(b);
   return r;
 }
+/* A `float32`'s: the fewest digits that give it back, as Nim writes one. */
+static int __ntc_nstr_addf32(__ntc_seq *s, float v) {
+  int p, r;
+  double d = (double)v;
+  char *b;
+  for (p = 1; p <= 9 && v == v && v - v == 0; p++) {
+    /* (a finite one: the double that its fewest digits name) */
+    double t;
+    b = PyOS_double_to_string((double)v, 'e', p - 1, 0, NULL);
+    if (!b) return -1;
+    t = PyOS_string_to_double(b, NULL, NULL);
+    PyMem_Free(b);
+    if ((float)t == v) { d = t; break; }
+  }
+  b = PyOS_double_to_string(d, 'r', 0, Py_DTSF_ADD_DOT_0, NULL);
+  if (!b) return -1;
+  r = __ntc_nstr_adds(s, b, (Py_ssize_t)strlen(b));
+  PyMem_Free(b);
+  return r;
+}
 
 
 /* ---- boxes: C data that Python's memory management owns --------------- */

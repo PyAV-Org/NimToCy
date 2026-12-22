@@ -63,6 +63,9 @@ proc runner*(typed: Typed): CheckRunner =
     # (what `nim check`'s commandCheck does)
     conf.setErrorMaxHighMaybe
     defineSymbol(conf.symbols, "nimcheck")
+    # (`std/bitops` in Nim, not by a C compiler's builtins: the C is every
+    # compiler's)
+    defineSymbol(conf.symbols, "noIntrinsicsBitOpts")
     setPipeLinePass(graph, SemPass)
     compilePipelineProject(graph)
     typed.graph = graph

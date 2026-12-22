@@ -15,7 +15,8 @@ const libModules* = ["monotimes", "times", "winlean", "os", "ospaths2", "osseps"
   ## system's.
 
 const plainLibModules* = ["strutils", "parseutils", "strimpl", "ntpath", "tables",
-  "tableimpl", "hashcommon", "hashes", "endians", "sets", "setimpl", "options", "sequtils", "algorithm", "colors"]
+  "tableimpl", "hashcommon", "hashes", "endians", "sets", "setimpl", "options", "sequtils", "algorithm", "colors", "math",
+  "bitops", "bitops_utils", "countbits_impl"]
   ## Modules of Nim's library whose procs nimext compiles from their Nim too,
   ## as `libModules`', but whose C is every system's.
 
