@@ -66,6 +66,9 @@ proc runner*(typed: Typed): CheckRunner =
     # (`std/bitops` in Nim, not by a C compiler's builtins: the C is every
     # compiler's)
     defineSymbol(conf.symbols, "noIntrinsicsBitOpts")
+    # (and of zero what Nim's documentation says, 0, where the builtins
+    # leave it to the processor)
+    defineSymbol(conf.symbols, "noUndefinedBitOpts")
     setPipeLinePass(graph, SemPass)
     compilePipelineProject(graph)
     typed.graph = graph
