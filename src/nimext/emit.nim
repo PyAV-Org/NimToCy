@@ -2729,29 +2729,54 @@ proc algoCall(e: var Emitter; n: PNode; s: PSym): (bool, string) =
   if params.len < 2 or not isOpenArray(params[1].typ) or isPy(params[1].typ): return
   let item = params[1].typ.skipTypes({tyGenericInst, tyAlias, tyVar, tySink}).elementType
   var given = ""   # (a `cmp` given: a C function of it, by pointers)
+  var env = ""     # (and, of a closure, the closure: the function's last)
   for i in 2 ..< params.len:
     if params[i].typ.skipTypes(abstractVar).kind == tyProc:
-      # (`sort(a, cmp, order)` and `sorted`: of a proc that is no closure
-      # and raises nothing, of items of any type, which the sort moves)
+      # (`sort(a, cmp, order)` and `sorted`: of items of any type, which
+      # the sort moves; by a proc of the module's, or by a closure)
       if i != 2 or n.len != 4 or s.name.s notin ["sort", "sorted"]: return
+      let ict = e.cType(item, n)
       var c = n[2]
       while c.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and c.len == 2: c = c[1]
       if c.kind == nkClosure and c.len == 2 and c[1].kind == nkNilLit: c = c[0]
-      if c.kind != nkSym or c.sym.kind notin {skProc, skFunc} or
-          c.sym.typ.callConv == ccClosure or sfImportc in c.sym.flags or
-          c.sym.typ.n.len != 3 or isPy(c.sym.typ.n[1].typ):
-        return
-      if c.sym.id in e.run.fallible:
-        e.fail(n, "`" & s.name.s & "` by `" & c.sym.name.s & "`, which may raise, is not done yet")
-      let fn = e.procName(c.sym)
-      let ict = e.cType(item, n)
-      given = "__ntc_cmpby_" & mangle(fn)
-      if "cmp " & given notin e.helpers:
-        e.helpers.incl "cmp " & given
-        e.protos.add "static int " & given & "(const void *a, const void *b);"
-        e.bodies.add "static int " & given & "(const void *a, const void *b) {\n" &
-          "  Py_ssize_t c = (Py_ssize_t)" & fn & "(*(const " & ict & " *)a, *(const " & ict &
-          " *)b);\n  return (c > 0) - (c < 0);\n}"
+      if c.kind == nkSym and c.sym.kind in {skProc, skFunc} and
+          c.sym.typ.callConv != ccClosure and sfImportc notin c.sym.flags and
+          c.sym.typ.n.len == 3 and not isPy(c.sym.typ.n[1].typ) and
+          c.sym.id notin e.nestedOf:
+        let fn = e.procName(c.sym)
+        given = "__ntc_cmpby_" & mangle(fn)
+        if "cmp " & given notin e.helpers:
+          e.helpers.incl "cmp " & given
+          e.protos.add "static int " & given & "(const void *a, const void *b);"
+          e.bodies.add "static int " & given & "(const void *a, const void *b) {\n" &
+            "  Py_ssize_t c = (Py_ssize_t)" & fn & "(*(const " & ict & " *)a, *(const " & ict &
+            " *)b);\n" &
+            # (one that may raise says so by -1 and the error set)
+            (if c.sym.id in e.fallible: "  if (c == -1 && PyErr_Occurred()) return __NTC_CMP_ERR;\n"
+             else: "") & "  return (c > 0) - (c < 0);\n}"
+      elif n[2].typ.skipTypes(abstractInst + {tyAlias}).kind == tyProc and
+          n[2].typ.skipTypes(abstractInst + {tyAlias}).callConv == ccClosure and
+          not isPy(item):
+        # (a closure, a lambda: its function, given its env last; every
+        # closure may raise)
+        env = e.obj(n[2])
+        given = "__ntc_cmpclo_" & mangle(ict)
+        if "cmp " & given notin e.helpers:
+          e.helpers.incl "cmp " & given
+          e.protos.add "static int " & given & "(const void *a, const void *b, void *ctx);"
+          e.bodies.add "static int " & given & "(const void *a, const void *b, void *ctx) {\n" &
+            "  __ntc_nclo *f = __NTC_NCLO((PyObject *)ctx);\n" &
+            "  Py_ssize_t c = ((Py_ssize_t (*)(" & ict & ", " & ict & ", PyObject *))f->fn)(" &
+            "*(const " & ict & " *)a, *(const " & ict & " *)b, f->env);\n" &
+            "  if (c == -1 && PyErr_Occurred()) return __NTC_CMP_ERR;\n" &
+            "  return (c > 0) - (c < 0);\n}"
+      else: return
+  proc sortCall(e: var Emitter; p, len, size, order: string): string =
+    if env.len > 0:
+      "__ntc_csortx(" & p & ", " & len & ", " & size & ", " & given & ", (void *)" & env & ", " & order & ")"
+    else:
+      "__ntc_csort(" & p & ", " & len & ", " & size & ", " &
+        (if given.len > 0: given else: e.cmpFunc(item, n)) & ", " & order & ")"
   if given.len == 0 and
       item.skipTypes({tyGenericInst, tyAlias, tyDistinct}).kind in {tyArray, tyTuple, tyObject}:
     return
@@ -2768,16 +2793,16 @@ proc algoCall(e: var Emitter; n: PNode; s: PSym): (bool, string) =
   case s.name.s
   of "sort":
     if n.len != (if given.len > 0: 4 else: 3): return
-    e.chk("__ntc_csort(" & o & ".p, " & o & ".len, " & sz & ", " &
-      (if given.len > 0: given else: e.cmpFunc(item, n)) & ", " & e.order(n[^1]) & ") < 0", n)
+    let ord = e.order(n[^1])
+    e.chk(e.sortCall(o & ".p", o & ".len", sz, ord) & " < 0", n)
     return (true, "")
   of "sorted":
     if n.len != (if given.len > 0: 4 else: 3) or not isCSeq(n.typ): return
     let r = e.seqVar
     e.chk("__ntc_seq_of(&" & r & ", " & o & ".p, " & o & ".len, 0, " & o & ".len, " &
       e.itemSize(n.typ, n) & ") < 0", n)
-    e.chk("__ntc_csort(__NTC_OAP(" & r & "), " & r & ".len, " & sz & ", " &
-      (if given.len > 0: given else: e.cmpFunc(item, n)) & ", " & e.order(n[^1]) & ") < 0", n)
+    let ord = e.order(n[^1])
+    e.chk(e.sortCall("__NTC_OAP(" & r & ")", r & ".len", sz, ord) & " < 0", n)
     return (true, r)
   of "isSorted":
     if n.len != 3: return
@@ -4290,6 +4315,12 @@ proc preludeCall(e: var Emitter; n: PNode; s: PSym): string =
     e.chk("__ntc_nstr_addull(&" & e.seqLv(n[1]) & ", (unsigned long long)(" & e.expr(n[2]) &
       ")) < 0", n)
     return ""
+  if s.name.s in ["sort", "sorted"] and n.len == 4 and s.typ.n.len == 4 and
+      isOpenArray(s.typ.n[1].typ) and not isPy(s.typ.n[1].typ):
+    # (pyalgorithm.nim's of a seq and a `cmp` that is a proc)
+    let (done, code) = e.algoCall(n, s)
+    if done: return code
+    e.fail(n, "`" & s.name.s & "` by this `cmp` is not done yet: name a proc of the module's")
   template arg(i: int): string = e.expr(n[i])
   if s.name.s == "pyCpuEndian" and n.len == 1:
     # `cpuEndian`: Nim's own `const` would fold to the translating host's

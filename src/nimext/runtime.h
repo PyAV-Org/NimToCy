@@ -2565,9 +2565,14 @@ typedef int (*__ntc_ccmpf)(const void *, const void *);
 /* `sort(a, order)`: Nim's merge sort, step for step (so the same order of
    equal items, and of a `cmp` that is no order, NaN's); `order` 1, or -1
    of Descending. */
-static int __ntc_csort(void *base, Py_ssize_t n, size_t sz, __ntc_ccmpf cmp, int order) {
+/* (A `cmp` that raised gives `__NTC_CMP_ERR`: the merge under way is
+   finished as it stands, each item kept once, and the sort fails.) */
+#define __NTC_CMP_ERR INT_MIN
+typedef int (*__ntc_ccmpx)(const void *, const void *, void *);
+static int __ntc_csortx(void *base, Py_ssize_t n, size_t sz, __ntc_ccmpx cmp, void *ctx, int order) {
   char *a = (char *)base, *b;
   Py_ssize_t s, m, lo, hi, i, j, k;
+  int c, failed = 0;
   if (n < 2) return 0;
   b = (char *)PyMem_Malloc((size_t)(n / 2 + 1) * sz);
   if (!b) { PyErr_NoMemory(); return -1; }
@@ -2576,20 +2581,32 @@ static int __ntc_csort(void *base, Py_ssize_t n, size_t sz, __ntc_ccmpf cmp, int
       lo = m - s + 1 > 0 ? m - s + 1 : 0;
       hi = m + s;
       /* (`mergeAlt`: nothing to do where the runs are in order) */
-      if (cmp(a + (size_t)m * sz, a + (size_t)(m + 1) * sz) * order <= 0) continue;
+      c = cmp(a + (size_t)m * sz, a + (size_t)(m + 1) * sz, ctx);
+      if (c == __NTC_CMP_ERR) { failed = 1; break; }
+      if (c * order <= 0) continue;
       memcpy(b, a + (size_t)lo * sz, (size_t)(m - lo + 1) * sz);
       j = m + 1; i = 0; k = lo;
       while (k < j && j <= hi) {
-        if (cmp(b + (size_t)i * sz, a + (size_t)j * sz) * order <= 0)
+        c = cmp(b + (size_t)i * sz, a + (size_t)j * sz, ctx);
+        if (c == __NTC_CMP_ERR) { failed = 1; break; }
+        if (c * order <= 0)
           memcpy(a + (size_t)k * sz, b + (size_t)i++ * sz, sz);
         else memcpy(a + (size_t)k * sz, a + (size_t)j++ * sz, sz);
         k++;
       }
       if (k < j) memcpy(a + (size_t)k * sz, b + (size_t)i * sz, (size_t)(j - k) * sz);
+      if (failed) break;
     }
+    if (failed) break;
   }
   PyMem_Free(b);
-  return 0;
+  return failed ? -1 : 0;
+}
+static int __ntc_ccmp_plain(const void *a, const void *b, void *ctx) {
+  return (*(__ntc_ccmpf *)ctx)(a, b);
+}
+static int __ntc_csort(void *base, Py_ssize_t n, size_t sz, __ntc_ccmpf cmp, int order) {
+  return __ntc_csortx(base, n, sz, __ntc_ccmp_plain, (void *)&cmp, order);
 }
 /* `isSorted(a, order)` */
 static int __ntc_cis_sorted(const void *base, Py_ssize_t n, size_t sz, __ntc_ccmpf cmp, int order) {

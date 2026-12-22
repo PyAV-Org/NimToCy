@@ -60,3 +60,10 @@ assert m.zipped([1, 2, 3], [0.5, 1.5]) == [(1, 0.5), (2, 1.5)]
 assert m.dotted([1, 2, 3], [4, 5]) == 14 and m.dotted([], [1]) == 0
 assert m.unzipped([1, 2, 3], [0.5, 1.5]) == ([1, 2], [0.5, 1.5])
 print("seqalgos ok")
+
+# `sort` and `sorted` by a `cmp`: what native Nim gives
+assert m.sortedBy(9) == "c4 h4 e3 b2 g2 d1 i1 a0 f0 a e bb ff ccc dddd dddd ccc bb ff a e b a z m a2 b1 m3 z3 [5, 4, 1] ff e dddd ccc bb a @[9, 7, 12, 1, 30] 4".split(" ")[:29] + ["[5, 4, 1]", "ff", "e", "dddd", "ccc", "bb", "a", "@[9, 7, 12, 1, 30]", "4"], m.sortedBy(9)
+items = ["d", "c", "boom", "b", "a", "e", "f"]
+got = m.raising(items)
+assert got[-1] == "raised" and sorted(got[:-1]) == sorted(items), got
+assert m.raising(["b", "a"]) == ["a", "b"]

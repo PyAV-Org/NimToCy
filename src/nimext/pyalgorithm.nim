@@ -75,3 +75,14 @@ proc binarySearch*(a: PyObject; key: auto; cmp: PyCmp): int {.capi: "__ntc_bsear
   discard
 proc binarySearch*(a: PyObject; key: auto; cmp: PyCmpClosure): int {.capi: "__ntc_bsearch_cmp(#1, #2, NULL, #3)".} =
   discard
+
+# Of a seq (or an array, an openArray) and a `cmp` that is a proc of the
+# module's, a C function: Nim's `sort` and `sorted`, which take a closure.
+proc sort*[T](a: var openArray[T]; cmp: proc (x, y: T): int {.cdecl.};
+              order = SortOrder.Ascending) =
+  ## Nim's `sort(a, cmp, order)`: its merge sort, by `cmp`.
+  discard
+proc sorted*[T](a: openArray[T]; cmp: proc (x, y: T): int {.cdecl.};
+                order = SortOrder.Ascending): seq[T] =
+  ## Nim's `sorted(a, cmp, order)`.
+  discard
