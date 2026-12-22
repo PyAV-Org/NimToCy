@@ -21,8 +21,9 @@
 ##    (`$NIMEXT_PYTHON_312`, `python3.12`; run by it, and by 3.13 and 3.14
 ##    too, `$NIMEXT_PYTHON_313`/`$NIMEXT_PYTHON_314`, when the GIL and
 ##    found), and the full API against a free-threaded 3.14's headers
-##    (`$NIMEXT_PYTHON_314T`, `python3.14t`) and a GIL 3.14's
-##    (`$NIMEXT_PYTHON_314`, `python3.14`).
+##    (`$NIMEXT_PYTHON_314T`, `python3.14t`), a GIL 3.14's
+##    (`$NIMEXT_PYTHON_314`, `python3.14`) and 3.11's, the oldest Python
+##    (`$NIMEXT_PYTHON_311`, `python3.11`).
 ## 3. Speed: `tests/bench/guard.nim`, built by nimext, is timed and the
 ##    result printed; it never fails. Set `NIMEXT_BENCH=0` to skip it.
 ##
@@ -391,13 +392,16 @@ block nimextStep:
   # headers (Py_GIL_DISABLED): a 3.14t build, run by 3.14t itself; and the
   # same against a GIL 3.14's, as a PyPy or a build without the limited API
   # makes it.
-  for (label, envVar, exe, ft) in [("3.14t", "NIMEXT_PYTHON_314T", "python3.14t", true),
-                                   ("3.14", "NIMEXT_PYTHON_314", "python3.14", false)]:
+  # And against 3.11's, the oldest Python: by its full API alone.
+  for (label, envVar, exe, ft, version) in [
+      ("3.14t", "NIMEXT_PYTHON_314T", "python3.14t", true, ">= (3, 14)"),
+      ("3.14", "NIMEXT_PYTHON_314", "python3.14", false, ">= (3, 14)"),
+      ("3.11", "NIMEXT_PYTHON_311", "python3.11", false, "[:2] == (3, 11)")]:
     var py, incDir = ""
     for candidate in [getEnv(envVar), exe]:
       if candidate.len == 0: continue
       let (output, code) = execCmdEx(quoteShell(candidate) &
-        " -c \"import sys, sysconfig; print(int(sys.version_info >= (3, 14) " &
+        " -c \"import sys, sysconfig; print(int(sys.version_info" & version & " " &
         "and bool(sysconfig.get_config_var('Py_GIL_DISABLED')) == " &
         (if ft: "True" else: "False") & "), " &
         "sysconfig.get_paths()['include'])\"")

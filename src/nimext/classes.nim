@@ -1297,11 +1297,11 @@ proc classInit(e: var Emitter; c: ClassInfo): seq[string] =
     if f.isWeakref:
       # (3.12's and 3.13's own bug with a relative `__weaklistoffset__`:
       # see runtime.h's __ntc_fix_relative_member)
-      result.add "#if !__NTC_HAVE_314"
+      result.add "#if !__NTC_HAVE_314 && __NTC_HAVE_312"
       result.add "  if (__ntc_fix_relative_member(&__ntc_mb_" & c.mang &
         "[0], " & (if c.base != nil: c.base.tyVar else: "NULL") & ") < 0) return -1;"
       result.add "#endif"
-  result.add "  " & T & " = PyType_FromModuleAndSpec(__ntc_m, &__ntc_spec_" &
+  result.add "  " & T & " = __ntc_type_new(__ntc_m, &__ntc_spec_" &
     c.mang & ", " & (if c.base != nil: c.base.tyVar else: "NULL") & ");"
   result.add "  if (!" & T & ") return -1;"
   result.add "  __ntc_off_" & c.mang & " = __ntc_data_offset(" & T & ");"

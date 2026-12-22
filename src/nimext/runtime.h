@@ -79,8 +79,40 @@ static inline PyObject *__ntc_xnewref(PyObject *o) { __ntc_xincref(o); return o;
 #else
 #define __NTC_SINCE(maj, min) (PY_VERSION_HEX >= ((maj) << 24 | (min) << 16))
 #endif
+#define __NTC_HAVE_312 __NTC_SINCE(3, 12)
 #define __NTC_HAVE_313 __NTC_SINCE(3, 13)
 #define __NTC_HAVE_314 __NTC_SINCE(3, 14)
+
+/* Python 3.11, the oldest: by its full API alone (its stable ABI has no
+   vectorcall, which a call here is). What 3.12 added and the rest of this
+   file names is made of 3.11's own here: a member's names, which 3.11 has
+   in structmember.h under older ones; and the exception that is raised,
+   as one object. (A class's fields after its base's, by a relative
+   offset: see `__ntc_type_new`.) */
+#if !__NTC_HAVE_312
+#if defined(Py_LIMITED_API) || PY_VERSION_HEX < 0x030b0000
+#error "nimext: Python 3.11 by its full API (no Py_LIMITED_API); the stable ABI from 3.12"
+#endif
+#include <structmember.h>
+#define Py_T_OBJECT_EX T_OBJECT_EX
+#define Py_T_PYSSIZET T_PYSSIZET
+#define Py_READONLY READONLY
+#define Py_RELATIVE_OFFSET 8
+static inline PyObject *PyErr_GetRaisedException(void) {
+  PyObject *t, *v, *tb;
+  PyErr_Fetch(&t, &v, &tb);
+  if (!t) return NULL;
+  PyErr_NormalizeException(&t, &v, &tb);
+  if (tb) PyException_SetTraceback(v, tb);
+  Py_DECREF(t);
+  Py_XDECREF(tb);
+  return v;
+}
+static inline void PyErr_SetRaisedException(PyObject *exc) {
+  if (!exc) { PyErr_Clear(); return; }
+  PyErr_Restore(Py_NewRef((PyObject *)Py_TYPE(exc)), exc, PyException_GetTraceback(exc));
+}
+#endif
 
 /* What every module of a run has alike, its cold helpers (__NTC_SHARED)
    and the values that are the same for all of Python (__NTC_SHARED_DATA):
@@ -1894,6 +1926,10 @@ static Py_ssize_t __ntc_aligned_basicsize(PyObject *type) {
   /* (CPython's alignment, from pyconfig.h: MSVC's C has no max_align_t) */
 #ifdef ALIGNOF_MAX_ALIGN_T
   Py_ssize_t n, al = ALIGNOF_MAX_ALIGN_T;
+#elif defined(_MSC_VER)
+  /* (3.11's pyconfig.h has none: MSVC's, as 3.12's says it; the layout
+     there is this file's own, see `__ntc_type_new`) */
+  Py_ssize_t n, al = 8;
 #else
   Py_ssize_t n, al = (Py_ssize_t)_Alignof(max_align_t);
 #endif
@@ -1914,7 +1950,34 @@ __NTC_SHARED Py_ssize_t __ntc_data_offset(PyObject *type) {
   return n;
 }
 
-#if !__NTC_HAVE_314
+/* A type of `spec`, whose instances keep its own fields after those of
+   `base` (`object`, if NULL): a size below zero and members of a
+   Py_RELATIVE_OFFSET say so, which 3.12 reads. For 3.11 the spec is made
+   absolute here first, as `__ntc_data_offset` counts it: the base's size,
+   aligned, added to each (once: a spec made absolute stays so). */
+static PyObject *__ntc_type_new(PyObject *module, PyType_Spec *spec, PyObject *base) {
+#if !__NTC_HAVE_312
+  if (spec->basicsize < 0) {
+    PyType_Slot *sl;
+    Py_ssize_t off = __ntc_aligned_basicsize(base ? base : (PyObject *)&PyBaseObject_Type);
+    Py_ssize_t al = (Py_ssize_t)sizeof(void *);
+    if (off < 0) return NULL;
+    spec->basicsize = (int)(off + (-(Py_ssize_t)spec->basicsize + al - 1) / al * al);
+    for (sl = spec->slots; sl->slot; sl++) {
+      PyMemberDef *mb;
+      if (sl->slot != Py_tp_members) continue;
+      for (mb = (PyMemberDef *)sl->pfunc; mb->name; mb++)
+        if (mb->flags & Py_RELATIVE_OFFSET) {
+          mb->offset += off;
+          mb->flags &= ~Py_RELATIVE_OFFSET;
+        }
+    }
+  }
+#endif
+  return PyType_FromModuleAndSpec(module, spec, base);
+}
+
+#if !__NTC_HAVE_314 && __NTC_HAVE_312
 /* 3.12's and 3.13's PyType_FromMetaclass take a Py_RELATIVE_OFFSET
    `__weaklistoffset__` at face value, as tp_weaklistoffset itself, with
    no offset added for where this class's own fields start (unlike an
@@ -3988,6 +4051,20 @@ static int __ntc_start(PyObject *m, const char *filename) {
 #else
   __ntc_none = Py_None;
 #endif
+#if !__NTC_HAVE_312
+  /* None, True, False, NotImplemented and Ellipsis are immortal from 3.12
+     on, and the C here counts on it (a reference to one is taken and
+     given back of no call: see `__NTC_SET`). 3.11 counts them as any
+     object: each is given, once, more references than can be given back,
+     which is what immortal is there. */
+  {
+    PyObject *im[] = {Py_None, Py_True, Py_False, Py_NotImplemented, Py_Ellipsis};
+    size_t i;
+    for (i = 0; i < sizeof(im) / sizeof(im[0]); i++)
+      if (Py_REFCNT(im[i]) < PY_SSIZE_T_MAX / 4)
+        Py_SET_REFCNT(im[i], Py_REFCNT(im[i]) + PY_SSIZE_T_MAX / 4);
+  }
+#endif
   __ntc_m = Py_NewRef(m);
   __ntc_d = PyModule_GetDict(m);
   __ntc_filename = filename;
@@ -4042,13 +4119,13 @@ static int __ntc_start(PyObject *m, const char *filename) {
   __ntc_MethodType = PyObject_GetAttrString(types, "MethodType");
   Py_DECREF(types);
   if (!__ntc_MethodType) return -1;
-#if !__NTC_HAVE_314
+#if !__NTC_HAVE_314 && __NTC_HAVE_312
   if (__ntc_fix_relative_members(__ntc_func_members) < 0) return -1;
   if (__ntc_fix_relative_members(__ntc_gen_members) < 0) return -1;
 #endif
-  __ntc_BoxType = PyType_FromSpec(&__ntc_box_spec);
-  __ntc_FuncType = PyType_FromSpec(&__ntc_func_spec);
-  __ntc_GenType = PyType_FromSpec(&__ntc_gen_spec);
+  __ntc_BoxType = __ntc_type_new(NULL, &__ntc_box_spec, NULL);
+  __ntc_FuncType = __ntc_type_new(NULL, &__ntc_func_spec, NULL);
+  __ntc_GenType = __ntc_type_new(NULL, &__ntc_gen_spec, NULL);
   if (!__ntc_BoxType || !__ntc_FuncType || !__ntc_GenType) return -1;
   __ntc_obj_off = __ntc_data_offset(__ntc_BoxType);
   return __ntc_obj_off < 0 ? -1 : 0;
