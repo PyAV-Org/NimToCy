@@ -3075,6 +3075,15 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
         return ""
       let v = e.cVar(ct)
       e.ln v & " = " & arg(2) & ";"
+      if e.ownsItems(seqItem(st)):
+        # (a tuple or an object that holds strings, seqs or objects: the
+        # seq's own copy of them, which it frees)
+        e.chk("__ntc_seq_reserve(&" & sv & ", " & sv & ".len + 1, " & e.itemSize(st, n) &
+          ") < 0", n)
+        e.chk(e.elemOps(seqItem(st), n) & "_dup(&__NTC_ITEMS(" & ct & ", " & sv & ")[" &
+          sv & ".len], &" & v & ") < 0", n)
+        e.ln sv & ".len++;"
+        return ""
       e.chk("__ntc_seq_reserve(&" & sv & ", " & sv & ".len + 1, sizeof(" & ct & ")) < 0", n)
       e.ln "__NTC_ITEMS(" & ct & ", " & sv & ")[" & sv & ".len++] = " & v & ";"
       return ""
@@ -6075,6 +6084,10 @@ proc exprRaw(e: var Emitter; n: PNode): string =
       if n.len == 0: e.fail(n, "an empty constant seq is not done yet")
       return "((" & e.decl(a.elementType, "", n).strip & " [" & $n.len & "]){" &
         items.join(", ") & "})"
+    if n.len > arrayItemsMax and a.elementType.skipTypes({tyGenericInst, tyAlias}).kind != tyArray:
+      # (a long constant's, `colors`' names: C's literal, which owns nothing)
+      return "((" & e.decl(a.elementType, "", n).strip & " [" & $n.len & "]){" &
+        items.join(", ") & "})"
     "((" & e.decl(a, "", n).strip & "){" & items.join(", ") & "})"
   of nkBracketExpr:
     let a = n[0].typ.skipTypes(abstractVar + {tyGenericInst, tyAlias})
@@ -7241,7 +7254,7 @@ proc unpackInto(e: var Emitter; xv: PSym; viaPtr: bool; n: PNode) =
       e.ln e.hoist(e.itemPtr(t, e.localName(v), n), "&" & src & ".f" & $i)
     else: e.ln e.hoist(e.decl(t, e.localName(v), n), src & ".f" & $i)
 
-proc seqLoop(e: var Emitter; src: PNode; iv, xv: PSym; body, n: PNode) =
+proc seqLoop(e: var Emitter; src: PNode; iv, xv: PSym; body, n: PNode; pair: PSym = nil) =
   ## `for x in s` or `for i, x in s` of a seq of C values: as many as it
   ## has as the loop starts, each item read as Nim's `[]` reads it, checked
   ## against the length it has then. Of `mitems` or `mpairs`, `x` is the
@@ -7268,7 +7281,14 @@ proc seqLoop(e: var Emitter; src: PNode; iv, xv: PSym; body, n: PNode) =
   if iv != nil:
     e.ln e.hoist(e.decl(iv.typ, e.localName(iv), n), e.castTo(iv.typ, k, n))
   let item = "__NTC_ITEMS(" & ct & ", *" & p & ")[" & c & "]"
-  if ownsObjs(st) and xv.typ.kind == tyVar:
+  if pair != nil:
+    # (`for it in a.pairs`, of one variable: a tuple of the index and the
+    # item, the seq's own, as the item of `for x in a` is)
+    if ownsObjs(st): e.fail(n, "a `for` of one variable over the `pairs` of a seq of Python objects is not done yet")
+    e.ln e.hoist(e.decl(pair.typ, e.localName(pair), n),
+      "((" & e.cType(pair.typ, n) & "){" & k & ", " & item & "})")
+    e.unpackInto(pair, false, n)
+  elif ownsObjs(st) and xv.typ.kind == tyVar:
     # (the item itself: a pointer to it, read through, as a `var` one's)
     e.fn.itemPtrs.incl xv.id
     e.ln e.hoist("PyObject **" & e.localName(xv), "&" & item)
@@ -7706,6 +7726,13 @@ proc forStmt(e: var Emitter; n: PNode) =
     e.ln "}"
     dec e.fn.ind
     e.ln "}"
+    return
+  of "pairs":
+    if not (isCSeq(seqArg(call[1]).typ) and constItems(seqArg(call[1])) == nil) or
+        v.typ.skipTypes(abstractInst + {tyAlias}).kind != tyTuple:
+      e.fail(n, "a `for` of one variable over `pairs` of a `" &
+        typeToString(call[1].typ) & "` is not done yet")
+    e.seqLoop(call[1], nil, nil, n[2], n, pair = v)
     return
   of "range":
     if not fromPrelude(it): e.fail(n, "a `for` over `range` is not done yet")
@@ -9935,7 +9962,7 @@ proc libProc(e: Emitter; s: PSym): bool =
   s.kind in {skProc, skFunc, skConverter} and not isNewOSError(s) and m != nil and
     (m.name.s in libModules or m.name.s in plainLibModules or
      m.name.s == "math" and s.name.s in ["nextPowerOfTwo", "isPowerOfTwo"] or
-     m.name.s == "system" and s.name.s in ["addEscapedChar", "toFloat", "toBiggestFloat",
+     m.name.s == "system" and s.name.s in ["addEscapedChar", "toFloat", "toBiggestFloat", "toInt",
        "toBiggestInt"] or
      m.name.s == "algorithm" and s.name.s == "*") and
     not isAsciiCase(s) and   # (C's own, of a str too: see `callProc`)
@@ -9978,7 +10005,7 @@ proc findInstances(e: var Emitter; roots: seq[PNode]) =
         # (not of a `def` or `cpdef` one, an error of its module's: see
         # `checkGenerics`; nor of Python's objects, an error of this one's)
         if g.hasPragma(["def", "py", "cpdef"]): return
-        if g.name.s in ["==", "$", "<", "<=", "contains", "cmp", "len"] and (fromSystem(g) or moduleOf(g) != nil and
+        if g.name.s in ["==", "$", "<", "<=", "contains", "len"] and (fromSystem(g) or moduleOf(g) != nil and
             moduleOf(g).name.s == "dollars") and (s.typ.n.len < 2 or
             s.typ.n[1].typ.skipTypes(abstractInst + {tyAlias}).kind notin {tyTuple, tyObject}) and
             not (g.name.s == "$" and s.typ.n.len == 2 and

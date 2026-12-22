@@ -86,6 +86,9 @@ proc harder*(a: seq[int], s: seq[string], k: int): seq[string] {.def.} =
   t.addUnique("new")
   t.addUnique("zz")
   result.add $t & $t.minIndex & $t.maxIndex & $t.minmax & $t.cycle(2).len & $repeat(s, 2)
+  var ps: seq[string]
+  for it in s.pairs: ps.add it[1] & $it[0]
+  result.add $toSeq(a.pairs) & $toSeq(s.pairs) & $ps
   result.add $toSeq(0 ..< k) & $toSeq(countdown(k, 1)) & $newSeqWith(k, "q")
   result.add $a.foldr(a - b) & $s.foldl(a & "-" & b) & $a.allIt(it in 1 .. 3) & $s.anyIt(it.len > k)
   let empty: seq[int] = @[]

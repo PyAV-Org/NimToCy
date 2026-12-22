@@ -146,6 +146,8 @@ proc procAsClosure(e: var Emitter; s: PSym; t: PType; n: PNode): string =
   ## kind, which calls it (see `closureCall`: every closure may raise).
   let home = e.homeFile(s)
   let f = if home == e.ownFile or s.id in e.instanceIds: e.procName(s)
+          elif fromSystem(s) and s.name.s == "cmp" and s.typ.n.len == 3 and
+              isNStr(s.typ.n[1].typ): "__ntc_nstr_cmp"   # (system's, of strings)
           else: e.importedProc(s, home)
   let key = "thunk " & f
   let name = "__ntc_th_" & mangle(f)
