@@ -1756,9 +1756,9 @@ proc find*(s, sub: PyStr): int {.capi: "PyUnicode_Find(#1, #2, 0, PY_SSIZE_T_MAX
   ## `s.find(sub)`, Python's (else system's generic `find` takes a `str`)
 proc keys*(a: PyDict): PyList {.capi: "PyDict_Keys(#1)".} = discard
 proc values*(a: PyDict): PyList {.capi: "PyDict_Values(#1)".} = discard
-proc toTable*[K, V](pairs: openArray[(K, V)]): PyDict = discard
-  ## `{k: v, ...}.toTable` is a dict literal.
 proc toTable*(d: PyDict): PyDict {.capi: "Py_NewRef(#1)".} = discard
+  ## `{k: v, ...}.toTable` is a dict literal. (Where `std/tables` is
+  ## imported it is Nim's table: the checker leaves its pairs Nim's.)
   ## (the dict literal itself, as the translator writes it)
 
 macro pySpread*(call: varargs[untyped]): untyped =
@@ -1947,7 +1947,7 @@ proc hasattr*(o: auto; name: string): bool {.capi: "PyObject_HasAttrWithError(#1
 proc delattr*(o: auto; name: string) {.capi: "PyObject_DelAttr(#1, #2)".} = discard
 proc callable*(o: auto): bool {.capi: "PyCallable_Check(#1)", raises: [].} = discard
 proc str*(x: auto): PyStr {.capi: "PyObject_Str(#1)".} = discard
-proc hash*(x: auto): int {.capi: "PyObject_Hash(#1)".} = discard
+proc hash*(x: PyObject): int {.capi: "PyObject_Hash(#1)".} = discard
 proc slice*(args: varargs[PyObject, toPy]): PyObject {.capiBuiltin: "slice".} = discard
 proc all*(x: PyObject): bool {.capiBuiltin: "all".} = discard
 proc any*(x: PyObject): bool {.capiBuiltin: "any".} = discard

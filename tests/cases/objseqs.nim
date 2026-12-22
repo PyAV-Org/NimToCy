@@ -131,3 +131,20 @@ proc pairsOf*(nodes: varargs[PyObject]): seq[PyObject] {.def.} =
   for i, b in rest:
     result.add nodes[i]
     result.add b
+
+# A seq of objects that hold Python objects: each item's are the seq's
+# own, copied and given back with it.
+type Named = object
+  name: PyStr
+
+proc names*(): int {.def.} =
+  var ns = @[Named(name: "a")]
+  ns.len
+
+proc keptName*(o: PyStr; n: int): PyStr {.def.} =
+  var ns: seq[Named]
+  for i in 0 ..< n: ns.add Named(name: o)
+  var ms = ns
+  ms.setLen(n div 2)
+  ns.delete(0)
+  ns[^1].name

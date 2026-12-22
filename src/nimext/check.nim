@@ -1349,6 +1349,23 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
       return
     if c > 0 and m.lines[l - 1][c - 1] == '@': return   # `@[...]`: a seq
     if n.kind == nkCurly and n.len == 0: return   # `{}`: Nim's empty set
+    if n.kind == nkTableConstr:
+      # (`{k: v}.toTable`, where `std/tables` is imported: Nim's own pairs,
+      # of which it makes its table, no dict)
+      var tables = false
+      for line in m.lines:
+        let t = line.strip
+        if (t.startsWith("import ") or t.startsWith("from ")) and
+            t.contains("tables") and not t.contains("strtabs"):
+          tables = true
+          break
+      let stop = closing(m.lines, l, c)
+      if tables and stop[0] > 0:
+        let rest = m.lines[stop[0] - 1][stop[1] + 1 .. ^1]
+        for name in [".toTable", ".toOrderedTable", ".newTable", ".newOrderedTable"]:
+          if rest.startsWith(name) and
+              (rest.len == name.len or rest[name.len] notin IdentChars):
+            return
     let apart = c == 0 or m.lines[l - 1][c - 1] in {' ', '(', '[', '{', ','}
     edits.add (l, c, 0, (if apart: "@~" else: " @~"))
   proc emptyList(n: PNode; target: string): bool =

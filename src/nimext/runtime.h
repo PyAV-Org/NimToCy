@@ -2254,8 +2254,22 @@ typedef struct { Py_ssize_t len; __ntc_seqp *p; } __ntc_seq;
    each, which the seq holds. */
 #define __NTC_OBJS ((size_t)1 << (sizeof(size_t) * 8 - 2))
 #define __NTC_PYS (sizeof(PyObject *) | __NTC_OBJS)
-#define __NTC_HOLDS (__NTC_OWNS | __NTC_OBJS)
-#define __NTC_ISZ(isz) ((isz) & ~__NTC_HOLDS)
+/* An item size of tuples or objects that hold objects, strings or seqs
+   (Nim's `seq[(string, int)]`): with the flag, the address of what frees,
+   copies and visits one (an `__ntc_elem`, which keeps its size). An
+   address is of 64 bits, whose highest are zero. */
+typedef struct {
+  size_t size;
+  void (*drop)(void *item);                    /* (what it holds freed, and it zeroed) */
+  int (*dup)(void *dst, const void *src);      /* (`dst`, zeroed, a copy; -1 with none) */
+  int (*visit)(const void *item, visitproc visit, void *arg);   /* (or NULL) */
+} __ntc_elem;
+#define __NTC_ELEM ((size_t)1 << (sizeof(size_t) * 8 - 3))
+#define __NTC_HOLDS (__NTC_OWNS | __NTC_OBJS | __NTC_ELEM)
+#define __NTC_ELEMS(isz) ((const __ntc_elem *)((isz) & ~__NTC_HOLDS))
+#define __NTC_ELEM_OF(ops) ((size_t)(ops) | __NTC_ELEM)
+#define __NTC_ISZ(isz) \
+  (((isz) & __NTC_ELEM) ? __NTC_ELEMS(isz)->size : ((isz) & ~__NTC_HOLDS))
 
 /* Its items, after the capacity. Room for one more is kept, zeroed after
    the last: a string's NUL, which makes `cstring(s)` free. */
@@ -2272,6 +2286,11 @@ static void __ntc_seq_drop(__ntc_seq *s, Py_ssize_t a, Py_ssize_t b) {
   if (!s->p || !(s->p->h.isz & __NTC_HOLDS)) return;
   if (s->p->h.isz & __NTC_OBJS) {
     for (i = a; i < b; i++) Py_CLEAR(__NTC_ITEMS(PyObject *, *s)[i]);
+    return;
+  }
+  if (s->p->h.isz & __NTC_ELEM) {
+    const __ntc_elem *ops = __NTC_ELEMS(s->p->h.isz);
+    for (i = a; i < b; i++) ops->drop(__NTC_ITEMS(char, *s) + (size_t)i * ops->size);
     return;
   }
   for (i = a; i < b; i++) __ntc_seq_free(&__NTC_ITEMS(__ntc_seq, *s)[i]);
@@ -2357,6 +2376,16 @@ __NTC_SHARED int __ntc_seq_copyto(void *dst, const void *src, Py_ssize_t n, size
   }
   if (isz & __NTC_OBJS) {
     for (i = 0; i < n; i++) ((PyObject **)dst)[i] = Py_XNewRef(((PyObject *const *)src)[i]);
+    return 0;
+  }
+  if (isz & __NTC_ELEM) {
+    const __ntc_elem *ops = __NTC_ELEMS(isz);
+    for (i = 0; i < n; i++)
+      if (ops->dup((char *)dst + (size_t)i * ops->size,
+                   (const char *)src + (size_t)i * ops->size) < 0) {
+        while (i--) ops->drop((char *)dst + (size_t)i * ops->size);
+        return -1;
+      }
     return 0;
   }
   for (i = 0; i < n; i++)
@@ -2649,6 +2678,11 @@ static int __ntc_seq_visit(__ntc_seq s, visitproc visit, void *arg) {
   if (!s.p || !(s.p->h.isz & __NTC_HOLDS)) return 0;
   for (i = 0; i < s.len; i++) {
     if (s.p->h.isz & __NTC_OBJS) Py_VISIT(__NTC_ITEMS(PyObject *, s)[i]);
+    else if (s.p->h.isz & __NTC_ELEM) {
+      const __ntc_elem *ops = __NTC_ELEMS(s.p->h.isz);
+      if (ops->visit &&
+          (r = ops->visit(__NTC_ITEMS(char, s) + (size_t)i * ops->size, visit, arg))) return r;
+    }
     else if ((r = __ntc_seq_visit(__NTC_ITEMS(__ntc_seq, s)[i], visit, arg))) return r;
   }
   return 0;
@@ -3051,6 +3085,21 @@ static int __ntc_nstr_eq(__ntc_seq a, __ntc_seq b) {
 }
 static int __ntc_nstr_eqc(__ntc_seq a, const char *p, Py_ssize_t n) {
   return a.len == n && (!n || memcmp(__NTC_ITEMS(char, a), p, (size_t)n) == 0);
+}
+/* Nim's `hiXorLo(a, b)` of std/hashes: the high and the low 64 bits of
+   `a * b`, xor'ed. */
+static uint64_t __ntc_hixorlo(uint64_t a, uint64_t b) {
+#if defined(__SIZEOF_INT128__)
+  unsigned __int128 r = (unsigned __int128)a * b;
+  return (uint64_t)(r >> 64) ^ (uint64_t)r;
+#else
+  uint64_t al = a & 0xFFFFFFFFu, ah = a >> 32, bl = b & 0xFFFFFFFFu, bh = b >> 32;
+  uint64_t ll = al * bl, lh = al * bh, hl = ah * bl, hh = ah * bh;
+  uint64_t mid = (ll >> 32) + (lh & 0xFFFFFFFFu) + (hl & 0xFFFFFFFFu);
+  uint64_t lo = (ll & 0xFFFFFFFFu) | (mid << 32);
+  uint64_t hi = hh + (lh >> 32) + (hl >> 32) + (mid >> 32);
+  return hi ^ lo;
+#endif
 }
 static Py_ssize_t __ntc_nstr_findc(__ntc_seq s, char c) {
   const char *p = s.len > 0 ? (const char *)memchr(__NTC_CSTR(s), c, (size_t)s.len) : NULL;

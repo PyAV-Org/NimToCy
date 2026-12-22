@@ -65,3 +65,11 @@ print("objseqs: unpacking checked")
 assert m.pairsOf(1, "b", None) == [1, "b", "b", None]
 assert m.pairsOf() == [] and m.pairsOf(1) == []
 print("objseqs: args slices checked")
+
+# a seq of objects that hold Python objects
+import sys
+assert m.names() == 1
+held = "x" * 50
+before = sys.getrefcount(held)
+assert m.keptName(held, 9) is held
+assert sys.getrefcount(held) == before
