@@ -448,9 +448,33 @@ proc addHeader(e: var Emitter; s: PSym) =
         e.helpers.incl "winlib " & lib
         e.globals.add "#if defined(_MSC_VER)\n#pragma comment(lib, \"" & lib & ".lib\")\n#endif"
   else: h = e.pushedHeader(s)
+  if h.len == 0 and s.loc.snippet in ["sysctl", "sysctlbyname"]:
+    # (`std/cpuinfo`'s, whose headers it names in an `emit`: in this order)
+    h = "#include <sys/types.h>\n#include <sys/param.h>\n#include <sys/sysctl.h>"
   if h.len == 0: return
+  if h.strip.startsWith("#include"):
+    # (C's own lines, as Nim takes a header too: each of them)
+    for line in h.splitLines:
+      let inc = line.strip
+      if inc.startsWith("#include"):
+        let name = inc["#include".len .. ^1].strip
+        if name notin e.headers: e.headers.add name
+    return
   let inc = if h[0] in {'"', '<'}: h else: "\"" & h & "\""
   if inc notin e.headers: e.headers.add inc
+
+proc fnRaises(t: PType): bool =
+  ## Whether a call through the C function pointer type `t` may raise: one
+  ## of Nim's own calling convention (no C's, a callback's), unless it says
+  ## `{.raises: [].}`. Its function says so as a proc of the module does:
+  ## by an `int` where it gives nothing.
+  if t == nil: return false
+  let t = t.skipTypes(abstractInst + {tyAlias})
+  if t.kind != tyProc or t.callConv != ccNimCall: return false
+  if t.n != nil and t.n.len > 0 and t.n[0].kind == nkEffectList and t.n[0].len > 0:
+    let r = t.n[0][0]   # (the exceptions it lists)
+    if r != nil and r.kind != nkEmpty and r.len == 0: return false
+  true
 
 proc isImported(t: PType): bool =
   ## A C struct that a header declares.
@@ -468,6 +492,7 @@ proc memberName(t: PType; f: PSym): string =
 
 proc cType(e: var Emitter; t: PType; n: PNode = nil): string
 
+proc isNimException(t: PType): bool
 proc isPy(t: PType): bool
 proc fromSystem(s: PSym): bool
 proc isByteArray(t: PType): bool
@@ -526,6 +551,18 @@ proc osErrorMsgOf(s: PSym): PSym =
 proc moduleOf(s: PSym): PSym =
   result = s.owner
   while result != nil and result.kind != skModule: result = result.owner
+proc objChain(t: PType): seq[PType] =
+  ## An object type and those it inherits from, the first of them first
+  ## (`FileStreamObj`: `RootObj`, `StreamObj`, itself). Its struct has the
+  ## fields of each in turn, so that one of a base's type reads its own
+  ## where they are.
+  var t = t
+  while t != nil:
+    t = t.skipTypes(abstractInst + {tyAlias, tyRef, tyPtr, tyOwned})
+    if t.kind != tyObject: break
+    result.insert(t, 0)
+    t = t.baseClass
+
 proc structName(e: var Emitter; t: PType; n: PNode): string =
   ## The C struct of an object, defined (after its fields' types) the first
   ## time it is asked for.
@@ -539,12 +576,9 @@ proc structName(e: var Emitter; t: PType; n: PNode): string =
     return t.sym.name.s   # (one of Cython's own modules': `Py_buffer`)
   let id = t.id
   if id in e.typeNames: return e.typeNames[id]
-  if t.baseClass != nil:
-    # (of `RootObj` alone, `DateTime`: its own fields, no more; no type is
-    # asked of it as it runs)
-    let b = t.baseClass.skipTypes(abstractInst + {tyAlias})
-    if b.kind != tyObject or b.baseClass != nil or b.sym == nil or b.sym.name.s != "RootObj":
-      e.fail(n, "an object that inherits is not done yet")
+  # (one that inherits, `DateTime` of `RootObj`, `FileStreamObj` of
+  # `StreamObj`: its bases' fields and its own; no type is asked of it as
+  # it runs)
   # (by its own module's name: one that another module's procs take or
   # give is the same type there, by name too, as their signatures say)
   let home = if t.sym != nil: e.homeFile(t.sym) else: ""
@@ -568,7 +602,9 @@ proc structName(e: var Emitter; t: PType; n: PNode): string =
       for x in f: e.add(x, fields)
     elif f.kind != nkSym: e.fail(n, "an object's case is not done yet")
     else: fields.add "  " & e.itemDecl(f.sym.typ, fieldName(f.sym), n) & ";"
-  for f in t.n: e.add(f, fields)
+  for b in objChain(t):
+    if b.n != nil:
+      for f in b.n: e.add(f, fields)
   if fields.len == 0: fields.add "  char __ntc_empty;"
   # (an instance of a generic object that Nim made twice, `Option[int]` of
   # two procs: one struct, the first's)
@@ -645,14 +681,15 @@ proc pyItemTypes(e: var Emitter; t: PType; at = ""): seq[(string, PType)] =
   of tyTuple:
     for i in 0 ..< tt.kidsLen: e.add(result, at & ".f" & $i, tt[i])
   of tyObject:
-    if e.foreignStruct(tt) or tt.baseClass != nil: return
-    # (an object's, ours, by its fields: as a tuple's, its own)
+    if e.foreignStruct(tt) or e.run.classByObj.hasKey(tt.id) or isNimException(tt):
+      return
+    # (an object's, ours, by its fields and its bases': as a tuple's, its own)
     proc fields(e: var Emitter; n: PNode; at: string; r: var seq[(string, PType)]) =
       if n == nil: return
       if n.kind == nkSym: e.add(r, at & "." & fieldName(n.sym), n.sym.typ)
       elif n.kind == nkRecList:
         for x in n: e.fields(x, at, r)
-    e.fields(tt.n, at, result)
+    for b in objChain(tt): e.fields(b.n, at, result)
   of tyArray:
     let each = e.pyItemTypes(tt.elementType)
     if each.len == 0 and not isPyItem(tt.elementType) and not isCSeq(tt.elementType):
@@ -867,7 +904,9 @@ proc cType(e: var Emitter; t: PType; n: PNode = nil): string =
     # (a C function's pointer: a typedef of its signature, made once)
     var params: seq[string]
     for i in 1 ..< t.len: params.add e.cType(t[i], n)
-    let sig = e.cType(t.returnType, n) & " (*@)(" &
+    let sig = (if fnRaises(t) and (t.returnType == nil or t.returnType.kind == tyVoid): "int"
+               else: e.cType(t.returnType, n)) &
+      " (*@)(" &
       (if params.len == 0: "void" else: params.join(", ")) & ")"
     if sig notin e.fnTypes:
       let name = "__ntc_fn" & $(e.fnTypes.len + 1) & "_" & mangle(e.modName)
@@ -1416,6 +1455,15 @@ proc clearTuple(e: var Emitter; dst: string; t: PType; n: PNode) =
   for i in 0 ..< ss.len: e.ln "  __ntc_seq_free(&__ntc_ts[" & $i & "]);"
   e.ln "}"
 
+proc boxDefaults(e: var Emitter; o: string; item: PType; n: PNode) =
+  ## The objects of a box of an `item` just made, zeroed: each as a
+  ## variable's starts (a `ref` is None, which `x.f == nil` asks of it).
+  let ict = e.cType(item, n)
+  for (p, it) in e.pyItemTypes(item):
+    if not isSeqItem(p, it):
+      e.ln "(*__NTC_REF(" & ict & ", " & o & "))" & p & " = Py_NewRef(" &
+        e.itemDefault(it, n) & ");"
+
 proc capture(e: var Emitter; body: proc (e: var Emitter): string):
     (seq[string], string) =
   ## The C lines that working out a value takes, and the value, kept aside.
@@ -1866,7 +1914,6 @@ proc kindOf(t: PType): Kind =
   of tyTuple: kTuple
   else: kOther
 
-proc isNimException(t: PType): bool
 proc excClass(e: Emitter; t: PType; n: PNode): string
 
 proc fromSystem(s: PSym): bool =
@@ -2164,8 +2211,19 @@ proc refBoxed(e: var Emitter; t: PType): bool =
   let s = t.skipTypes(abstractInst + {tyAlias, tyVar, tyLent, tySink})
   if s.kind != tyRef or isPyClassOf(t): return false
   let it = s.elementType.skipTypes(abstractInst + {tyAlias})
-  it.kind in {tyObject, tyTuple} and it.baseClass == nil and
-    e.classOfType(s) == nil and e.pyClassOf(s) == nil
+  if it.kind == tyObject:
+    # (not one of Python's, a `PyList` or a class of it: an object of
+    # `PyObject`; nor an exception of Nim's, which is Python's too)
+    for b in objChain(it):
+      if b.sym == nil: continue
+      var o = b.sym.owner
+      while o != nil and o.kind != skModule: o = o.owner
+      # (`PyObject = ref object`: its object is `PyObject:ObjectType`)
+      if b.sym.name.s.split(':')[0] == "PyObject" and o != nil and
+          o.name.s in ["prelude", "pytypes"] or
+          b.sym.name.s == "Exception" and fromSystem(b.sym):
+        return false
+  it.kind in {tyObject, tyTuple} and e.classOfType(s) == nil and e.pyClassOf(s) == nil
 
 proc itemSize(e: var Emitter; t: PType; n: PNode): string =
   e.seqOfArrays(t, n)
@@ -3459,10 +3517,17 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
     var x = n[1]
     while x.kind in {nkHiddenAddr, nkAddr} and x.len == 1: x = x[0]
     let t = x.typ.skipTypes({tyVar})
+    if n.len == 2 and isNimException(t):
+      # (of an exception of Nim's, `new(result)` of a `ref IOError`:
+      # Python's, of no arguments yet)
+      e.setObj(e.exprRaw(x), e.objTmp("PyObject_CallNoArgs(" & e.excClass(t, n) & ")", n))
+      return ""
     if n.len != 2 or not e.refBoxed(t):
       e.fail(n, "`new` of `" & typeToString(t) & "` is not done yet")
     let item = t.skipTypes(abstractInst + {tyAlias}).elementType
-    e.setObj(e.exprRaw(x), e.objTmp("__ntc_ref_new(&" & e.elemOps(item, n) & ")", n))
+    let o = e.objTmp("__ntc_ref_new(&" & e.elemOps(item, n) & ")", n)
+    e.boxDefaults(o, item, n)
+    e.setObj(e.exprRaw(x), o)
     ""
   of mEnsureMove: e.expr(n[1])   # (`ensureMove(x)`: `x`, which C copies or not)
   of mMove:
@@ -5089,9 +5154,9 @@ proc callArgs(e: var Emitter; n: PNode): string =
         n[i].kind in {nkAddr, nkHiddenAddr} and n[i].len == 1 and n[i][0].typ != nil and
         n[i][0].typ.skipTypes(abstractInst + {tyAlias}).kind == tyArray and
         ft != nil and ft.n != nil and i < ft.n.len and ft.n[i].typ != nil and
-        ft.n[i].typ.skipTypes(abstractInst + {tyAlias}).kind == tyPtr:
-      # (C's function of a `ptr array[N, T]`, `utimes`: its header says a
-      # `T *`, which the array's address is)
+        ft.n[i].typ.skipTypes(abstractInst + {tyAlias}).kind in {tyPtr, tyVar}:
+      # (C's function of a `ptr array[N, T]`, `utimes`, or of a `var` one,
+      # `sysctl`: its header says a `T *`, which the array's address is)
       args.add "(void *)" & e.expr(n[i])
       continue
     args.add e.expr(n[i])
@@ -5313,12 +5378,24 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
         let c = "memcmp(" & e.expr(n[1]) & ", " & e.expr(n[2]) & ", (size_t)(" &
           e.expr(n[3]) & "))"
         return (if s.name.s == "equalMem": "(" & c & " == 0)" else: c)
+    of "allocCStringArray":
+      if n.len == 2:
+        # (C's array of C's strings, a copy of each, with NULL after)
+        let o = e.oaOf(n[1])
+        let r = e.cVar("char **")
+        e.ln r & " = __ntc_cstrarr_new(" & o & ".p, " & o & ".len);"
+        e.chk("!" & r, n)
+        return r
+    of "deallocCStringArray":
+      if n.len == 2:
+        e.ln "__ntc_cstrarr_free(" & e.expr(n[1]) & ");"
+        return ""
     of "reallocImpl", "reallocSharedImpl", "realloc", "reallocShared":
       if n.len == 3:
         return "realloc(" & e.expr(n[1]) & ", (size_t)(" & e.expr(n[2]) & "))"
     else: discard
-  if m != nil and fromSystem(s) and s.name.s == "endStore" and n.len == 2:
-    return ""   # (nothing to do, as Nim's)
+  if m != nil and fromSystem(s) and s.name.s in ["endStore", "prepareMutation"] and n.len == 2:
+    return ""   # (nothing to do, as Nim's: a string here is its own)
   let home = e.homeFile(s)
   let stub = stubOf(home)
   if stub.len > 0 and sfImportc notin s.flags:
@@ -6231,6 +6308,7 @@ proc exprRaw(e: var Emitter; n: PNode): string =
         let item = n.typ.skipTypes(abstractInst + {tyAlias}).elementType
         let o = e.objTmp("__ntc_ref_new(&" & e.elemOps(item, n) & ")", n)
         let ict = e.cType(item, n)
+        e.boxDefaults(o, item, n)
         for i in 1 ..< n.len:
           let f = n[i]
           if f.kind != nkExprColonExpr or f[0].kind != nkSym:
@@ -6984,6 +7062,16 @@ proc setAttr(e: var Emitter; o: PNode; f: PSym; value: string; n: PNode) =
 proc assign(e: var Emitter; dst, src: PNode) =
   if dst.kind == nkSym and viewSource(src) != nil:
     e.bindView(dst.sym, viewSource(src), src)   # (`view = obj`)
+    return
+  if dst.kind == nkDotExpr and dst[1].kind == nkSym and dst[1].sym.name.s == "msg" and
+      isNimException(dst[0].typ):
+    # (`e.msg = s` of an exception of Nim's, one `new` made: Python's, whose
+    # message is its one argument)
+    var o = dst[0]
+    if o.kind in {nkHiddenDeref, nkDerefExpr}: o = o[0]
+    let args = e.objTmp("PyTuple_Pack(1, " & e.obj(src) & ")", dst)
+    e.chk("PyObject_SetAttr(" & e.obj(o) & ", " & e.konst('n', "args") & ", " & args &
+      ") < 0", dst)
     return
   let (o, f) = e.pyField(dst)
   if f != nil:
@@ -9053,6 +9141,46 @@ proc findFallible(e: var Emitter; procs: seq[PSym]; groups: seq[seq[PSym]]) =
     var acc: seq[PSym]
     callees(s.ast[bodyPos], acc)
     calls.mgetOrPut(s.id, @[]).add acc
+    # (a proc that gives nothing, given as a value to a C function pointer
+    # of Nim's convention that may raise: it says whether it raised as that
+    # type's do, see `fnRaises`; and a call through one may raise. `want`:
+    # the type the value is given to, where the tree says it)
+    proc values(e: var Emitter; n: PNode; owner: PSym; want: PType = nil) =
+      if n == nil: return
+      case n.kind
+      of nkSym:
+        let v = n.sym
+        if v.kind in {skProc, skFunc} and v.typ != nil and
+            v.typ.callConv == ccNimCall and sfImportc notin v.flags and
+            v.magic == mNone and (v.typ.returnType == nil or
+            v.typ.returnType.kind == tyVoid) and (want == nil or fnRaises(want)):
+          e.fallible.incl v.id
+      of nkLambda: e.values(n[namePos], owner, want)
+      of nkProcDef, nkFuncDef:
+        # (a proc of its own: what it gives away, and calls, is counted here)
+        if n[namePos].kind == nkSym and n[namePos].sym.ast != nil:
+          e.values(n[namePos].sym.ast[bodyPos], owner)
+      of nkIteratorDef, nkTemplateDef, nkMacroDef, nkTypeSection: discard
+      of nkAsgn, nkFastAsgn, nkSinkAsgn:
+        e.values(n[0], owner)
+        e.values(n[1], owner, n[0].typ)
+      of nkExprColonExpr: e.values(n[1], owner, n[0].typ)
+      of nkConv, nkHiddenStdConv, nkHiddenSubConv:
+        e.values(n[^1], owner, n.typ)
+      of nkIdentDefs, nkConstDef:
+        e.values(n[^1], owner, (if n[0].kind == nkSym: n[0].typ else: nil))
+      of nkCallKinds:
+        let ft = if n[0].typ != nil: n[0].typ.skipTypes(abstractInst + {tyAlias}) else: nil
+        if n[0].kind != nkSym or n[0].sym.kind notin {skProc, skFunc, skMethod, skConverter,
+            skIterator, skMacro, skTemplate}:
+          if fnRaises(n[0].typ): e.fallible.incl owner.id
+          e.values(n[0], owner)
+        for i in 1 ..< n.len:
+          e.values(n[i], owner,
+            (if ft != nil and ft.kind == tyProc and i < ft.len: ft[i] else: nil))
+      else:
+        for i in 0 ..< n.safeLen: e.values(n[i], owner)
+    e.values(s.ast[bodyPos], s)
   # (what follows from the calls is the run's: see `settle`)
   e.run.procs.add procs
   for id, cs in calls: e.run.calls.mgetOrPut(id, @[]).add cs

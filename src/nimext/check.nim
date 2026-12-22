@@ -1365,6 +1365,22 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
         if (t.startsWith("import ") or t.startsWith("from ")) and
             t.contains("hashes"):
           return
+    if n.kind == nkBracket and (m.lines[l - 1][0 ..< c].endsWith("toHashSet(") or
+        m.lines[l - 1][0 ..< c].endsWith("toOrderedSet(")):
+      # (`toHashSet([a, b])`, where `std/sets` is imported: Nim's array too)
+      for line in m.lines:
+        let t = line.strip
+        if (t.startsWith("import ") or t.startsWith("from ")) and
+            t.contains("sets"):
+          return
+    if n.kind == nkTableConstr and m.lines[l - 1][0 ..< c].endsWith("newStringTable("):
+      # (`newStringTable({k: v})`, where `std/strtabs` is imported: Nim's
+      # own pairs too)
+      for line in m.lines:
+        let t = line.strip
+        if (t.startsWith("import ") or t.startsWith("from ")) and
+            t.contains("strtabs"):
+          return
     if n.kind == nkTableConstr:
       # (`{k: v}.toTable`, where `std/tables` is imported: Nim's own pairs,
       # of which it makes its table, no dict)

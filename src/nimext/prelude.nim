@@ -296,6 +296,9 @@ converter toPy*(x: seq[PyObject]): PyList = discard
 converter toPy*[I](x: array[I, PyObject]): PyList = discard
   ## (`var x: PyList = [y]`: Nim's array, where a list is expected)
 converter toPyListOf*[T: ref object](x: seq[T]): PyListOf[T] = discard
+converter strsOf*(x: PyListOf[PyStr]): seq[string] = discard
+  ## (`["a", "b"]`, Python's list in a `def`, where Nim's strings are
+  ## expected: `execProcess(cmd, args = ["-c", code])`)
 converter toPyListOf*[I; T: ref object](x: array[I, T]): PyListOf[T] = discard
 proc toPy*[T](x: T): PyObject = discard
   ## Explicit boxing, e.g. to mix types in `@[...]`; translates to `x`.

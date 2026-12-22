@@ -2890,6 +2890,30 @@ static int __ntc_nstr_of(__ntc_seq *out, const char *p, Py_ssize_t n) {
   if (n) memcpy(__NTC_ITEMS(char, *out), p, (size_t)n);
   return 0;
 }
+/* Nim's `allocCStringArray`: C's array of a C string of each, NULL
+   after the last; and `deallocCStringArray`, which gives it back. */
+static char **__ntc_cstrarr_new(const __ntc_seq *a, Py_ssize_t n) {
+  char **r = (char **)calloc((size_t)n + 1, sizeof(char *));
+  Py_ssize_t i;
+  for (i = 0; r && i < n; i++) {
+    r[i] = (char *)calloc((size_t)a[i].len + 1, 1);
+    if (!r[i]) {
+      while (i > 0) free(r[--i]);
+      free(r);
+      r = NULL;
+      break;
+    }
+    if (a[i].len) memcpy(r[i], __NTC_ITEMS(char, a[i]), (size_t)a[i].len);
+  }
+  if (!r) PyErr_NoMemory();
+  return r;
+}
+static void __ntc_cstrarr_free(char **a) {
+  char **p;
+  if (!a) return;
+  for (p = a; *p; p++) free(*p);
+  free(a);
+}
 static int __ntc_nstr_addc(__ntc_seq *s, char c) {
   if (__ntc_unlikely(s->len >= __NTC_CAP(*s)) && __ntc_seq_reserve(s, s->len + 1, 1) < 0)
     return -1;

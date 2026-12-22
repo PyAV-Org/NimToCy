@@ -37,6 +37,7 @@ proc callsValue(n: PNode): bool =
 proc closureUses(e: var Emitter; x: PNode; inner, outer: int; vars: var seq[PSym]) =
   ## The variables of the proc `outer` that its nested proc `inner` uses.
   if x == nil: return
+  if x.kind in {nkProcDef, nkFuncDef}: return   # (a proc in it: see `findClosures`)
   if x.kind == nkSym and x.sym.kind in shareable and x.sym.owner != nil and
       x.sym.owner.id != inner and x.sym.owner.kind in routineKinds:
     if x.sym.owner.id != outer: e.fail(x, "a closure of an outer proc's variable is not done yet")
@@ -58,9 +59,33 @@ proc findClosures(e: var Emitter; procs: seq[PSym]) =
       if sfImportc in n.flags:
         e.addHeader(n)   # (C's function, declared where it is used: its header's)
         continue
-      var inner: seq[PNode]
-      routineDefs(n.ast[bodyPos], inner)
-      if inner.len > 0: e.fail(inner[0], "a closure in a closure is not done yet")
+      # (a proc in it, `isatty` in `readLine`'s `isatty`: one that uses
+      # nothing of the procs around it is the outer proc's too, a plain
+      # function; C's is declared by its header)
+      proc deeper(e: var Emitter; of0, top: PSym) =
+        var inner: seq[PNode]
+        routineDefs(of0.ast[bodyPos], inner)
+        for d2 in inner:
+          if d2.kind notin {nkProcDef, nkFuncDef} or d2[namePos].kind != nkSym:
+            e.fail(d2, "a closure in a closure is not done yet")
+          let n2 = d2[namePos].sym
+          if sfImportc in n2.flags:
+            e.addHeader(n2)
+            continue
+          proc usesOuter(x: PNode): bool =
+            if x == nil: return false
+            if x.kind == nkSym and x.sym.kind in shareable and x.sym.owner != nil and
+                x.sym.owner.id != n2.id and x.sym.owner.kind in routineKinds:
+              return true
+            for i in 0 ..< x.safeLen:
+              if usesOuter(x[i]): return true
+          if usesOuter(n2.ast[bodyPos]):
+            e.fail(d2, "a closure in a closure is not done yet")
+          e.nestedOf[n2.id] = top
+          e.nested.mgetOrPut(top.id, @[]).add n2
+          e.fallible.incl n2.id
+          e.deeper(n2, top)
+      e.deeper(n, p)
       e.nestedOf[n.id] = p
       e.nested.mgetOrPut(p.id, @[]).add n
       e.fallible.incl n.id
@@ -179,9 +204,32 @@ proc closureCall(e: var Emitter; n: PNode): string =
   ## may raise, as every closure may.)
   let t = n[0].typ.skipTypes(abstractInst)
   if t.kind != tyProc: e.fail(n, "a call of a value is not done yet")
-  if t.callConv != ccClosure:
+  if t.callConv != ccClosure and not fnRaises(t):
     # (a C function's pointer: C's call, which raises nothing)
     return "(" & e.expr(n[0]) & ")(" & e.callArgs(n) & ")"
+  if t.callConv != ccClosure:
+    # (one of Nim's own convention, a stream's `readDataImpl`: it may
+    # raise, and says so as a proc of the module does)
+    let fp = e.cVar(e.cType(t, n))
+    e.ln fp & " = " & e.expr(n[0]) & ";"
+    let call = fp & "(" & e.callArgs(n) & ")"
+    let ret = t.returnType
+    if isPy(ret): return e.objTmp(call, n)
+    if ret.isVoid:
+      e.chk(call & " < 0", n)
+      return ""
+    if isCSeq(ret):
+      let v = e.seqVar
+      e.ln "{ __ntc_seq __r = " & call & "; __ntc_seq_move(&" & v & ", &__r); }"
+      e.chk("PyErr_Occurred()", n)
+      return v
+    let v = e.cVar(e.cType(ret, n))
+    e.ln v & " = " & call & ";"
+    case ret.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind
+    of tyInt .. tyUInt64, tyChar, tyEnum:
+      e.chk(v & " == " & e.castTo(ret, "-1", n) & " && PyErr_Occurred()", n)
+    else: e.chk("PyErr_Occurred()", n)
+    return v
   let c = e.expr(n[0])
   var params: seq[string]
   for i in 1 ..< t.n.len:
