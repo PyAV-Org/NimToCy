@@ -163,3 +163,29 @@ proc shown*(n: int; o: PyObject): seq[string] {.def.} =
   result.add $d
   result.add $p
   result.add $Spot(x: 1.0, y: n.float, name: "pt")
+
+# `$` of a seq, an array, a slice and an openArray: Nim's too, `@[...]` of
+# a seq, its items as `addQuoted` writes them.
+proc shownSeqs*(n: int; o: PyObject): seq[string] {.def.} =
+  var a = @[1, 2, n]
+  var s = @["a", "b\n"]
+  var e: seq[float]
+  var b = @[byte 1, 255]
+  var nn = @[@[1], @[2, 3]]
+  var c = @['x', 'y']
+  var t = @[(1, "a")]
+  var arr = [1.5, 2.0]
+  var bs = @[true, false]
+  var os = @[o, o]
+  result.add $a
+  result.add $s
+  result.add $e
+  result.add $b
+  result.add $nn
+  result.add $c
+  result.add $t
+  result.add $arr
+  result.add $bs
+  result.add $os
+  result.add $(1 .. n)
+  result.add $a.toOpenArray(0, 1)

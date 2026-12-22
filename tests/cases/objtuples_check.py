@@ -33,3 +33,9 @@ assert objtuples.shown(3, [1]) == [
     "(xs: @[\"a\", \"b\"], ok: false, t: (0, 9))", "([1], 0)",
     "(x: 1.0, y: 3.0, name: \"pt\")"], objtuples.shown(3, [1])
 assert objtuples.shown(1, "q")[4] == "('q', 0)"
+
+# `$` of a seq, an array, a slice and an openArray: native Nim's
+assert objtuples.shownSeqs(3, [1]) == [
+    "@[1, 2, 3]", "@[\"a\", \"b\\n\"]", "@[]", "@[1, 255]", "@[@[1], @[2, 3]]",
+    "@['x', 'y']", "@[(1, \"a\")]", "[1.5, 2.0]", "@[true, false]",
+    "@[[1], [1]]", "1 .. 3", "[1, 2]"], objtuples.shownSeqs(3, [1])

@@ -9774,10 +9774,10 @@ proc findInstances(e: var Emitter; roots: seq[PNode]) =
         if g.name.s in ["==", "$"] and (fromSystem(g) or moduleOf(g) != nil and
             moduleOf(g).name.s == "dollars") and (s.typ.n.len < 2 or
             s.typ.n[1].typ.skipTypes(abstractInst + {tyAlias}).kind notin {tyTuple, tyObject}) and
-            not (g.name.s == "$" and lib != 0 and s.typ.n.len == 2 and
+            not (g.name.s == "$" and s.typ.n.len == 2 and
                  s.typ.n[1].typ.skipTypes(abstractInst + {tyAlias}).kind != tySet):
-          # (system's of tuples and objects only: a seq's is C's here, and
-          # its `$` Python's; but Nim's where it is an item of a tuple's)
+          # (system's `==` of tuples and objects only: a seq's is C's here;
+          # and its `$` of all but a set, whose text is runtime.h's)
           return
         var bad = ""
         var py = holdsPy(s.typ.returnType)
