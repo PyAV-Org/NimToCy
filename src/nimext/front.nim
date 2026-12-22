@@ -2,7 +2,7 @@
 ## that `--check` prepares (see check.nim), so that what it typed stays in
 ## memory for the back end.
 
-import std/[os, parseopt, strutils, tables]
+import std/[os, parseopt, strtabs, strutils, tables]
 import compiler/[ast, commands, condsyms, idents, lineinfos,
   modulegraphs, options, pathutils, pipelines, cmdlinehelper, msgs, parser]
 import ./check
@@ -49,6 +49,13 @@ proc runner*(typed: Typed): CheckRunner =
     if not self.loadConfigsAndProcessCmdLine(cache, conf, graph):
       return (output, 1)
     if conf.backend == backendInvalid: conf.backend = backendC
+    for arg in args:
+      # (the checker's support folder, its first path: nimext's sources of
+      # some of Nim's library)
+      if arg.startsWith("--path:") and "nimext-check-" in arg:
+        for (key, file) in libOverrides:
+          conf.moduleOverrides[key] = arg["--path:".len .. ^1] / file & ".nim"
+        break
     if conf.selectedGC == gcUnselected: initOrcDefines(conf)
     # (what `nim check`'s commandCheck does)
     conf.setErrorMaxHighMaybe

@@ -494,6 +494,23 @@ proc tupleName(e: var Emitter; t: PType; n: PNode): string =
 
 proc stubOf(file: string): string
 proc mirrorGlobal(e: var Emitter; s: PSym; n: PNode)
+proc moduleOf(s: PSym): PSym
+
+proc isNewOSError(s: PSym): bool =
+  ## Whether `s` is `newOSError` of Nim's `std/oserrors`, whose exception
+  ## nimext makes as it is raised (see `raiseStmt`).
+  s.kind in {skProc, skFunc} and s.name.s == "newOSError" and
+    moduleOf(s) != nil and moduleOf(s).name.s == "oserrors"
+
+proc osErrorMsgOf(s: PSym): PSym =
+  ## `osErrorMsg`, which `newOSError` (`s`) calls.
+  proc find(n: PNode): PSym =
+    if n.kind == nkSym and n.sym.name.s == "osErrorMsg": return n.sym
+    for i in 0 ..< n.safeLen:
+      let r = find(n[i])
+      if r != nil: return r
+  find(s.ast[bodyPos])
+
 proc moduleOf(s: PSym): PSym =
   result = s.owner
   while result != nil and result.kind != skModule: result = result.owner
@@ -1373,6 +1390,8 @@ proc objMade(e: Emitter; n: PNode): bool
 proc varArg(n: PNode; i: int): PNode
 proc stored(e: var Emitter; value: PNode; dest: PType): string
 proc assignInto(e: var Emitter; dst: string; t: PType; src: PNode)
+proc tryStmt(e: var Emitter; n: PNode; each: proc (e: var Emitter; b: PNode) = nil)
+proc finallyStmt(e: var Emitter; n: PNode; each: proc (e: var Emitter; b: PNode) = nil)
 proc assignValue(e: var Emitter; dst: string; t: PType; src: PNode)
 
 proc box(e: var Emitter; t: PType; c: string; n: PNode): string
@@ -2733,6 +2752,11 @@ proc strMagic(e: var Emitter; n: PNode; m: TMagic): tuple[done: bool, code: stri
   case m
   of mLengthStr:
     if isNStr(n[1].typ): return (true, "(" & e.lv(n[1]) & ".len)")
+    if n[1].typ.skipTypes(abstractVar + {tyGenericInst, tyAlias}).kind == tyCstring:
+      # (a `cstring`'s: C's, and 0 of nil, as Nim's)
+      let c = e.cVar("const char *")
+      e.ln c & " = " & e.expr(n[1]) & ";"
+      return (true, "(" & c & " ? (Py_ssize_t)strlen(" & c & ") : 0)")
   of mSetLengthStr:
     if isNStr(n[1].typ):
       e.chk("__ntc_seq_setlen(&" & e.lv(n[1]) & ", " & e.expr(n[2]) & ", 1) < 0", n)
@@ -4945,6 +4969,32 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
       x = x[^1]
     if isNStr(x.typ):
       return "((char *)__NTC_CSTR(" & e.expr(x) & ") + (Py_ssize_t)(" & e.expr(n[2]) & "))"
+  if m != nil and fromSystem(s) and s.name.s == "beginStore" and n.len >= 3:
+    # (the string of a new length, and its bytes from `start`, which C
+    # fills: NULL of none)
+    var x = n[1]
+    while x.kind in {nkHiddenAddr, nkAddr} and x.len == 1: x = x[0]
+    if isNStr(x.typ):
+      let d = e.seqLv(x)
+      e.chk("__ntc_seq_setlen(&" & d & ", " & e.expr(n[2]) & ", 1) < 0", n)
+      return "(" & d & ".p ? __NTC_ITEMS(char, " & d & ") + (Py_ssize_t)(" &
+        (if n.len > 3: e.expr(n[3]) else: "0") & ") : NULL)"
+  if m != nil and fromSystem(s) and n.len >= 2:
+    # (`alloc`, `dealloc` and theirs, of memory that is no collector's: C's)
+    case s.name.s
+    of "allocImpl", "allocSharedImpl", "alloc", "allocShared":
+      return "malloc((size_t)(" & e.expr(n[1]) & "))"
+    of "alloc0Impl", "allocShared0Impl", "alloc0", "allocShared0":
+      return "calloc(1, (size_t)(" & e.expr(n[1]) & "))"
+    of "deallocImpl", "deallocSharedImpl", "dealloc", "deallocShared":
+      e.ln "free(" & e.expr(n[1]) & ");"
+      return ""
+    of "reallocImpl", "reallocSharedImpl", "realloc", "reallocShared":
+      if n.len == 3:
+        return "realloc(" & e.expr(n[1]) & ", (size_t)(" & e.expr(n[2]) & "))"
+    else: discard
+  if m != nil and fromSystem(s) and s.name.s == "endStore" and n.len == 2:
+    return ""   # (nothing to do, as Nim's)
   let home = e.homeFile(s)
   let stub = stubOf(home)
   if stub.len > 0 and sfImportc notin s.flags:
@@ -5012,6 +5062,11 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
       return ""
     if s.name.s == "$" and n.len == 2:
       return e.objTmp("PyObject_Str(" & e.obj(n[1]) & ")", n)
+    if s.name.s == "raiseAssert" and m.name.s == "assertions" and n.len == 2:
+      # (Nim's `AssertionDefect` of the message: Python's AssertionError)
+      let msg = e.expr(n[1])
+      e.ln "PyErr_SetString(PyExc_AssertionError, __NTC_CSTR(" & msg & ")); " & e.failGoto(n)
+      return ""
     if s.name.s == "failedAssertImpl" and n.len == 2:
       # (`assert c, msg`: Python's AssertionError, of the message after the
       # condition's text that Nim puts before it)
@@ -5151,6 +5206,11 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
       e.ln b & " = " & e.expr(n[2]) & ";"
       let r = "((" & ut & ")" & a & " " & op & " (" & ut & ")" & b & ")"
       return (if op in ["<", "<="]: r else: "((" & ct & ")" & r & ")")
+    if s.name.s == "find" and fromSystem(s) and n.len == 3 and isNStr(n[1].typ) and
+        n[2].typ.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind == tyChar:
+      # (system's of a string and a character: where it first is, or -1)
+      let src = e.expr(n[1])
+      return "__ntc_nstr_findc(" & src & ", " & e.expr(n[2]) & ")"
     if s.name.s == "substr" and fromSystem(s) and isNStr(n.typ):
       # (system's: `s[first .. last]`, clamped to `s`, as Nim's; of an
       # openArray, a copy of it)
@@ -5175,7 +5235,10 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
         return r
       if isPyItem(n.typ):
         return e.objTmp("__ntc_str_ascii_case(" & e.obj(n[1]) & ", " & upper & ")", n)
-      return "__ntc_char_ascii_case(" & e.expr(n[1]) & ", " & upper & ")"
+      # (in Nim's library, whose characters are a Nim string's, a `char`:
+      # the function's is a `Py_UCS4`, a str's, which a module's may be)
+      return (if e.fn.sym != nil and e.fn.sym.id in e.libUse: "(char)" else: "") &
+        "__ntc_char_ascii_case(" & e.expr(n[1]) & ", " & upper & ")"
     e.fail(n, "Nim's `" & s.name.s & "` (of " & m.name.s & ") has no C yet")
   var args = e.callArgs(n)
   if s.id in e.nestedOf:
@@ -5517,7 +5580,9 @@ proc exprRaw(e: var Emitter; n: PNode): string =
           (if n.len > 2: bracketItems(n[2]) else: @[]), args, n)
         if r.len > 0: return r
       return e.dynCall("", o, attrName(s.name.s), args, n)
-    if s.kind == skConverter:
+    if s.kind == skConverter and s.id notin e.instanceIds:
+      # (not one of Nim's library that nimext compiles, see `libProc`: a
+      # proc, called)
       if n.len != 2: e.fail(n, "a converter of " & $(n.len - 1) & " arguments")
       if s.name.s == "litBytes" and fromPrelude(s):
         # (a string literal where bytes are expected: its bytes, a constant)
@@ -5726,8 +5791,9 @@ proc exprRaw(e: var Emitter; n: PNode): string =
     if isOpenArray(oaArg(n[0]).typ) or isOaSlice(oaArg(n[0])):
       let o = e.oaOf(n[0])
       return e.oaAt(o, "(Py_ssize_t)(" & e.expr(n[1]) & ")", n)
-    if a.kind in {tyArray, tyPtr, tyUncheckedArray} or
+    if a.kind in {tyArray, tyPtr, tyUncheckedArray, tyCstring} or
         a.kind == tySequence and constItems(n[0]) != nil:
+      # (a `cstring`'s too, C's `char` of its pointer, as Nim's)
       var idx = e.expr(n[1])
       if a.kind == tyArray:
         let first = toInt64(firstOrd(e.conf, a.indexType))
@@ -6332,8 +6398,21 @@ proc assignInto(e: var Emitter; dst: string; t: PType; src: PNode) =
   of nkIfExpr, nkIfStmt, nkCaseStmt:
     e.branches(src, proc (e: var Emitter; b: PNode) = e.assignInto(dst, t, b))
   of nkStmtListExpr, nkStmtList:
-    for i in 0 ..< src.len - 1: e.stmt(src[i])
+    for i in 0 ..< src.len - 1:
+      if src[i].kind == nkDefer:
+        # (`defer: x` before the value: `x` runs as the rest ends, see
+        # `stmtList`)
+        let rest = newNodeIT(src.kind, src[i].info, src.typ)
+        for j in i + 1 ..< src.len: rest.add src[j]
+        e.finallyStmt(newTree(nkTryStmt, rest, newTree(nkFinally, src[i][0])),
+          proc (e: var Emitter; b: PNode) = e.assignInto(dst, t, b))
+        return
+      e.stmt(src[i])
     e.assignInto(dst, t, src[^1])
+  of nkTryStmt:
+    # (`try: a except E: b` as a value: each one's)
+    if src[^1].kind == nkFinally: e.fail(src, "a `try` of a `finally` as a value is not done yet")
+    e.tryStmt(src, proc (e: var Emitter; b: PNode) = e.assignInto(dst, t, b))
   of nkBlockExpr, nkBlockStmt:
     e.ln "{"
     inc e.fn.ind
@@ -6992,12 +7071,21 @@ proc inlineYield(e: var Emitter; n: PNode) =
     e.declareLocal(fr.vars[0], x, n)
   else:
     while x.kind in {nkHiddenStdConv, nkHiddenSubConv} and x.len == 2: x = x[1]
-    if x.kind != nkTupleConstr or x.len != fr.vars.len:
-      e.fail(n, "a `yield` of a tuple that a `for` unpacks is not done yet")
-    for i, v in fr.vars:
-      e.declareLocal(v, (if x[i].kind == nkExprColonExpr: x[i][1] else: x[i]), n)
+    let xt = x.typ.skipTypes(abstractInst + {tyAlias})
+    if x.kind == nkSym and xt.kind == tyTuple and xt.len == fr.vars.len:
+      # (a tuple variable's: each of its items)
+      for i, v in fr.vars:
+        e.declareLocal(v, newTreeIT(nkBracketExpr, x.info, xt[i], x,
+          newIntNode(nkIntLit, i)), n)
+    else:
+      if x.kind != nkTupleConstr or x.len != fr.vars.len:
+        e.fail(n, "a `yield` of a tuple that a `for` unpacks is not done yet")
+      for i, v in fr.vars:
+        e.declareLocal(v, (if x[i].kind == nkExprColonExpr: x[i][1] else: x[i]), n)
   # (the loop's body sees the blocks around the `for`, not the iterator's)
-  let outer = e.fn.blocks
+  let outer = e.fn.blocks[0 .. ^1]
+    # (a copy of its own: Nim may make a `let` of them a view, which an
+    # iterator inlined in this body would then shorten)
   e.fn.blocks.setLen(fr.blockAt + 1)
   e.fn.blocks[^1].cont = label
   e.fn.blocks[^1].contScopes = e.fn.scopes.len
@@ -7348,7 +7436,7 @@ proc handled(e: var Emitter; h: Unwind; failL, outer: string) =
 
 proc stmtOf(e: var Emitter; n: PNode)
 
-proc finallyStmt(e: var Emitter; n: PNode) =
+proc finallyStmt(e: var Emitter; n: PNode; each: proc (e: var Emitter; b: PNode) = nil) =
   ## `try`/`finally`: the `finally` code runs as the body ends, as an error
   ## leaves it (the error going on after), and as `return`, `break` or
   ## `continue` leave it (see `leave`).
@@ -7369,7 +7457,7 @@ proc finallyStmt(e: var Emitter; n: PNode) =
     loops: e.fn.loops)
   e.ln "{"
   inc e.fn.ind
-  e.stmtOf(inner)
+  if each != nil: each(e, inner) else: e.stmtOf(inner)
   dec e.fn.ind
   e.ln "}"
   discard e.fn.unwind.pop()
@@ -7426,7 +7514,7 @@ proc caughtClass(e: var Emitter; c: PNode): string =
   if pc != nil: return pc.tyVar
   e.excClass(c.typ, c)
 
-proc tryStmt(e: var Emitter; n: PNode) =
+proc tryStmt(e: var Emitter; n: PNode; each: proc (e: var Emitter; b: PNode) = nil) =
   ## `try`/`except`, as Python's: an error in the body goes to the branches,
   ## which match the exception's class; one that none takes goes on.
   if n[^1].kind == nkFinally:
@@ -7440,7 +7528,7 @@ proc tryStmt(e: var Emitter; n: PNode) =
   e.fn.errLabel = excL
   e.fn.touched.add @[]
   e.ln "{"
-  e.body(n[0])
+  if each != nil: each(e, n[0]) else: e.body(n[0])
   e.ln "}"
   let touched = e.fn.touched.pop()
   e.fn.errLabel = outer
@@ -7485,7 +7573,7 @@ proc tryStmt(e: var Emitter; n: PNode) =
         e.fn.decls.add "PyObject *" & name & " = NULL;"
         e.fn.objVars.add name
       e.setObj(name, exc)
-    e.stmt(b[^1])
+    if each != nil: each(e, b[^1]) else: e.stmt(b[^1])
     e.restore(h)
     e.ln "goto " & endL & ";"
     e.handled(h, failL, outer)
@@ -7505,6 +7593,16 @@ proc raiseStmt(e: var Emitter; n: PNode) =
   if preludeName(x) == "pyFrom":
     cause = e.obj(x[2])
     x = unwrapArg(x[1])
+  if x.kind in nkCallKinds and x[0].kind == nkSym and isNewOSError(x[0].sym) and x.len == 3:
+    # (`raise newOSError(code, info)`, Nim's: Python's `OSError` of the
+    # code and Nim's message for it, `osErrorMsg`'s and `info`)
+    let code = e.cVar("int")
+    e.ln code & " = (int)(" & e.expr(x[1]) & ");"
+    let msg = e.expr(newTreeIT(nkCall, x.info, osErrorMsgOf(x[0].sym).typ.returnType,
+      newSymNode(osErrorMsgOf(x[0].sym), x.info), x[1]))
+    e.ln "__ntc_raise_oserror(" & code & ", " & msg & ", " & e.expr(x[2]) & "); " &
+      e.failGoto(n)
+    return
   proc raiseNew(e: var Emitter; cls: string; vals: seq[string]) =
     # (`raise cls(vals)`: one call that makes the instance and raises it)
     if vals.len == 0:
@@ -7791,6 +7889,13 @@ proc stmtList(e: var Emitter; n: PNode) =
       e.critical[n[i][0][0].sym.id] = n[i][0][2][1]
       inc i
       continue
+    if n[i].kind == nkDefer:
+      # (`defer: x`: the rest, and `x` as it ends, however: Nim's
+      # `try: rest finally: x`)
+      let rest = newNodeI(nkStmtList, n[i].info)
+      for j in i + 1 ..< n.len: rest.add n[j]
+      e.stmt(newTree(nkTryStmt, rest, newTree(nkFinally, n[i][0])))
+      return
     if mgr == nil:
       e.stmt(n[i])
       inc i
@@ -9412,7 +9517,7 @@ proc libGeneric(e: Emitter; g: PSym): bool =
 proc libProc(e: Emitter; s: PSym): bool =
   ## Whether `s` is a proc of `libModules`, of a body, not generic.
   let m = moduleOf(s)
-  s.kind in {skProc, skFunc} and m != nil and
+  s.kind in {skProc, skFunc, skConverter} and not isNewOSError(s) and m != nil and
     (m.name.s in libModules or m.name.s in plainLibModules) and
     not isAsciiCase(s) and   # (C's own, of a str too: see `callProc`)
     s.magic == mNone and sfImportc notin s.flags and
@@ -9483,6 +9588,10 @@ proc findInstances(e: var Emitter; roots: seq[PNode]) =
         if lib != 0: e.libUse[s.id] = e.libUse[lib]
         else: e.libUse[s.id] = (n, s)
         work.add (s.ast[bodyPos], true, s.id)
+      elif g == nil and s.id notin seen and isNewOSError(s):
+        # (what `raise` makes of it uses `osErrorMsg`: see `raiseStmt`)
+        seen.incl s.id
+        e.walk(newSymNode(osErrorMsgOf(s), n.info), inst, work, seen, lib)
       elif g == nil and s.id notin seen and e.libProc(s):
         # (one of `libModules`': the module's own, as an instance is)
         seen.incl s.id

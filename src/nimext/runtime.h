@@ -2800,6 +2800,35 @@ static int __ntc_nstr_adds(__ntc_seq *s, const char *p, Py_ssize_t n) {
 }
 /* system's `substr(s, first, last)`: `s[first .. last]`, of `first` no
    less than 0 and `last` no more than `s`'s last index (none past them). */
+/* Nim's `raise newOSError(code, info)`: Python's `OSError` of the system's
+   error `code` (`errno`; on Windows `winerror`, and the `errno` Python
+   takes it for) and Nim's message, `msg` (`osErrorMsg(code)`) and `info`:
+   the subclass Python has for the code (`FileNotFoundError`). */
+static void __ntc_raise_oserror(int code, __ntc_seq msg, __ntc_seq info) {
+  static const char more[] = "Additional info: ";
+  PyObject *m = NULL, *inst;
+  __ntc_seq s = {0};
+  if (__ntc_nstr_adds(&s, __NTC_CSTR(msg), msg.len) < 0) goto done;
+  if (info.len > 0) {
+    if (s.len > 0 && __NTC_CSTR(s)[s.len - 1] != '\n' && __ntc_nstr_addc(&s, '\n') < 0) goto done;
+    if (__ntc_nstr_adds(&s, more, sizeof more - 1) < 0 ||
+        __ntc_nstr_adds(&s, __NTC_CSTR(info), info.len) < 0) goto done;
+  }
+  if (s.len == 0 && __ntc_nstr_adds(&s, "unknown OS error", 16) < 0) goto done;
+  if (!(m = __ntc_nstr_box(s))) goto done;
+#ifdef _WIN32
+  inst = PyObject_CallFunction(PyExc_OSError, "iOOi", 0, m, Py_None, code);
+#else
+  inst = PyObject_CallFunction(PyExc_OSError, "iO", code, m);
+#endif
+  if (inst) {
+    PyErr_SetObject((PyObject *)Py_TYPE(inst), inst);
+    Py_DECREF(inst);
+  }
+done:
+  Py_XDECREF(m);
+  __ntc_seq_free(&s);
+}
 static int __ntc_nstr_sub(__ntc_seq *out, __ntc_seq s, Py_ssize_t first, Py_ssize_t last) {
   if (first < 0) first = 0;
   if (last > s.len - 1) last = s.len - 1;
@@ -3022,6 +3051,10 @@ static int __ntc_nstr_eq(__ntc_seq a, __ntc_seq b) {
 }
 static int __ntc_nstr_eqc(__ntc_seq a, const char *p, Py_ssize_t n) {
   return a.len == n && (!n || memcmp(__NTC_ITEMS(char, a), p, (size_t)n) == 0);
+}
+static Py_ssize_t __ntc_nstr_findc(__ntc_seq s, char c) {
+  const char *p = s.len > 0 ? (const char *)memchr(__NTC_CSTR(s), c, (size_t)s.len) : NULL;
+  return p ? (Py_ssize_t)(p - __NTC_CSTR(s)) : -1;
 }
 static int __ntc_nstr_hasc(__ntc_seq s, char c) {
   return s.len && memchr(__NTC_ITEMS(char, s), c, (size_t)s.len) != NULL;

@@ -22,6 +22,13 @@ proc absPath*(p: string): string =
 const preludeSource = staticRead("prelude.nim")
 const pytypesSource = staticRead("pytypes.nim")
 const pyalgorithmSource = staticRead("pyalgorithm.nim")
+const widestrsSource = staticRead("lib/widestrs.nim")
+  ## Nim's `std/widestrs`, as nimext has it: see `libOverrides`.
+
+const libOverrides* = [("stdlib_widestrs", "nimext/lib/widestrs")]
+  ## Modules of Nim's library that the checker gives Nim another source
+  ## for, below its support folder: Nim's key for each (its package and
+  ## name), and the file.
 
 const stubNames* = ["cpython", "cpython/buffer", "cpython/bytes", "cpython/exc",
   "cpython/memoryview", "cpython/pycapsule", "cpython/pyref", "cpython/unicode",
@@ -43,11 +50,12 @@ proc fnv1a(s: string): uint32 =
 
 proc supportDir(): string =
   ## Writes the embedded `prelude.nim` and stub modules to a private temp dir.
-  var content = preludeSource & pytypesSource & pyalgorithmSource
+  var content = preludeSource & pytypesSource & pyalgorithmSource & widestrsSource
   for (_, source) in stubs: content.add source
   result = getTempDir() / ("nimext-check-" & toHex(fnv1a(content)))
   for (name, source) in @[("nimext/prelude", preludeSource), ("nimext/pytypes", pytypesSource),
-                          ("nimext/pyalgorithm", pyalgorithmSource)] & @stubs:
+                          ("nimext/pyalgorithm", pyalgorithmSource),
+                          ("nimext/lib/widestrs", widestrsSource)] & @stubs:
     let file = result / name & ".nim"
     if not fileExists(file) or readFile(file) != source:
       createDir(file.parentDir)
