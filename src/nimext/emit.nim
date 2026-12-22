@@ -5743,6 +5743,16 @@ proc exprRaw(e: var Emitter; n: PNode): string =
     # (what comes before the value runs first)
     for i in 0 ..< n.len - 1: e.stmt(n[i])
     e.expr(n[^1])
+  of nkWhenStmt:
+    # (`when nimvm: a else: b` as a value, system's `likely`: `b`, what runs)
+    let b = nimvmElse(n)
+    if b == nil: e.fail(n, "a `when` that Nim left is not done yet")
+    if b.kind in nkCallKinds and b.len == 2 and b[0].kind == nkSym and
+        b[0].sym.name.s in ["likelyProc", "unlikelyProc"] and fromSystem(b[0].sym):
+      # (Nim's C has a macro of nimbase.h's for each: the compiler's hint)
+      return (if b[0].sym.name.s == "likelyProc": "__ntc_likely(" else: "__ntc_unlikely(") &
+        e.expr(b[1]) & ")"
+    e.expr(b)
   of nkObjConstr:
     if n.len == 1 and n.typ != nil and isPy(n.typ) and e.classOfType(
         n.typ.skipTypes({tyTypeDesc, tyGenericInst, tyAlias})) != nil:

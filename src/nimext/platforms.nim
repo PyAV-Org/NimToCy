@@ -6,13 +6,14 @@
 
 import std/[strutils, sequtils]
 
-const libModules* = ["monotimes", "times", "winlean"]
+const libModules* = ["monotimes", "times", "winlean", "os", "ospaths2", "osseps",
+  "pathnorm"]
   ## Modules of Nim's library whose procs, generic or not, nimext compiles
   ## from their Nim, as the module's own, where it uses them (see emit.nim's
   ## `libProc`). Each tests the system: a module that imports one is each
   ## system's.
 
-const plainLibModules* = ["strutils", "parseutils", "strimpl"]
+const plainLibModules* = ["strutils", "parseutils", "strimpl", "ntpath"]
   ## Modules of Nim's library whose procs nimext compiles from their Nim too,
   ## as `libModules`', but whose C is every system's.
 
