@@ -4284,6 +4284,12 @@ proc cMember(e: var Emitter; n: PNode): string =
 
 proc cRange(e: var Emitter; key: PNode): (string, string)
 proc preludeCall(e: var Emitter; n: PNode; s: PSym): string =
+  if s.name.s == "addInt" and n.len == 3 and isNStr(n[1].typ) and fromPrelude(s) and
+      not e.objMade(seqArg(n[1])):
+    # (prelude.nim's, of a small unsigned: its digits, after the string's)
+    e.chk("__ntc_nstr_addull(&" & e.seqLv(n[1]) & ", (unsigned long long)(" & e.expr(n[2]) &
+      ")) < 0", n)
+    return ""
   template arg(i: int): string = e.expr(n[i])
   if s.name.s == "pyCpuEndian" and n.len == 1:
     # `cpuEndian`: Nim's own `const` would fold to the translating host's
@@ -5213,6 +5219,11 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
       else:
         e.chk("__ntc_nstr_addll(&" & dst & ", (long long)(" & e.expr(n[2]) & ")) < 0", n)
       return ""
+    if s.name.s == "addFloat" and n.len == 3 and isNStr(n[1].typ) and
+        not e.objMade(seqArg(n[1])):
+      # (a float's text, after the string's)
+      e.chk("__ntc_nstr_addf(&" & e.seqLv(n[1]) & ", (double)(" & e.expr(n[2]) & ")) < 0", n)
+      return ""
     if s.name.s == "$" and n.len == 2:
       return e.objTmp("PyObject_Str(" & e.obj(n[1]) & ")", n)
     if s.name.s == "raiseAssert" and m.name.s == "assertions" and n.len == 2:
@@ -5709,6 +5720,14 @@ proc exprRaw(e: var Emitter; n: PNode): string =
         finally: n.typ = t
         return
       return e.preludeCall(n, s)
+    if s.name.s == "addQuoted" and n.len == 3 and isPy(n[2].typ) and fromSystem(s):
+      # (a Python object in a tuple's or an object's `$`: its `repr`, as a
+      # tuple of Python's shows it)
+      let o = e.objTmp("PyObject_Repr(" & e.obj(n[2]) & ")", n)
+      let q = e.seqVar
+      e.chk("__ntc_nstr_unbox(" & o & ", &" & q & ") < 0", n)
+      e.chk("__ntc_nstr_adds(&" & e.seqLv(n[1]) & ", __NTC_CSTR(" & q & "), " & q & ".len) < 0", n)
+      return ""
     if s.id in e.twinOf:
       # (a generator's maker, where no loop calls it: its object)
       return e.objTmp(e.procName(e.twinOf[s.id]) & "(" & e.callArgs(n) & ")", n)
@@ -9693,7 +9712,7 @@ proc holdsPy(t: PType): bool =
 
 const libGenerics = ["sum", "prod", "cumsummed", "max", "min", "find",
                      "count", "deduplicate", "floorDiv", "floorMod", "fill", "fillImpl",
-                     "zip", "unzip", "addQuoted", "=="]
+                     "zip", "unzip", "addQuoted", "==", "$", "collectionToString"]
   ## Generic procs of Nim's library that nimext compiles from their own Nim,
   ## as instances of the module's: `sum(s)` of a seq of C values. (Others
   ## of the library are Python's, or C that nimext writes itself.)
@@ -9704,7 +9723,7 @@ proc libGeneric(e: Emitter; g: PSym): bool =
   var m = g.owner
   while m != nil and m.kind != skModule: m = m.owner
   g.magic == mNone and m != nil and
-    (g.name.s in libGenerics and m.name.s in ["system", "math", "sequtils", "algorithm"] or
+    (g.name.s in libGenerics and m.name.s in ["system", "math", "sequtils", "algorithm", "objectdollar", "dollars"] or
      m.name.s in libModules or m.name.s in plainLibModules) and
     e.homeFile(g) notin e.run.modules and
     g.ast != nil and g.ast.len > bodyPos and g.ast[bodyPos].kind != nkEmpty
@@ -9752,9 +9771,14 @@ proc findInstances(e: var Emitter; roots: seq[PNode]) =
         # (not of a `def` or `cpdef` one, an error of its module's: see
         # `checkGenerics`; nor of Python's objects, an error of this one's)
         if g.hasPragma(["def", "py", "cpdef"]): return
-        if g.name.s == "==" and fromSystem(g) and (s.typ.n.len < 2 or
-            s.typ.n[1].typ.skipTypes(abstractInst + {tyAlias}).kind notin {tyTuple, tyObject}):
-          return   # (system's of tuples and objects only: a seq's is C's here)
+        if g.name.s in ["==", "$"] and (fromSystem(g) or moduleOf(g) != nil and
+            moduleOf(g).name.s == "dollars") and (s.typ.n.len < 2 or
+            s.typ.n[1].typ.skipTypes(abstractInst + {tyAlias}).kind notin {tyTuple, tyObject}) and
+            not (g.name.s == "$" and lib != 0 and s.typ.n.len == 2 and
+                 s.typ.n[1].typ.skipTypes(abstractInst + {tyAlias}).kind != tySet):
+          # (system's of tuples and objects only: a seq's is C's here, and
+          # its `$` Python's; but Nim's where it is an item of a tuple's)
+          return
         var bad = ""
         var py = holdsPy(s.typ.returnType)
         for i in 1 ..< s.typ.n.len: py = py or holdsPy(s.typ.n[i].typ)
@@ -9769,7 +9793,7 @@ proc findInstances(e: var Emitter; roots: seq[PNode]) =
         # (the run's own, of any types: an instance is a proc like another,
         # of Python objects, strings and seqs too)
         if not e.libGeneric(g): bad = ""
-        elif g.name.s in ["addQuoted", "=="] or
+        elif g.name.s in ["addQuoted", "==", "$", "collectionToString"] or
             moduleOf(g) != nil and (moduleOf(g).name.s in libModules or
             moduleOf(g).name.s in plainLibModules):
           # (a module's that nimext compiles whole, `std/tables`: of strings

@@ -26,3 +26,10 @@ for i in range(2000): run()
 after = sys.getrefcount(k)
 assert after == before, (before, after)
 print("objtuples ok")
+
+# `$` of a tuple and an object: what native Nim writes
+assert objtuples.shown(3, [1]) == [
+    "(key: 'a', val: 3)", "('x', \"s\\n\", 1.5, 3)", "(0,)",
+    "(xs: @[\"a\", \"b\"], ok: false, t: (0, 9))", "([1], 0)",
+    "(x: 1.0, y: 3.0, name: \"pt\")"], objtuples.shown(3, [1])
+assert objtuples.shown(1, "q")[4] == "('q', 0)"

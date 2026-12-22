@@ -3126,6 +3126,16 @@ static int __ntc_nstr_addull(__ntc_seq *s, unsigned long long v) {
   char b[32];
   return __ntc_nstr_adds(s, b, snprintf(b, sizeof b, "%llu", v));
 }
+/* A float's text, after the string's: what Python's `str` of it is, as
+   `$x` gives here. */
+static int __ntc_nstr_addf(__ntc_seq *s, double v) {
+  char *b = PyOS_double_to_string(v, 'r', 0, Py_DTSF_ADD_DOT_0, NULL);
+  int r;
+  if (!b) return -1;
+  r = __ntc_nstr_adds(s, b, (Py_ssize_t)strlen(b));
+  PyMem_Free(b);
+  return r;
+}
 
 
 /* ---- boxes: C data that Python's memory management owns --------------- */

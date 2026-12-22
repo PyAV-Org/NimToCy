@@ -137,3 +137,29 @@ proc o6*(k: PyObject): PyObject {.def.} =
   heldHere = Held(o: k)
   result = heldHere.o
   heldHere = Held()
+
+# `$` of a tuple and of an object: Nim's, each item as `addQuoted` writes
+# it (a char and a string quoted, a seq as `@[...]`), a named tuple's and
+# an object's with their names; a Python object in one by its `repr`.
+type
+  KeyVal = tuple[key: char, val: int]
+  Spot = object
+    x, y: float
+    name: string
+
+proc keyVal(n: int): KeyVal = (key: 'a', val: n)
+
+proc shown*(n: int; o: PyObject): seq[string] {.def.} =
+  var b: (char, string, float, int)
+  b[0] = 'x'; b[1] = "s\n"; b[2] = 1.5; b[3] = n
+  var c: (int,)
+  var d: tuple[xs: seq[string], ok: bool, t: (int, uint8)]
+  d.xs = @["a", "b"]; d.t[1] = 9
+  var p: (PyObject, int)
+  p[0] = o
+  result.add $keyVal(n)
+  result.add $b
+  result.add $c
+  result.add $d
+  result.add $p
+  result.add $Spot(x: 1.0, y: n.float, name: "pt")
