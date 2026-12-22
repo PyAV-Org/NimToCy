@@ -78,3 +78,36 @@ proc caught*(p: string): int {.def.} =
     result = 0
   except OSError:
     result = 1
+
+# The program's file and its command line (Nim's of a dynamic library: on
+# Posix it has none), names and shell quoting, a file's times, and what
+# else `std/os` has of a file.
+import std/times
+
+proc appFile*(): string {.def.} = getAppFilename()
+proc appDir*(): string {.def.} = getAppDir()
+proc paramTotal*(): int {.def.} = paramCount()
+proc paramAt*(i: int): string {.def.} = paramStr(i)
+proc paramList*(): seq[string] {.def.} = commandLineParams()
+proc parsedCmd*(c: string): seq[string] {.def.} = parseCmdLine(c)
+proc validName*(p: string): bool {.def.} = isValidFilename(p)
+proc quotedArg*(p: string): seq[string] {.def.} =
+  @[quoteShellPosix(p), quoteShellWindows(p), quoteShellCommand(@[p, "x"])]
+
+proc stamps*(p: string): seq[float] {.def.} =
+  @[getLastModificationTime(p).toUnixFloat, getLastAccessTime(p).toUnixFloat,
+    getCreationTime(p).toUnixFloat]
+proc stamp*(p: string; t: float) {.def.} = setLastModificationTime(p, fromUnixFloat(t))
+proc admin*(): bool {.def.} = isAdmin()
+proc execBit*(p: string; on: bool): bool {.def.} =
+  if on: inclFilePermissions(p, {fpUserExec})
+  else: exclFilePermissions(p, {fpUserExec})
+  fpUserExec in getFilePermissions(p)
+proc sameContent*(a, b: string): bool {.def.} = sameFileContent(a, b)
+proc appDirs*(): seq[string] {.def.} = @[getCacheDir(), getDataDir(), getCacheDir("app")]
+proc lastError*(): string {.def.} = osErrorMsg(OSErrorCode(2))
+proc fileInfo*(p: string): seq[string] {.def.} =
+  let i = getFileInfo(p)
+  @[$i.kind, $i.size, $(i.linkCount >= 1), $(fpUserRead in i.permissions),
+    $i.lastWriteTime.toUnix, $(i.blockSize > 0)]
+proc copiedTree*(a, b: string) {.def.} = copyDirWithPermissions(a, b)

@@ -147,6 +147,7 @@ type
     module: PSym
     ownFile: string                 ## its source file (an absolute path)
     modName, file: string
+    libGlobals: HashSet[int]        ## Nim's library's variables this module declares
     imported: Table[int, string]
       ## another module's proc's C variable, its function, by symbol id
     importInits: seq[string]        ## what fills them, as the module starts
@@ -436,6 +437,11 @@ proc addHeader(e: var Emitter; s: PSym) =
       h = if lib in ["kernel32", "user32", "advapi32", "ws2_32", "shell32",
                      "ole32", "ntdll", "bcrypt"]: "<windows.h>"
           else: ""
+      if h.len > 0 and lib != "kernel32" and "winlib " & lib notin e.helpers:
+        # (not one a C compiler links by default: named for Microsoft's
+        # linker, as its own headers name theirs)
+        e.helpers.incl "winlib " & lib
+        e.globals.add "#if defined(_MSC_VER)\n#pragma comment(lib, \"" & lib & ".lib\")\n#endif"
   else: h = e.pushedHeader(s)
   if h.len == 0: return
   let inc = if h[0] in {'"', '<'}: h else: "\"" & h & "\""
@@ -591,7 +597,7 @@ proc isOutVar(t: PType): bool =
   ## variable, a `PyObject **`, which owns its reference.
   t != nil and t.kind == tyVar and isPy(t.elementType)
 
-const arrayItemsMax = 16
+const arrayItemsMax = 64
   ## The most items an array that holds objects may have: each is a path
   ## of its own (see `pyItemTypes`), copied and released one by one.
 
@@ -4978,6 +4984,15 @@ proc callArgs(e: var Emitter; n: PNode): string =
       while x.kind in {nkHiddenAddr, nkAddr, nkHiddenDeref} and x.len == 1: x = x[0]
       args.add "&(" & e.expr(x) & ")"
       continue
+    if n[0].kind == nkSym and sfImportc in n[0].sym.flags and
+        n[i].kind in {nkAddr, nkHiddenAddr} and n[i].len == 1 and n[i][0].typ != nil and
+        n[i][0].typ.skipTypes(abstractInst + {tyAlias}).kind == tyArray and
+        ft != nil and ft.n != nil and i < ft.n.len and ft.n[i].typ != nil and
+        ft.n[i].typ.skipTypes(abstractInst + {tyAlias}).kind == tyPtr:
+      # (C's function of a `ptr array[N, T]`, `utimes`: its header says a
+      # `T *`, which the array's address is)
+      args.add "(void *)" & e.expr(n[i])
+      continue
     args.add e.expr(n[i])
   e.ordered(nodes, args, marks)
   args.join(", ")
@@ -5673,6 +5688,19 @@ proc exprRaw(e: var Emitter; n: PNode): string =
               cstr("var " & s.name.s) & ", " & cstr(ct) & ");"
             e.importInits.add "  if (!" & v & ") return -1;"
           return "(*" & e.imported[s.id] & ")"
+        if sfImportc notin s.flags and home != e.ownFile and home notin e.run.modules and
+            moduleOf(s) != nil and (moduleOf(s).name.s in libModules or
+            moduleOf(s).name.s in plainLibModules) and e.pushedHeader(s).len == 0:
+          # (one of Nim's library's that nimext compiles, `std/cmdline`'s
+          # `ownArgv`: this module's own, zeroed, as Nim's default is)
+          let name = e.globalName(s)
+          if s.id notin e.libGlobals:
+            if s.ast != nil and s.ast.kind == nkIdentDefs and s.ast[^1].kind != nkEmpty:
+              e.fail(n, "Nim's variable `" & s.name.s & "` (of " & moduleOf(s).name.s &
+                "), which is given a value, is not done yet")
+            e.libGlobals.incl s.id
+            e.globals.add "static " & e.decl(s.typ, name, n) & ";"
+          return name
         return e.globalName(s)
       if s.kind == skParam and isOutVar(s.typ) or s.id in e.fn.itemPtrs:
         return "(*" & e.localName(s) & ")"   # (the caller's variable, the seq's item)
@@ -6083,6 +6111,20 @@ proc exprRaw(e: var Emitter; n: PNode): string =
         e.fail(f, "an object's field given by no name")
       let v = f[1]
       # (lent, as a tuple's literal's: see `nkTupleConstr`)
+      var lit = v
+      while lit.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and lit.len == 2: lit = lit[1]
+      if lit.kind == nkSym and lit.sym.kind == skConst and lit.sym.astdef != nil:
+        lit = lit.sym.astdef   # (a `const` array: its items)
+        while lit.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and lit.len == 2: lit = lit[1]
+      if lit.kind == nkBracket and v.typ != nil and
+          v.typ.skipTypes(abstractInst + {tyAlias}).kind == tyArray and
+          not e.ownsItems(v.typ):
+        # (an array's items, in braces: C gives a field no array's value)
+        var items: seq[string]
+        for it in lit: items.add e.expr(it)
+        fields.add "." & memberName(n.typ, f[0].sym) & " = {" &
+          (if items.len == 0: "0" else: items.join(", ")) & "}"
+        continue
       let c = if isPy(v.typ): e.stored(v, nil) else: e.expr(v)
       fields.add "." & memberName(n.typ, f[0].sym) & " = " & c
     # (a field not given: Nim's default, and so its objects' too)

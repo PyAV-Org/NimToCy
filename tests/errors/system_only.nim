@@ -2,7 +2,7 @@
 
 proc many*(): int {.def.} =
   when defined(windows):
-    var xs: array[17, PyObject]
+    var xs: array[65, PyObject]
     xs.len
   else:
     0

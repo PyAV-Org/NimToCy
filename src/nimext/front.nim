@@ -56,6 +56,9 @@ proc runner*(typed: Typed): CheckRunner =
         for (key, file) in libOverrides:
           conf.moduleOverrides[key] = arg["--path:".len .. ^1] / file & ".nim"
         break
+    # (an extension module is a dynamic library: Nim's `appType` is "lib",
+    # by which `std/cmdline` has no `paramStr` of a Posix one)
+    conf.globalOptions.incl optGenDynLib
     if conf.selectedGC == gcUnselected: initOrcDefines(conf)
     # (what `nim check`'s commandCheck does)
     conf.setErrorMaxHighMaybe

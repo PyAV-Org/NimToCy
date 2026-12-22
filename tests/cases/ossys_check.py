@@ -177,3 +177,60 @@ finally:
     os.chdir(old)
     shutil.rmtree(base, ignore_errors=True)
 print("ok")
+
+# the program's file, its command line, names, times
+import ossys as m
+import os, sys, tempfile
+win = sys.platform == "win32"
+assert os.path.samefile(os.path.dirname(m.appFile()), m.appDir())
+assert os.path.isfile(m.appFile())
+if win:
+    # (the process's own command line, as Nim parses it)
+    assert m.paramTotal() >= 0 and m.paramList() == [m.paramAt(i + 1) for i in range(m.paramTotal())]
+    assert m.paramAt(0)
+else:
+    # (Nim's of a dynamic library on Posix: none)
+    for f in (m.paramTotal, lambda: m.paramAt(0), m.paramList):
+        try: f()
+        except OSError as e: assert "not implemented" in str(e)
+        else: assert False
+assert m.parsedCmd("a b") == ["a", "b"]
+assert [m.validName(x) for x in ["a.txt", "CON", "com1.txt", "x ", "", "a*b", "ok name", "x" * 300]] == \
+    [True, False, False, False, False, False, True, False]
+assert m.quotedArg("plain")[:2] == ["plain", "plain"]
+assert m.quotedArg("a b'c")[:2] == ["'a b'\"'\"'c'", "\"a b'c\""]
+assert m.quotedArg("a b")[2] == ('"a b" x' if win else "'a b' x")
+
+with tempfile.TemporaryDirectory() as d:
+    p = os.path.join(d, "f.txt")
+    q = os.path.join(d, "g.txt")
+    with open(p, "w") as f: f.write("hello")
+    with open(q, "w") as f: f.write("hello")
+    st = os.stat(p)
+    got = m.stamps(p)
+    assert abs(got[0] - st.st_mtime) < 0.01 and abs(got[1] - st.st_atime) < 0.01, (got, st)
+    m.stamp(p, 1_000_000_000.5)
+    assert abs(os.stat(p).st_mtime - 1_000_000_000.5) < 0.01
+    assert abs(m.stamps(p)[0] - 1_000_000_000.5) < 0.01
+    assert m.sameContent(p, q)
+    with open(q, "w") as f: f.write("hellp")
+    assert not m.sameContent(p, q)
+    if not win:
+        assert m.execBit(p, True) and os.access(p, os.X_OK)
+        assert not m.execBit(p, False)
+    i = m.fileInfo(p)
+    assert i[0] == "pcFile" and i[1] == "5" and i[2] == "true" and i[3] == "true", i
+    assert i[4] == "1000000000" and i[5] == "true", i
+    assert m.fileInfo(d)[0] == "pcDir"
+    os.mkdir(os.path.join(d, "t")); os.mkdir(os.path.join(d, "t", "s"))
+    with open(os.path.join(d, "t", "s", "x"), "w") as f: f.write("1")
+    m.copiedTree(os.path.join(d, "t"), os.path.join(d, "u"))
+    assert open(os.path.join(d, "u", "s", "x")).read() == "1"
+    try: m.stamps(os.path.join(d, "nope"))
+    except FileNotFoundError: pass
+    else: assert False
+
+assert isinstance(m.admin(), bool)
+dirs = m.appDirs()
+assert all(os.path.isabs(x) for x in dirs) and dirs[2].startswith(dirs[0]) and "app" in dirs[2], dirs
+assert m.lastError()
