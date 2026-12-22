@@ -114,7 +114,7 @@ block nimextStep:
   const nimextGroups = [@["mods_base", "mods_use"], @["ring_a", "ring_b"],
     @["shapes", "tiles", "shapes_use"], @["cnums", "cnums_use"],
     @["ways", "ways_use"], @["kin_sub", "kin_base", "kin_more"],
-    @["generics_base", "generics_use"]]
+    @["generics_base", "generics_use"], @["quiet_base", "quiet_use"]]
   let nbuild = getTempDir() / "nimext_build"
   removeDir(nbuild)
   createDir(nbuild / "out")
@@ -293,31 +293,37 @@ block nimextStep:
     if code != 0: echo output.indent(8)
 
   # Modules linked into one library, as a package's bundle is: the shared
-  # runtime is one copy there, which must not read one module's state.
-  block bundle:
-    const together = ["features", "idioms"]
-    for name in together:
-      if name notin built: break bundle
-    let dir = nbuild / "bundle"
-    createDir(dir)
-    var srcs = ""
-    for name in together: srcs.add " " & quoteShell(nbuild / "out" / name & ".c")
-    let (cout, ccode) = execCmdEx(quoteShell(cc) & " " & shared &
-      " -O1 -Wno-unused -I" & quoteShell(includeDir) & " -o " &
-      quoteShell(dir / "bundle.so") & srcs)
-    check ccode == 0, "cc bundle"
-    if ccode != 0:
-      echo cout.indent(8)
-      break bundle
-    for name in together:
-      removeFile(dir / name & ".abi3t.so")
-      createSymlink("bundle.so", dir / name & ".abi3t.so")
-    for name in together:
-      let (output, code) = execCmdEx("cd " & quoteShell(dir) &
-        " && PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 " & quoteShell(pythons[0]) & " " &
-        quoteShell(root / "tests/cases" / name & "_check.py"))
-      check code == 0, "bundle " & name
-      if code != 0: echo output.indent(8)
+  # runtime is one copy there, which must not read one module's state. And
+  # with NIMEXT_BUNDLE, where modules that import each other call each
+  # other's procs as C's own (those of an import cycle too).
+  const bundles = [
+    ("bundle", @["features", "idioms"], ""),
+    ("linked", @["ring_a", "ring_b", "kin_base", "kin_sub", "kin_more", "mods_base", "quiet_base", "quiet_use",
+                 "mods_use"], " -DNIMEXT_BUNDLE")]
+  for (sub, together, flags) in bundles:
+    block bundle:
+      for name in together:
+        if name notin built: break bundle
+      let dir = nbuild / sub
+      createDir(dir)
+      var srcs = ""
+      for name in together: srcs.add " " & quoteShell(nbuild / "out" / name & ".c")
+      let (cout, ccode) = execCmdEx(quoteShell(cc) & " " & shared & flags &
+        " -O1 -Wno-unused -I" & quoteShell(includeDir) & " -o " &
+        quoteShell(dir / "bundle.so") & srcs)
+      check ccode == 0, "cc " & sub
+      if ccode != 0:
+        echo cout.indent(8)
+        break bundle
+      for name in together:
+        removeFile(dir / name & ".abi3t.so")
+        createSymlink("bundle.so", dir / name & ".abi3t.so")
+      for name in together:
+        let (output, code) = execCmdEx("cd " & quoteShell(dir) &
+          " && PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 " & quoteShell(pythons[0]) & " " &
+          quoteShell(root / "tests/cases" / name & "_check.py"))
+        check code == 0, sub & " " & name
+        if code != 0: echo output.indent(8)
 
   # Target 2: -DPy_LIMITED_API=0x030C0000 against 3.12 headers, run by
   # 3.12 itself and (if there, the GIL) by 3.13 and 3.14 too.

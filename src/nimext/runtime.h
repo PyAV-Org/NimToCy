@@ -107,6 +107,19 @@ static inline PyObject *__ntc_xnewref(PyObject *o) { __ntc_xincref(o); return o;
    constant tables' (see emit.nim's constTuple): one variable for it,
    whichever target, so they need no target of their own. Below abi3t,
    `__ntc_start` below sets it to Py_None directly, no call needed. */
+/* A proc that other modules of the run call: static, and theirs a pointer
+   its module's exports give; with NIMEXT_BUNDLE, where every module of the
+   run is linked into one binary, a function of that binary, hidden from
+   others, which each calls as C calls one (and the linker may inline).
+   So is where a class keeps its data, for a module of an import cycle
+   with its own, which otherwise looks it up as it first needs it. */
+#if !defined(NIMEXT_BUNDLE)
+#define __NTC_XSTATIC static
+#elif (defined(__GNUC__) || defined(__clang__)) && !defined(_WIN32)
+#define __NTC_XSTATIC __attribute__((visibility("hidden")))
+#else
+#define __NTC_XSTATIC
+#endif
 __NTC_SHARED_DATA PyObject *__ntc_none = NULL;
 #ifdef Py_TARGET_ABI3T
 /* True, False and NotImplemented too are a call each under abi3t

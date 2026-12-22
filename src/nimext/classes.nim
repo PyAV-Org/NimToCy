@@ -898,14 +898,20 @@ proc classStruct(e: var Emitter; c: ClassInfo; lazy = false) =
       ", sizeof(struct __ntc_o_" & m & ")"
     lines.add "#define " & c.tyVar & " (__ntc_lzT_" & m & " ? __ntc_lzT_" & m &
       " : __ntc_lazy_type(__ntc_LZ_" & m & "))"
+    # (in a bundle its module's own, which that one sets as it makes the
+    # class: before any object of the class is, so no test where a field
+    # is read)
+    lines.add "#ifdef NIMEXT_BUNDLE\nextern __NTC_XSTATIC Py_ssize_t __ntc_off_" & m & ";\n#else"
     lines.add "#define __ntc_off_" & m & " (__ntc_lzoff_" & m & " ? __ntc_lzoff_" & m &
-      " : __ntc_lazy_off(__ntc_LZ_" & m & "))"
+      " : __ntc_lazy_off(__ntc_LZ_" & m & "))\n#endif"
   else: lines.add "static PyObject *" & c.tyVar & ";"
   if c.home == e.modName:
     # (for `C.__new__(C)`, which calls it: see `newCall`)
     lines.add "static PyObject *__ntc_new_" & c.mang &
       "(PyTypeObject *t, PyObject *a, PyObject *k);"
-  if not lazy: lines.add "static Py_ssize_t __ntc_off_" & c.mang & ";"
+  if c.home == e.modName:   # (see `lazy`, above, for a bundle's)
+    lines.add "__NTC_XSTATIC Py_ssize_t __ntc_off_" & c.mang & ";"
+  elif not lazy: lines.add "static Py_ssize_t __ntc_off_" & c.mang & ";"
   lines.add "#define __ntc_D_" & c.mang & "(o) ((struct __ntc_o_" & c.mang &
     " *)((char *)(o) + __ntc_off_" & c.mang & "))"
   e.typeDefs.add lines.join("\n")
@@ -1113,13 +1119,17 @@ proc emitClass(e: var Emitter; c: ClassInfo) =
       L.add "  if (" & p & "->" & fieldName(f) & ") PyObject_ClearWeakRefs(o);"
   if c.destroy != nil:
     let call = e.procName(c.destroy) & "(o)"
-    L.add "  { PyObject *exc = PyErr_GetRaisedException();"
-    L.add "    Py_SET_REFCNT(o, Py_REFCNT(o) + 1);"
     if c.destroy.id in e.fallible:
+      L.add "  { PyObject *exc = PyErr_GetRaisedException();"
+      L.add "    Py_SET_REFCNT(o, Py_REFCNT(o) + 1);"
       L.add "    if (" & call & " < 0) PyErr_WriteUnraisable(o);"
-    else: L.add "    " & call & ";"
-    L.add "    Py_SET_REFCNT(o, Py_REFCNT(o) - 1);"
-    L.add "    PyErr_SetRaisedException(exc); }"
+      L.add "    Py_SET_REFCNT(o, Py_REFCNT(o) - 1);"
+      L.add "    PyErr_SetRaisedException(exc); }"
+    else:
+      # (one that raises nothing leaves the error set, if any, as it is)
+      L.add "  Py_SET_REFCNT(o, Py_REFCNT(o) + 1);"
+      L.add "  " & call & ";"
+      L.add "  Py_SET_REFCNT(o, Py_REFCNT(o) - 1);"
   for f in c.fields:
     if e.held(f).len > 0 or e.heldSeqs(f).len > 0:
       for (q, _) in e.held(f): L.add "  Py_CLEAR(" & p & "->" & fieldName(f) & q & ");"
