@@ -1811,6 +1811,16 @@ proc classModule*[T: ref](x: T): PyStr = discard
 proc pyFormat(text: string; parts: varargs[PyObject, toPy]): PyStr = discard
   ## An f-string: its text, as written, and the values of its `{...}`.
 
+template pyFmtVal(x: untyped): untyped =
+  ## A value of an f-string that has no conversion and no format: of a
+  ## char, a bool, an enum, a tuple, a seq, an array, a set or an object,
+  ## Nim's own text of it, as `std/strformat` writes one; of any other
+  ## (a number, a string, an object of Python's), Python's.
+  when typeof(x) is (char or bool or enum or tuple or seq or array or set or object):
+    $x
+  else:
+    x
+
 template pyNames*(names: varargs[untyped]) = discard
   ## The names inside a proc's f-strings, which the checker writes at its
   ## start: Nim puts declarations in order by the names that each has.
@@ -1887,13 +1897,20 @@ proc fstring(lit: NimNode): NimNode =
       if close < 0:
         error("unmatched '{' in the format string", lit)
       if stop >= 0: text.setLen(stop - i - 1)
+      # (`{x=}`, as Nim's and Python's: the text of `x=`, then its value)
+      var last = text.len - 1
+      while last >= 0 and text[last] == ' ': dec last
+      if last > 0 and text[last] == '=': text.setLen(last)
       var e: NimNode
       try:
         e = parseExpr(text)
       except ValueError:
         error("not an expression in the format string: " & text, lit)
       fstringPart(e, lit)
-      result.add e
+      # (of no conversion and no format, one of Nim's own values is Nim's
+      # `$` of it: see `pyFmtVal`)
+      if stop < 0: result.add newCall(bindSym"pyFmtVal", e)
+      else: result.add e
       i = close + 1
 
 macro `&`*(format: string{lit}): PyStr = fstring(format)

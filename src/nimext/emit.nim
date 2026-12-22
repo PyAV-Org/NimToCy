@@ -4154,7 +4154,7 @@ proc format(e: var Emitter; n: PNode): string =
         inc j
       if close < 0 or k >= parts.len: e.fail(n, "an f-string that is not read")
       let expr = text[i + 1 ..< (if stop >= 0: stop else: close)]
-      if expr.strip.endsWith("="): e.fail(n, "`{x=}` is not done yet")
+      if expr.strip.endsWith("="): lit.add expr   # (`{x=}`: its text, then its value)
       var conv = "0"
       var spec = ""
       if stop >= 0:
