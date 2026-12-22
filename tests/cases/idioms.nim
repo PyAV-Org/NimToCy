@@ -605,3 +605,17 @@ proc structCasts*(a, b: int32): (int32, int32) {.def.} =
   let same = cast[PairA](p)
   let other = cast[PairB](same)
   (other.lo, other.hi)
+
+proc wrapIndex(index: PyObject, n: int): PyObject {.def.} =
+  ## A copy of a parameter that is given another value holds its own
+  ## reference (one that never is borrows the parameter's: see `keptIndex`).
+  var index = index
+  if index of PyInt:
+    if index < 0:
+      index += n
+  index
+
+proc keptIndex(index: PyObject): bool {.def.} =
+  var index = index
+  if index of PyInt: return index < 0
+  false

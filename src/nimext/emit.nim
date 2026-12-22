@@ -6487,6 +6487,23 @@ proc cursorInto(e: var Emitter; dst: string; t: PType; src: PNode) =
       e.ln dst & " = " & own & ";"
     else: e.ln dst & " = " & c & ";"
 
+proc rebinds(n: PNode; s: PSym): bool =
+  ## Whether code gives the variable `s` another value: an assignment, or
+  ## its address taken (a `var` parameter's too, as `x += n` passes it).
+  if n == nil: return false
+  case n.kind
+  of nkAsgn, nkFastAsgn, nkSinkAsgn:
+    if n[0].kind == nkSym and n[0].sym.id == s.id: return true
+  of nkHiddenAddr, nkAddr:
+    if n.len > 0 and n[0].kind == nkSym and n[0].sym.id == s.id: return true
+  of nkCallKinds:
+    for i in 1 ..< n.len:
+      let a = varArg(n, i)
+      if a != nil and a.sym.id == s.id: return true
+  else: discard
+  for i in 0 ..< n.safeLen:
+    if rebinds(n[i], s): return true
+
 proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
   if isPyClassOf(s.typ) and s.kind == skLet and s.name.s.endsWith("PyClass") and
       s.name.s[0 ..< ^7] in e.localPyImports:
@@ -6526,7 +6543,9 @@ proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
     # (`x` inside `if x of C:`, as the checker writes it, `var x =
     # pyNarrowed(x, C)`, which nothing in the branch assigns: of a
     # parameter, a `let` or one narrowed so already, which holds the object
-    # for as long, that one's reference, borrowed)
+    # for as long, that one's reference, borrowed. One that the proc gives
+    # another value, as a `var x = x` of the source's own may be, holds its
+    # own)
     var v = value
     while v.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv, nkStmtListExpr, nkStmtList} and
         v.len > 0: v = v[^1]
@@ -6535,7 +6554,9 @@ proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
     if v.kind == nkSym and v.sym.name.s == s.name.s and v.sym.id != s.id and
         isPy(v.sym.typ) and v.sym.id notin e.envField and
         (v.sym.kind in {skParam, skLet} and sfGlobal notin v.sym.flags or
-         v.sym.id in e.fn.narrowed):
+         v.sym.id in e.fn.narrowed) and
+        e.fn.sym != nil and e.fn.sym.ast != nil and e.fn.sym.ast.len > bodyPos and
+        not rebinds(e.fn.sym.ast[bodyPos], s):
       e.fn.narrowed.incl s.id
   if e.isCursor(s):
     # (`{.cursor.}`: borrowed, as in Nim; never freed or copied)

@@ -235,3 +235,14 @@ for _f in (lambda: idioms.Guarded(), lambda: idioms.GuardedSub(5)):
     except RuntimeError as _e:
         assert str(_e) == "cannot make a Guarded", _e
 assert idioms.structCasts(4, 9) == (4, 9)
+
+import sys
+
+i = int("-123456789012")   # (made here: no constant, which may be immortal)
+before = sys.getrefcount(i)
+for _ in range(5):
+    assert idioms.wrapIndex(i, 10) == i + 10
+    assert idioms.wrapIndex("s", 10) == "s"
+    assert idioms.keptIndex(i) and not idioms.keptIndex(-i)
+assert sys.getrefcount(i) == before, (sys.getrefcount(i), before)
+print("idioms: copies of parameters passed")
