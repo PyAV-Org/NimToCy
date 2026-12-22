@@ -179,6 +179,7 @@ type
     constDefs: seq[string]
     procNames: Table[int, string]   ## a proc's C name, by symbol id
     typeNames: Table[int, string]   ## a struct's C name, by type id
+    typeShapes: Table[string, string]   ## an object's struct by its name and fields
     elemNames: Table[string, string]   ## a seq item's `__ntc_elem`, by its C type
     tupleNames: Table[string, string]  ## a tuple's C struct, by its items'
     oaNames: HashSet[string]   ## the item types of the openArray structs made
@@ -552,13 +553,14 @@ proc structName(e: var Emitter; t: PType; n: PNode): string =
               elif lib != nil and (lib.name.s in libModules or lib.name.s in plainLibModules): "std." & lib.name.s
                 # (one of Nim's library's, which each module defines alike)
               else: e.modName
-  var name = "__ntc_t_" & mangle(owner) & "_" &
+  let plain = "__ntc_t_" & mangle(owner) & "_" &
     mangle(if t.sym != nil: t.sym.name.s else: "anon" & $id)
+  var name = plain
   if toSeq(e.typeNames.values).contains(name):
     name.add "_" & $id   # (another instance of a generic object)
   e.typeNames[id] = name
   # (its name first: a field may point at it, through a function's type)
-  e.typeDefs.add "typedef struct " & name & " " & name & ";"
+  let at = e.typeDefs.len
   var fields: seq[string]
   proc add(e: var Emitter; f: PNode; fields: var seq[string]) =
     # (a list in a list, of a `when` in the object, `Option[T]`'s: its fields)
@@ -568,6 +570,14 @@ proc structName(e: var Emitter; t: PType; n: PNode): string =
     else: fields.add "  " & e.itemDecl(f.sym.typ, fieldName(f.sym), n) & ";"
   for f in t.n: e.add(f, fields)
   if fields.len == 0: fields.add "  char __ntc_empty;"
+  # (an instance of a generic object that Nim made twice, `Option[int]` of
+  # two procs: one struct, the first's)
+  let shape = plain & "\n" & fields.join("\n")
+  if t.sym != nil and shape in e.typeShapes:
+    e.typeNames[id] = e.typeShapes[shape]
+    return e.typeShapes[shape]
+  e.typeShapes[shape] = name
+  e.typeDefs.insert("typedef struct " & name & " " & name & ";", at)
   e.typeDefs.add "struct " & name & " {\n" & fields.join("\n") & "\n};"
   name
 
@@ -1829,6 +1839,7 @@ proc castTo(e: var Emitter; t: PType; c: string; n: PNode): string =
   if t != nil and t.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind == tyTuple:
     return c
   let ct = e.cType(t, n)
+  if ct == "__ntc_seq": return c   # (a string or a seq, a `distinct` one's)
   if t != nil and t.skipTypes(abstractRange + {tyGenericInst, tyAlias}).kind == tyObject and
       n.kind in {nkConv, nkHiddenStdConv, nkHiddenSubConv, nkCast} and
       n[^1].typ != nil and not isPy(t):
@@ -2448,7 +2459,8 @@ proc oaFill(e: var Emitter; dst: string; x: PNode; t: PType; n: PNode) =
     let (lo, hi) = e.arrayBounds(x)
     # (a `var` array's pointer to it: the array)
     let a = if x.typ.kind == tyVar: "(*" & e.expr(x) & ")" else: e.expr(x)
-    e.ln dst & ".p = " & a & "; " & dst & ".len = " & $(hi - lo + 1) & ";"
+    # (where it is an item of a loop's, a pointer to the array: its address)
+    e.ln dst & ".p = (void *)" & a & "; " & dst & ".len = " & $(hi - lo + 1) & ";"
   else: e.fail(n, "an openArray of a `" & typeToString(x.typ) & "` is not done yet")
 
 proc oaOf(e: var Emitter; n: PNode): string =
@@ -3240,6 +3252,10 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
     let (lo, hi) = e.arrayBounds(n[1])
     if hi >= lo - 1:
       return e.castTo(n.typ, cIntLit(if m == mHigh: hi else: lo), n)
+    if n[1].typ.skipTypes(abstractVar + {tyGenericInst, tyAlias}).kind == tyCstring:
+      # (of a `cstring`: C's length of it)
+      return if m == mLow: e.castTo(n.typ, "0", n)
+             else: e.castTo(n.typ, "((Py_ssize_t)strlen(" & arg(1) & ") - 1)", n)
     # (of an integer or enum type: its last or first value)
     let t = n[1].typ.skipTypes({tyTypeDesc, tyGenericInst, tyAlias})
     if t.skipTypes(abstractRange).kind notin {tyInt .. tyUInt64, tyEnum, tyChar, tyBool}:
@@ -6009,6 +6025,9 @@ proc exprRaw(e: var Emitter; n: PNode): string =
       return e.unboxed(n.typ, r, n)   # (`b.find(x)`, Nim's `int`)
     e.callProc(n, s)
   of nkConv, nkHiddenStdConv, nkHiddenSubConv, nkCast:
+    if n.len == 2 and n[1].kind == nkNilLit and n.typ != nil and not isPy(n.typ) and
+        n.typ.skipTypes(abstractInst + {tyAlias}).kind in {tyPtr, tyPointer, tyCstring}:
+      return "NULL"   # (`nil.pointer`: C's, no None)
     # (a `cast` of a float as an integer, or of an integer as a float: its
     # bits, as Nim's, where C's cast would convert the value)
     let (ft, tt) = (n[1].typ.skipTypes(abstractRange + {tyGenericInst, tyAlias}),
@@ -10349,7 +10368,7 @@ proc prepare*(run: Run; conf: ConfigRef; module: PSym; symbols: seq[PSym];
   var procs: seq[PSym]
   for s in symbols:
     if s.kind in {skProc, skFunc, skMethod} and sfImportc notin s.flags and
-        sfDispatcher notin s.flags and
+        sfDispatcher notin s.flags and sfBorrow notin s.flags and   # (see `call`)
         s.magic == mNone and s.ast != nil and s.ast.len > bodyPos and
         not s.isGenericRoutine and s.ast[genericParamsPos].kind == nkEmpty:
       procs.add s
@@ -10471,6 +10490,7 @@ proc finish*(e: var Emitter): string =
     if s.magic != mNone or s.ast == nil or s.ast.len <= bodyPos: continue
     if s.isGenericRoutine or s.ast[genericParamsPos].kind != nkEmpty:
       continue   # (made for each use)
+    if sfBorrow in s.flags: continue   # (the proc it borrows: see `call`)
     e.emitProc(s)
     for n in e.nested.getOrDefault(s.id): e.emitProc(n)   # (its closures)
     if e.pyMethodClass(s) != nil:

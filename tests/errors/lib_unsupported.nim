@@ -4,4 +4,5 @@
 import std/hashes
 
 proc hashed*(s: string): int {.def.} =
-  hash(s.cstring).int
+  var p: proc (x: int): int {.closure.}
+  hash(p).int

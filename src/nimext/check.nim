@@ -1357,6 +1357,14 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
         if (t.startsWith("import ") or t.startsWith("from ")) and
             t.contains("strutils"):
           return
+    if n.kind == nkBracket and m.lines[l - 1][0 ..< c].endsWith("hash("):
+      # (`hash([a, b])`, where `std/hashes` is imported: Nim's array, whose
+      # items it hashes; Python hashes no list)
+      for line in m.lines:
+        let t = line.strip
+        if (t.startsWith("import ") or t.startsWith("from ")) and
+            t.contains("hashes"):
+          return
     if n.kind == nkTableConstr:
       # (`{k: v}.toTable`, where `std/tables` is imported: Nim's own pairs,
       # of which it makes its table, no dict)

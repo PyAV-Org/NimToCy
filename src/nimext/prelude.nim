@@ -861,6 +861,11 @@ proc addInt*(result: var string; x: uint8 | uint16 | uint32) =
   result.addInt(uint64(x))
 converter decayed*[N, T](x: array[N, T]): ptr T = discard
   ## C's array where a pointer to its first item is expected
+template hash*[N, T](x: array[N, T]): untyped =
+  ## `std/hashes`' `hash` of an array, its `openArray`'s: `decayed` would
+  ## make it `hash(ptr T)`'s too.
+  mixin hash
+  hash(toOpenArray(x, low(x), high(x)))
 converter ptrTruth*(x: pointer): bool = discard
 # `p <= q` of two pointers: C's, by address. (To Nim alone each could as
 # well be read for its truth, and the comparison be of two `bool`s.)

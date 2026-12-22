@@ -1,1 +1,1 @@
-lib_unsupported.nim(7, 3) Error: nimext: Nim's `hash` (of hashes) can't be compiled yet: `high` of a `cstring` is not done yet (at hashes.nim(551, 59))
+lib_unsupported.nim(8, 3) Error: nimext: Nim's `hash` (of hashes) can't be compiled yet: Nim's `rawProc` (of system) has no C yet (at hashes.nim(697, 27))
