@@ -3434,6 +3434,7 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
     let item = t.skipTypes(abstractInst + {tyAlias}).elementType
     e.setObj(e.exprRaw(x), e.objTmp("__ntc_ref_new(&" & e.elemOps(item, n) & ")", n))
     ""
+  of mEnsureMove: e.expr(n[1])   # (`ensureMove(x)`: `x`, which C copies or not)
   of mMove:
     # (`move(x)`: a seq's or a string's items taken, `x` left empty; of
     # another, its value, which `x` keeps, a copy)
@@ -7671,6 +7672,16 @@ proc forStmt(e: var Emitter; n: PNode) =
       e.body(n[2])
       e.ln "}"
       return
+    if a.kind == tyObject and a.sym != nil and a.sym.name.s == "HSlice":
+      # (a slice that is a value, `toSeq(1 .. 4)`'s: from its `a` to its `b`)
+      let sl = e.cVar(e.cType(call[1].typ, n))
+      e.ln sl & " = " & e.expr(call[1]) & ";"
+      e.ln "for (" & e.forInit("Py_ssize_t", [(k, "(Py_ssize_t)" & sl & ".a")]) & "; " &
+        k & " <= (Py_ssize_t)" & sl & ".b; " & k & "++) {"
+      e.ln "  " & e.hoist(e.decl(v.typ, name, n), e.castTo(v.typ, k, n))
+      e.body(n[2])
+      e.ln "}"
+      return
     let (lo, hi) = e.arrayBounds(call[1])
     if hi < lo - 1: e.fail(n, "a `for` over a `" & typeToString(a) & "` is not done yet")
     let len = hi - lo + 1
@@ -9902,7 +9913,7 @@ proc holdsPy(t: PType): bool =
 
 const libGenerics = ["sum", "prod", "cumsummed", "max", "min", "find",
                      "count", "deduplicate", "floorDiv", "floorMod", "fill", "fillImpl",
-                     "zip", "unzip", "addQuoted", "==", "$", "collectionToString", "<", "<=", "clamp", "contains", "^", "cmp"]
+                     "zip", "unzip", "addQuoted", "==", "$", "collectionToString", "<", "<=", "clamp", "contains", "^", "cmp", "len"]
   ## Generic procs of Nim's library that nimext compiles from their own Nim,
   ## as instances of the module's: `sum(s)` of a seq of C values. (Others
   ## of the library are Python's, or C that nimext writes itself.)
@@ -9967,7 +9978,7 @@ proc findInstances(e: var Emitter; roots: seq[PNode]) =
         # (not of a `def` or `cpdef` one, an error of its module's: see
         # `checkGenerics`; nor of Python's objects, an error of this one's)
         if g.hasPragma(["def", "py", "cpdef"]): return
-        if g.name.s in ["==", "$", "<", "<=", "contains", "cmp"] and (fromSystem(g) or moduleOf(g) != nil and
+        if g.name.s in ["==", "$", "<", "<=", "contains", "cmp", "len"] and (fromSystem(g) or moduleOf(g) != nil and
             moduleOf(g).name.s == "dollars") and (s.typ.n.len < 2 or
             s.typ.n[1].typ.skipTypes(abstractInst + {tyAlias}).kind notin {tyTuple, tyObject}) and
             not (g.name.s == "$" and s.typ.n.len == 2 and
@@ -9989,7 +10000,8 @@ proc findInstances(e: var Emitter; roots: seq[PNode]) =
         # (the run's own, of any types: an instance is a proc like another,
         # of Python objects, strings and seqs too)
         if not e.libGeneric(g): bad = ""
-        elif g.name.s in ["addQuoted", "==", "$", "collectionToString", "<", "<=", "contains", "cmp"] or
+        elif g.name.s in ["addQuoted", "==", "$", "collectionToString", "<", "<=", "contains", "cmp", "len"] or
+            g.name.s in ["min", "max"] and s.typ.n.len == 2 or   # (of an `openArray`)
             moduleOf(g) != nil and (moduleOf(g).name.s in libModules or
             moduleOf(g).name.s in plainLibModules):
           # (a module's that nimext compiles whole, `std/tables`: of strings
