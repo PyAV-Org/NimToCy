@@ -3176,6 +3176,24 @@ static PyObject *__ntc_box_new(size_t size, int (*traverse)(void *, visitproc, v
   return o;
 }
 
+/* Nim's `ref` of a tuple or an object that is no class (`TableRef`): a
+   box of it, after what frees and visits what it holds. */
+typedef union { const __ntc_elem *ops; long long __align_ll; double __align_d; void *__align_p[2]; } __ntc_refhead;
+#define __NTC_REF(T, o) ((T *)((char *)__NTC_BOX(o)->data + sizeof(__ntc_refhead)))
+static int __ntc_ref_tr(void *d, visitproc visit, void *arg) {
+  const __ntc_elem *ops = ((__ntc_refhead *)d)->ops;
+  return ops->visit ? ops->visit((char *)d + sizeof(__ntc_refhead), visit, arg) : 0;
+}
+static void __ntc_ref_cl(void *d) {
+  const __ntc_elem *ops = ((__ntc_refhead *)d)->ops;
+  if (ops->drop) ops->drop((char *)d + sizeof(__ntc_refhead));
+}
+static PyObject *__ntc_ref_new(const __ntc_elem *ops) {
+  PyObject *o = __ntc_box_new(sizeof(__ntc_refhead) + ops->size, __ntc_ref_tr, __ntc_ref_cl);
+  if (o) ((__ntc_refhead *)__NTC_BOX(o)->data)->ops = ops;
+  return o;
+}
+
 /* A Nim closure (nimext's): its C function, which takes `env` last, and the
    environment of the variables it shares with the proc that made it. */
 typedef struct { void *fn; PyObject *env; } __ntc_nclo;

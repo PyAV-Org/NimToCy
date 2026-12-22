@@ -1,0 +1,1 @@
+tableref_arg.nim(5, 12) Error: nimext: a `TableRef[system.string, system.int]` from Python is not done yet

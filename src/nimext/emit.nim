@@ -2108,6 +2108,16 @@ proc elemOps(e: var Emitter; t: PType; n: PNode): string =
     "_drop, " & result & "_dup, " & result & "_visit};"
   e.typeDefs.add d.join("\n")
 
+proc refBoxed(e: var Emitter; t: PType): bool =
+  ## Whether `t` is Nim's `ref` of a tuple or an object that is no class
+  ## (`TableRef`): a box of the runtime's (`__ntc_ref_new`).
+  if t == nil: return false
+  let s = t.skipTypes(abstractInst + {tyAlias, tyVar, tyLent, tySink})
+  if s.kind != tyRef or isPyClassOf(t): return false
+  let it = s.elementType.skipTypes(abstractInst + {tyAlias})
+  it.kind in {tyObject, tyTuple} and it.baseClass == nil and
+    e.classOfType(s) == nil and e.pyClassOf(s) == nil
+
 proc itemSize(e: var Emitter; t: PType; n: PNode): string =
   e.seqOfArrays(t, n)
   if isNStr(t): "1"
@@ -2717,10 +2727,33 @@ proc algoCall(e: var Emitter; n: PNode; s: PSym): (bool, string) =
   ## `binarySearch`, `lowerBound`, `upperBound`, `reverse` and `reversed`.
   let params = s.typ.n
   if params.len < 2 or not isOpenArray(params[1].typ) or isPy(params[1].typ): return
-  for i in 2 ..< params.len:
-    if params[i].typ.skipTypes(abstractVar).kind == tyProc: return   # (a `cmp` given)
   let item = params[1].typ.skipTypes({tyGenericInst, tyAlias, tyVar, tySink}).elementType
-  if item.skipTypes({tyGenericInst, tyAlias, tyDistinct}).kind in {tyArray, tyTuple, tyObject}:
+  var given = ""   # (a `cmp` given: a C function of it, by pointers)
+  for i in 2 ..< params.len:
+    if params[i].typ.skipTypes(abstractVar).kind == tyProc:
+      # (`sort(a, cmp, order)` and `sorted`: of a proc that is no closure
+      # and raises nothing, of items of any type, which the sort moves)
+      if i != 2 or n.len != 4 or s.name.s notin ["sort", "sorted"]: return
+      var c = n[2]
+      while c.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and c.len == 2: c = c[1]
+      if c.kind == nkClosure and c.len == 2 and c[1].kind == nkNilLit: c = c[0]
+      if c.kind != nkSym or c.sym.kind notin {skProc, skFunc} or
+          c.sym.typ.callConv == ccClosure or sfImportc in c.sym.flags or
+          c.sym.typ.n.len != 3 or isPy(c.sym.typ.n[1].typ):
+        return
+      if c.sym.id in e.run.fallible:
+        e.fail(n, "`" & s.name.s & "` by `" & c.sym.name.s & "`, which may raise, is not done yet")
+      let fn = e.procName(c.sym)
+      let ict = e.cType(item, n)
+      given = "__ntc_cmpby_" & mangle(fn)
+      if "cmp " & given notin e.helpers:
+        e.helpers.incl "cmp " & given
+        e.protos.add "static int " & given & "(const void *a, const void *b);"
+        e.bodies.add "static int " & given & "(const void *a, const void *b) {\n" &
+          "  Py_ssize_t c = (Py_ssize_t)" & fn & "(*(const " & ict & " *)a, *(const " & ict &
+          " *)b);\n  return (c > 0) - (c < 0);\n}"
+  if given.len == 0 and
+      item.skipTypes({tyGenericInst, tyAlias, tyDistinct}).kind in {tyArray, tyTuple, tyObject}:
     return
   let o = e.oaOf(n[1])
   let ct = e.cType(item, n)
@@ -2734,17 +2767,17 @@ proc algoCall(e: var Emitter; n: PNode; s: PSym): (bool, string) =
     "&" & k
   case s.name.s
   of "sort":
-    if n.len != 3: return
-    e.chk("__ntc_csort(" & o & ".p, " & o & ".len, " & sz & ", " & e.cmpFunc(item, n) & ", " &
-      e.order(n[2]) & ") < 0", n)
+    if n.len != (if given.len > 0: 4 else: 3): return
+    e.chk("__ntc_csort(" & o & ".p, " & o & ".len, " & sz & ", " &
+      (if given.len > 0: given else: e.cmpFunc(item, n)) & ", " & e.order(n[^1]) & ") < 0", n)
     return (true, "")
   of "sorted":
-    if n.len != 3 or not isCSeq(n.typ): return
+    if n.len != (if given.len > 0: 4 else: 3) or not isCSeq(n.typ): return
     let r = e.seqVar
     e.chk("__ntc_seq_of(&" & r & ", " & o & ".p, " & o & ".len, 0, " & o & ".len, " &
       e.itemSize(n.typ, n) & ") < 0", n)
-    e.chk("__ntc_csort(__NTC_OAP(" & r & "), " & r & ".len, " & sz & ", " & e.cmpFunc(item, n) &
-      ", " & e.order(n[2]) & ") < 0", n)
+    e.chk("__ntc_csort(__NTC_OAP(" & r & "), " & r & ".len, " & sz & ", " &
+      (if given.len > 0: given else: e.cmpFunc(item, n)) & ", " & e.order(n[^1]) & ") < 0", n)
     return (true, r)
   of "isSorted":
     if n.len != 3: return
@@ -3330,6 +3363,17 @@ proc magicCall(e: var Emitter; n: PNode; m: TMagic): string =
     for it in names: strs.add(if it.len == 0: "NULL" else: e.konst('s', it))
     e.objTmp("__ntc_enum_str((long long)(" & e.expr(n[1]) & ") - " & $first &
       "LL, (PyObject *const[]){" & strs.join(", ") & "}, " & $count & ")", n)
+  of mNew:
+    # (`new(x)` of Nim's `ref` of an object that is no class: a box of the
+    # runtime's, an object Python counts, which frees what it holds)
+    var x = n[1]
+    while x.kind in {nkHiddenAddr, nkAddr} and x.len == 1: x = x[0]
+    let t = x.typ.skipTypes({tyVar})
+    if n.len != 2 or not e.refBoxed(t):
+      e.fail(n, "`new` of `" & typeToString(t) & "` is not done yet")
+    let item = t.skipTypes(abstractInst + {tyAlias}).elementType
+    e.setObj(e.exprRaw(x), e.objTmp("__ntc_ref_new(&" & e.elemOps(item, n) & ")", n))
+    ""
   of mMove:
     # (`move(x)`: a seq's or a string's items taken, `x` left empty; of
     # another, its value, which `x` keeps, a copy)
@@ -5860,6 +5904,10 @@ proc exprRaw(e: var Emitter; n: PNode): string =
     elif n.typ != nil and n.typ.skipTypes(abstractVar + {tyGenericInst, tyAlias}).kind ==
         tyUncheckedArray:
       e.expr(n[0])   # (`p[]` of a `ptr UncheckedArray[T]`, C's `T *`: the pointer)
+    elif e.refBoxed(n[0].typ):
+      # (Nim's `ref` of an object that is no class, `TableRef`: what its
+      # box holds, see `mNew`)
+      "(*__NTC_REF(" & e.cType(n.typ, n) & ", " & e.expr(n[0]) & "))"
     else: "(*" & e.expr(n[0]) & ")"
   of nkTupleConstr:
     var items: seq[string]
@@ -9282,6 +9330,8 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
   let cls = e.methodClass(s)   # (a method's `self` is the one it is called on)
   let (stat, classMethod) = e.staticOf(s)
   let (pyStat, pyClassMethod) = e.pyStaticOf(s)
+  if e.refBoxed(t.returnType):
+    e.fail(s.ast, "a `" & typeToString(t.returnType) & "` for Python is not done yet")
   for i in 1 ..< t.n.len:
     let p = t.n[i].sym
     let v = "__ntc_v" & $i
@@ -9333,6 +9383,9 @@ proc emitWrapper(e: var Emitter; s: PSym; register = true) =
     let hasDefault = p.ast != nil and p.ast.kind != nkEmpty
     required.add(if hasDefault: "0" else: "1")
     var c: string
+    if e.refBoxed(p.typ):
+      # (Nim's `ref`, a box of the runtime's: no object Python can make)
+      e.fail(t.n[i], "a `" & typeToString(p.typ) & "` from Python is not done yet")
     if isPy(p.typ):
       # (the caller's reference, checked as Cython checks it)
       let (tp, exact) = e.typeTest(p.typ)

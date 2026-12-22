@@ -2,7 +2,7 @@
 ## sets, compiled from their Nim, no dict and no set of Python's. What
 ## each proc gives is what a native Nim program gives of the same code,
 ## in the same order (see nimtables_check.py).
-import std/[tables, sets, hashes, strutils]
+import std/[tables, sets, hashes, strutils, algorithm]
 
 
 proc words(n: int): seq[string] =
@@ -156,3 +156,51 @@ proc keep*(self: Store; k: string; o: PyObject) {.def.} = self.objs[k] = o
 proc kept*(self: Store; k: string): PyObject {.def.} = self.objs[k]
 proc size*(self: Store): int {.def.} = self.t.len + self.objs.len + self.names.len
 proc drop*(self: Store; k: string) {.def.} = self.objs.del k
+
+# `TableRef`, Nim's `ref` of a table: a box of the runtime's, which Python
+# counts; two names of one are one table.
+
+proc fill(t: TableRef[string, int]; n: int) =
+  for i in 0 ..< n: t["k" & $i] = i
+
+proc refs*(n: int): seq[string] {.def.} =
+  let t = newTable[string, int]()
+  fill(t, n)
+  let u = t   # (the same table)
+  u["extra"] = -1
+  result.add $t.len & $u.len & $("extra" in t) & $t["k1"] & $t.getOrDefault("zz", 7)
+  t.del("k0")
+  for k, v in t: result.add k & "=" & $v
+  result.add $(t == u) & $t.hasKey("k0")
+  var o = newOrderedTable[int, string]()
+  o[3] = "c"; o[1] = "a"
+  for k, v in o: result.add $k & v
+  let c = newCountTable[char]()
+  c.inc 'x'; c.inc 'x'; c.inc 'y'
+  result.add $c['x'] & $c.len
+  let w = {"a": 1, "b": 2}.newTable
+  result.add $w.len & $w["b"]
+  result.add $t
+
+# `sort` of a `CountTable`: Nim's merge sort of its slots, by their counts.
+proc sorts*(n: int): seq[string] {.def.} =
+  var c = toCountTable("abracadabra the cat sat")
+  c.sort()
+  for k, v in c: result.add $k & $v
+  c.sort(SortOrder.Ascending)
+  for k, v in c: result.add $k & $v
+  result.add $c.largest.key & $c.largest.val & $c.smallest.key & $c.smallest.val
+  let r = newCountTable("mississippi")
+  r.sort()
+  for k, v in r: result.add $k & $v
+
+# A class's `TableRef`s: references of its own, which the collector sees.
+type Counted* = ref object of RootObj
+  t: TableRef[string, PyObject]
+  u: CountTableRef[string]
+proc newCounted*(): Counted {.def.} = Counted(t: newTable[string, PyObject](), u: newCountTable[string]())
+proc tally*(self: Counted; k: string; o: PyObject): int {.def.} =
+  self.t[k] = o
+  self.u.inc k
+  self.u[k] + self.t.len
+proc isSet*(self: Counted): bool {.def.} = not self.t.isNil

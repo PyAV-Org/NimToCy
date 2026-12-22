@@ -335,3 +335,63 @@ o.store = s   # (a cycle through the table, which the collector sees)
 del o, s
 gc.collect()
 assert w() is None
+
+# `TableRef` and a `CountTable`'s `sort`: native Nim's, again
+more = json.loads(r"""
+{
+"refs": [
+"77true17",
+"k5=5",
+"k3=3",
+"extra=-1",
+"k2=2",
+"k1=1",
+"k4=4",
+"truefalse",
+"3c",
+"1a",
+"22",
+"22",
+"{\"k5\": 5, \"k3\": 3, \"extra\": -1, \"k2\": 2, \"k1\": 1, \"k4\": 4}"
+],
+"sorts": [
+"a7",
+" 3",
+"t3",
+"r2",
+"c2",
+"b2",
+"d1",
+"s1",
+"h1",
+"e1",
+"d1",
+"s1",
+"h1",
+"e1",
+"r2",
+"c2",
+"b2",
+" 3",
+"t3",
+"a7",
+"a7d1",
+"i4",
+"s4",
+"p2",
+"m1"
+]
+}
+""")
+assert m.refs(6) == more["refs"], m.refs(6)
+assert m.sorts(9) == more["sorts"], m.sorts(9)
+
+# a class's `TableRef`s
+c = m.newCounted()
+o = O(); w = weakref.ref(o); r = sys.getrefcount(o)
+assert (c.tally("a", o), c.tally("a", o), c.tally("b", o)) == (2, 3, 3)
+assert sys.getrefcount(o) - r == 2 and c.isSet()
+o.c = c
+del o, c
+gc.collect()
+assert w() is None
