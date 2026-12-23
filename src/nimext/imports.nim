@@ -39,26 +39,6 @@ proc moduleImports*(): Imports =
   ## import statements that names a `.nim` module, and that module's file.
   sites
 
-proc identText(n: PNode): string =
-  case n.kind
-  of nkIdent: result = n.ident.s
-  of nkAccQuoted:
-    for c in n: result.add identText(c)
-  of nkPostfix: result = identText(n[1])
-  else: discard
-
-proc modulePath(n: PNode): seq[string] =
-  case n.kind
-  of nkIdent, nkAccQuoted: @[identText(n)]
-  of nkStrLit..nkTripleStrLit: n.strVal.split('/')
-  of nkInfix:
-    if identText(n[0]) == "/": modulePath(n[1]) & modulePath(n[2]) else: @[]
-  of nkDotExpr: modulePath(n[0]) & modulePath(n[1])
-  else: @[]
-
-proc unaliased(n: PNode): PNode =
-  if n.kind == nkInfix and identText(n[0]) == "as": n[1] else: n
-
 proc findModule(s: Scan; dir: string; path: seq[string]): string =
   ## The `.nim` file of a module the project has, or "".
   if path.len == 0 or path[0] in ["std", "nimext", "py"] or
@@ -66,7 +46,7 @@ proc findModule(s: Scan; dir: string; path: seq[string]): string =
     return ""
   let rel = path.join($DirSep) & ".nim"
   for d in @[dir] & s.paths:
-    if fileExists(d / rel): return absolutePath(d / rel)
+    if fileExists(d / rel): return normalizedPath(absolutePath(d / rel))
 
 var targetOS* = ""
   ## The system the C is for, as Nim's `--os` names it (`windows`,
@@ -103,22 +83,22 @@ proc decide(s: Scan; n: PNode): int =
   of nkPar:
     if n.len == 1: s.decide(n[0]) else: -1
   of nkCall, nkCommand:
-    if n.len == 2 and identText(n[0]) == "defined":
-      let name = identText(n[1])
+    if n.len == 2 and importIdent(n[0]) == "defined":
+      let name = importIdent(n[1])
       if name.len == 0: -1
       elif s.defines.anyIt(it.split('=', 1)[0].normalize == name.normalize) or
           hostDefined(name): 1
       else: 0
     else: -1
   of nkPrefix:
-    if identText(n[0]) == "not":
+    if importIdent(n[0]) == "not":
       let v = s.decide(n[1])
       if v < 0: -1 else: 1 - v
     else: -1
   of nkInfix:
     let a = s.decide(n[1])
     let b = s.decide(n[2])
-    case identText(n[0])
+    case importIdent(n[0])
     of "and":
       if a == 0 or b == 0: 0 elif a == 1 and b == 1: 1 else: -1
     of "or":
@@ -153,18 +133,19 @@ proc walk(s: Scan; me, dir: string; n: PNode) =
         s.walk(me, dir, branch[^1])
   of nkImportStmt:
     for it in n:
-      if it.kind == nkInfix and identText(it[0]) == "/" and
+      if it.kind == nkInfix and importIdent(it[0]) == "/" and
           it[2].kind == nkBracket:
         # `import pkg/[a, b]`: each of them
-        let base = modulePath(it[1])
-        for m in it[2]: s.note(me, m, dir, base & modulePath(unaliased(m)))
+        let base = importPath(it[1])
+        for m in it[2]: s.note(me, m, dir, base & importPath(importUnaliased(m)))
       elif it.kind != nkImportExceptStmt:
-        s.note(me, it, dir, modulePath(unaliased(it)))
-  of nkFromStmt:
-    s.note(me, n, dir, modulePath(unaliased(n[0])))
+        s.note(me, it, dir, importPath(importUnaliased(it)))
+  of nkFromStmt, nkImportExceptStmt:
+    # (`from a import b`, `import a except b`)
+    s.note(me, n, dir, importPath(importUnaliased(n[0])))
   of nkIncludeStmt:
     for it in n:
-      let file = s.findModule(dir, modulePath(it))
+      let file = s.findModule(dir, importPath(it))
       if file.len == 0: continue
       if file notin included: included.add file
       if file notin loaded: loaded.add file

@@ -2505,8 +2505,84 @@ proc containerTypes(mods: seq[Module]): HashSet[string] =
           result.incl kind & "[" & name & "]"
           k = line.find(kind & "[", b)
 
+proc cycleImport(n: PNode; file, root: string; members: seq[string];
+                 sites: seq[(int, string)]): tuple[text: string; changed: bool] =
+  ## An import or include statement of `file`, a module of an import
+  ## cycle, as the cycle's one file has it: that file is not in `file`'s
+  ## folder, so a module of the project is named by the path of its copy,
+  ## and another member, which is the file itself, is left out. `text` is
+  ## "" where nothing is left; `changed` is false of a statement that
+  ## names neither.
+  let dir = file.parentDir
+  var changed = false
+  proc target(path: seq[string]; line: int): string =
+    ## The project's file a path names, as the scan of `file` found it.
+    if path.len == 0 or path[0] in ["std", "nimext", "py"] or
+        path == @["cython"]:
+      return ""
+    let beside = normalizedPath(dir / (path.join($DirSep) & ".nim"))
+    for (_, t) in sites:
+      if t == beside: return t
+    # (else one of a search path)
+    let tail = DirSep & path.filterIt(it notin [".", ".."]).join($DirSep) & ".nim"
+    for (at, t) in sites:
+      if at == line and t.endsWith(tail): return t
+    for (_, t) in sites:
+      if t.endsWith(tail): return t
+  proc module(m: PNode; path: seq[string]; whole: string): string =
+    ## The module `m` as the cycle's file names it, or "" of a member.
+    let t = target(path, lineOf(m))
+    if t.len == 0: return whole
+    changed = true
+    if t in members: return ""
+    mirrored(root, t).changeFileExt("").escape
+  proc item(it: PNode): seq[string] =
+    let m = importUnaliased(it)
+    if m.kind == nkInfix and importIdent(m[0]) == "/" and m[2].kind == nkBracket:
+      # (`dir/[a, b]`: each of them)
+      for sub in m[2]:
+        let inner = importUnaliased(sub)
+        var text = module(inner, importPath(m[1]) & importPath(inner),
+          renderTree(m[1]) & "/" & renderTree(inner))
+        if text.len == 0: continue
+        if inner != sub: text.add " as " & renderTree(sub[2])
+        result.add text
+      return
+    var text = module(m, importPath(m), renderTree(m))
+    if text.len == 0: return
+    if m != it: text.add " as " & renderTree(it[2])
+    result.add text
+  case n.kind
+  of nkImportStmt:
+    var parts: seq[string]
+    for it in n: parts.add item(it)
+    if parts.len > 0: result.text = "import " & parts.join(", ")
+  of nkImportExceptStmt, nkFromStmt:
+    let head = item(n[0])
+    if head.len > 0:
+      var names: seq[string]
+      for i in 1 ..< n.len: names.add renderTree(n[i])
+      result.text =
+        if n.kind == nkFromStmt: "from " & head[0] & " import " & names.join(", ")
+        else: "import " & head[0] & " except " & names.join(", ")
+  of nkIncludeStmt:
+    var parts: seq[string]
+    for it in n:
+      let path = importPath(it)
+      let beside = if path.len == 0: ""
+                   else: normalizedPath(dir / (path.join($DirSep) & ".nim"))
+      if beside.len > 0 and fileExists(beside):
+        changed = true
+        parts.add mirrored(root, beside).changeFileExt("").escape
+      else:
+        parts.add renderTree(it)
+    result.text = "include " & parts.join(", ")
+  else: discard
+  result.changed = changed
+
 proc layOut(members: seq[Module]; imports: Imports;
-            origins: var seq[Origin]; wanted: HashSet[string]): string =
+            origins: var seq[Origin]; wanted: HashSet[string];
+            root: string): string =
   ## The module the checker reads for `members`: one file, or the files of
   ## an import cycle. In this order: their imports, their types in one type
   ## section (so that they can name each other in any order), the values of
@@ -2568,7 +2644,28 @@ proc layOut(members: seq[Module]; imports: Imports;
   for index in 0 ..< members.len:
     let m = members[index]
     let file = m.file
-    let lines = m.lines
+    var lines = m.lines
+    if members.len > 1:
+      # (an import below a `when` of a module of a cycle: see `cycleImport`)
+      proc nested(n: PNode) =
+        if n.kind in {nkImportStmt, nkFromStmt, nkImportExceptStmt, nkIncludeStmt}:
+          let (text, changed) = cycleImport(n, file, root, files,
+                                            imports.getOrDefault(file))
+          if not changed: return
+          var last = lineOf(n)
+          proc reach(x: PNode) =
+            last = max(last, lineOf(x))
+            for c in x: reach(c)
+          reach(n)
+          let first = lineOf(n)
+          let line = lines[first - 1]
+          lines[first - 1] = line[0 ..< line.len - line.strip(trailing = false).len] &
+            (if text.len > 0: text else: "discard")
+          for l in first + 1 .. last: lines[l - 1] = ""
+        elif n.kind in {nkWhenStmt, nkElifBranch, nkElse, nkStmtList}:
+          for c in n: nested(c)
+      for n in m.tree:
+        if n.kind == nkWhenStmt: nested(n)
     var inside: HashSet[int]
     for (line, target) in imports.getOrDefault(file):
       if target in files and target != file: inside.incl line
@@ -2721,7 +2818,13 @@ proc layOut(members: seq[Module]; imports: Imports;
       case n.kind
       of nkImportStmt, nkFromStmt, nkImportExceptStmt, nkIncludeStmt:
         # A member's import of another is the module itself.
-        if first notin inside: put(head, first, last)
+        let (text, changed) =
+          if members.len > 1: cycleImport(n, file, root, files, imports.getOrDefault(file))
+          else: ("", false)
+        if changed:
+          if text.len > 0 and first notin m.drop:
+            head.add (text, (file, first, 0, 0))
+        elif first notin inside: put(head, first, last)
       of nkExportStmt:
         # (What a member declares is the module's own, not to re-export.)
         var own = false
@@ -2899,7 +3002,7 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
     let path = root / ("nimext_cycle" & $c & ".nim")
     var where: seq[Origin]
     createDir(root)
-    writeFile(path, layOut(members.mapIt(mods[all.find(it)]), imports, where, wanted))
+    writeFile(path, layOut(members.mapIt(mods[all.find(it)]), imports, where, wanted, root))
     origins[path] = where
     for f in members: merged[f] = path
   for i, f in all:
@@ -2911,7 +3014,7 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
       origins[copy] = @[(f, 1, 0, 0), (f, 1, 0, 0), (f, 1, 0, 0)]
       continue
     var where: seq[Origin]
-    writeFile(copy, layOut(@[mods[i]], imports, where, wanted))
+    writeFile(copy, layOut(@[mods[i]], imports, where, wanted, root))
     origins[copy] = where
   var umbrella = ""
   for i, f in inputs:
