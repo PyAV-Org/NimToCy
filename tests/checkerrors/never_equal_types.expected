@@ -1,6 +1,6 @@
 never_equal_types.nim(12, 13) Error: type mismatch: a `str` is never equal to a number
 never_equal_types.nim(13, 13) Error: type mismatch: a number is never equal to a `str`
 never_equal_types.nim(14, 13) Error: type mismatch: a `str` is never equal to another of Python's builtin types
-never_equal_types.nim(15, 13) Error: type mismatch: comparison of an integer and a `bool`
-never_equal_types.nim(16, 13) Error: type mismatch: comparison of an integer and a `bool`
-never_equal_types.nim(17, 13) Error: type mismatch: a `bool` is never equal to a `str`
+never_equal_types.nim(15, 13) Error: type mismatch: comparison of two enums of different types
+never_equal_types.nim(16, 13) Error: type mismatch: comparison of two enums of different types
+never_equal_types.nim(17, 13) Error: type mismatch: comparison of a pointer and an integer; a pointer compares with `nil`

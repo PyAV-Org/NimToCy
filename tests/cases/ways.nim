@@ -12,7 +12,7 @@ proc size(self: Item): cint {.def, property.} =
   self.count
 
 proc label(self: Item): PyStr {.def, property.} =
-  if self.count: "some" else: "none"
+  if self.count != 0: "some" else: "none"
 
 proc grown(self: Item; by: cint): cint {.def.} =
   self.count + by

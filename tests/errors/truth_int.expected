@@ -1,0 +1,1 @@
+truth_int.nim(5, 6) Error: type mismatch: got 'cint' for 'x' but expected 'bool'

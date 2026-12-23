@@ -196,7 +196,6 @@ proc `<=`*(a: bool; b: SomeInteger): bool {.error: "type mismatch: comparison of
 proc `==`*(a: PyObject; b: bool): bool {.capi: "__ntc_cmp_bool(#1, #2, Py_EQ)".} = discard
 proc `==`*(a: bool; b: PyObject): bool {.capi: "__ntc_cmp_bool(#1, #2, Py_EQ)".} = discard
 proc `==`*(a: SomeInteger | SomeFloat; b: PyObject): bool {.capi: "__ntc_cmp_bool(#1, #2, Py_EQ)".} = discard
-  ## (else Nim takes `a` for a `bool`, by `cToBool`)
 proc `<`*(a: SomeInteger | SomeFloat; b: PyObject): bool {.capi: "__ntc_cmp_bool(#1, #2, Py_LT)".} = discard
 proc `<=`*(a: SomeInteger | SomeFloat; b: PyObject): bool {.capi: "__ntc_cmp_bool(#1, #2, Py_LE)".} = discard
 proc `==`*[T: enum](a: T; b: bool): bool {.error: "type mismatch: comparison of an integer and a `bool`".}
@@ -262,6 +261,8 @@ proc `==`*(a: PyStr; b: bool): bool {.error: "type mismatch: a `str` is never eq
 proc `==`*(a: bool; b: PyStr): bool {.error: "type mismatch: a `bool` is never equal to a `str`".}
 proc `==`*[T: PyInt | PyFloat | PyBool | PyBytes | PyList | PyDict | PySet | PyTuple](a: PyStr; b: T): bool {.error: "type mismatch: a `str` is never equal to another of Python's builtin types".}
 proc `==`*[T: PyInt | PyFloat | PyBool | PyBytes | PyList | PyDict | PySet | PyTuple](a: T; b: PyStr): bool {.error: "type mismatch: a `str` is never equal to another of Python's builtin types".}
+# (two enums of unlike types, which `cEnumToInt` would compare as integers)
+proc `==`*[A: enum; B: enum and not A](a: A; b: B): bool {.error: "type mismatch: comparison of two enums of different types".}
 proc `==`*[T: enum](a: T; b: PyStr): bool {.error: "type mismatch: an enum's value is never equal to a `str`".}
 proc `==`*[T: enum](a: PyStr; b: T): bool {.error: "type mismatch: a `str` is never equal to an enum's value".}
 # One of C's enums compared with a Python object: Python's comparison, of
@@ -840,9 +841,6 @@ converter bytesToUchars*(x: PyBytes): ptr uint8 = discard
 converter strToChars*(x: string): ptr cchar = discard
 converter litBytes*(x: string{lit}): PyBytes = discard
   ## A string literal where bytes are expected: its bytes, a constant.
-converter strTruth*(x: string): bool = discard   ## `if name:`
-converter ptrTruth*[T](x: ptr T): bool = discard
-converter floatTruth*(x: SomeFloat): bool = discard
 # An enum compared with an integer, as C compares them (not as objects:
 # a callback C makes without the GIL compares this way)
 template `==`*[E: enum](a: E; b: SomeInteger): bool = ord(a) == b
@@ -869,7 +867,6 @@ template hash*[N, T](x: array[N, T]): untyped =
   ## make it `hash(ptr T)`'s too.
   mixin hash
   hash(toOpenArray(x, low(x), high(x)))
-converter ptrTruth*(x: pointer): bool = discard
 # `p <= q` of two pointers: C's, by address. (To Nim alone each could as
 # well be read for its truth, and the comparison be of two `bool`s.)
 # (Nim has `<` of them, and no `<=`.)
@@ -1070,7 +1067,6 @@ proc `[]`*[T; U, V](a: UncheckedArray[T];
   ## pointer before it looks here)
 proc `[]=`*[T; U, V](a: UncheckedArray[T]; s: HSlice[U, V];
                      value: auto) = discard
-converter enumTruth*[T: enum](x: T): bool = discard
 converter enumPyBool*[T: enum](x: T): PyBool = discard   ## `bool(flags)`
   ## C's enum as a condition: `if flags and AV_FLAG:`
 
@@ -1595,7 +1591,6 @@ proc from_number*(cls: PyClassOf[PyStdDecimal]; number: auto): PyStdDecimal = di
 # (Not between the integer types, which C and Cython convert freely:
 # converters for those make Nim's own `int64 < int32` ambiguous.)
 
-converter cToBool*(x: SomeInteger): bool = discard   ## nonzero is true
 converter cEnumToInt*(x: enum): cint = discard        ## an enum is an `int`
 
 proc `[]`*[T: not (UncheckedArray | array | seq | string | cstring | tuple)](

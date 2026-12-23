@@ -21,7 +21,7 @@ type PySendResult {.importc: "PySendResult", header: "Python.h".} = enum
 
 proc lowBit*(x: cint): bool {.def.} =
   ## `and` of an integer and one of C's enums: C's bits
-  if x and PYGEN_NEXT:
+  if (x and PYGEN_NEXT) != 0:
     return true
   false
 

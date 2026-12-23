@@ -360,9 +360,10 @@ proc xrBitwise(n: PNode): bool =
     {tyInt .. tyInt64, tyUInt .. tyUInt64}
 
 proc xrCond(e: var Emitter; n: PNode) =
-  ## As in Nim, a condition is a `bool`: a C pointer or a class instance is
-  ## not one, and is tested against `nil`. (A Python value keeps Python's
-  ## truthiness, which prelude.nim's `toBool` stands for.)
+  ## As in Nim, a condition is a `bool`: a class instance is not one, and
+  ## is tested against `nil`. (What is Nim's or C's is Nim's own error; a
+  ## Python value keeps Python's truthiness, which prelude.nim's `toBool`
+  ## stands for.)
   let c = xrBare(n)
   let s = xrCallee(c)
   if s != nil and s.name.s == "not" and c.len == 2:
@@ -373,11 +374,6 @@ proc xrCond(e: var Emitter; n: PNode) =
     e.xrCond(c[2])
     return
   if c.typ == nil or e.xrLine(c.info).len == 0: return
-  let t = c.typ.skipTypes(abstractInst + {tyAlias})
-  if t.kind in {tyPtr, tyPointer, tyCstring}:
-    e.report(c, "a pointer is not a bool, as in Nim; test it with `== nil` " &
-      "or `!= nil`")
-    return
   let cls = e.classOfType(c.typ)
   if cls == nil: return
   var msg = "an instance of " & cls.name & " is not a bool, as in Nim; " &
@@ -537,34 +533,6 @@ proc xrWalk(e: var Emitter; n: PNode) =
   else: discard
   for i in 0 ..< n.safeLen: e.xrWalk(n[i])
 
-proc xrWhens(e: var Emitter; n: PNode) =
-  ## A `when` condition that is no `bool`, which prelude.nim's converters would
-  ## make one Nim evaluates as false (`when Limit + 1:`): a number's or
-  ## string's literal, arithmetic, or one of the module's constants of
-  ## another type. (What else it is, the source alone does not tell.)
-  if n == nil: return
-  if n.kind == nkWhenStmt:
-    for br in n:
-      if br.kind notin {nkElifBranch, nkElifExpr}: continue
-      var c = br[0]
-      while c.kind == nkPar and c.len == 1: c = c[0]
-      var bad = false
-      case c.kind
-      of nkCharLit .. nkFloat128Lit, nkStrLit .. nkTripleStrLit: bad = true
-      of nkInfix:
-        bad = c[0].kind == nkIdent and c[0].ident.s in ["+", "-", "*", "/",
-          "div", "mod", "shl", "shr", "&", "..", "..<"]
-      of nkIdent:
-        for s in e.symbols:
-          if s.kind == skConst and s.typ != nil and
-              cmpIgnoreStyle(s.name.s, c.ident.s) == 0:
-            let t = s.typ.skipTypes(abstractRange + {tyGenericInst, tyAlias})
-            bad = t.kind != tyBool
-            break
-      else: discard
-      if bad: e.report(c, "a `when` condition must be a bool")
-  for i in 0 ..< n.safeLen: e.xrWhens(n[i])
-
 proc checkExprRules(e: var Emitter) =
   xrAnyValued.clear()
   for s in e.symbols:
@@ -582,6 +550,3 @@ proc checkExprRules(e: var Emitter) =
     xrProc = s
     e.xrWalk(s.ast[bodyPos])
   xrProc = nil
-  let text = e.sourceLines.getOrDefault(e.ownFile)
-  if text.len > 0:
-    e.xrWhens(parseString(text.join("\n"), newIdentCache(), e.conf, e.ownFile))

@@ -74,8 +74,8 @@ proc spread(d: PyDict; n: csize_t; word: PyStr): PyTuple {.def.} =
   return (size, kind, count, name, order, initial, started)
 
 proc flagged(flags: Flags): PyBool {.def.} =
-  ## C's enum is a condition.
-  if flags and GAP_B:
+  ## C's enum is no condition, as in Nim: its bits are compared.
+  if cint(flags and GAP_B) != 0:
     return true
   return PyBool(flags and GAP_A)
 
