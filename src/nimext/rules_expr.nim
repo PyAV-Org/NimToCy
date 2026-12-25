@@ -461,12 +461,7 @@ proc xrBlock(e: var Emitter; n: PNode) =
       e.report(at, "`{for ...}` is not Nim: write the loop, " &
         "`var d = PyDict()` and then `for x in ys: d[k] = v` (or " &
         "`var s = PySet()` and `s.incl e`), which becomes a comprehension")
-    else:
-      e.report(at, "`(for ...)` is not Nim: write the loop that fills a " &
-        "list, `var xs = PyList()` and then `for x in ys: xs.add f(x)`; " &
-        "given only to `tuple`, `sum`, `min`, `max`, `sorted` or " &
-        "`sep.join` in the next statement, it becomes a generator " &
-        "expression there")
+    else: discard
     return
   if not e.xrText(n).startsWith("block"): return
   let label = if n[0].kind == nkSym: n[0].sym else: nil

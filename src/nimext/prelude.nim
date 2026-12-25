@@ -598,8 +598,7 @@ proc pyNimOnly*[T](t: typedesc[T]): bool {.compileTime.} =
 macro `@~`*(lit: untyped): untyped =
   ## A Python literal. The checker writes `@~` before each `[...]`, `{...}`
   ## and comprehension: `[for x in xs: e]`, `{for k, v in d: {k: v}}`,
-  ## `(for x in xs: e)`, and before a `{.def.}` proc's `let t = (a, b)`,
-  ## a `PyTuple`. A list of like C values stays Nim's own array, and
+  ## and before a `{.def.}` proc's `let t = (a, b)`, a `PyTuple`. A list of like C values stays Nim's own array, and
   ## of like Python values it is a `PyListOf` them; of unlike values it is
   ## a `PyList`. A set that is not Nim's own is a `PySet`. A list or a dict
   ## of what holds a Nim object stays Nim's own too: see `pyNimOnly`.
@@ -629,7 +628,6 @@ macro `@~`*(lit: untyped): untyped =
     if lit.kind == nnkBracket: bindSym"PyList"
     elif kind == nnkTableConstr: bindSym"PyDict"
     elif kind == nnkTupleConstr: bindSym"PyTuple"
-    elif kind != nnkCurly: bindSym"PyObject"
     elif comp and isTable(lit[0]): bindSym"PyDict"
     else: bindSym"PySet"
   var python: NimNode

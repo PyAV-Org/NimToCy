@@ -1619,7 +1619,8 @@ proc valueEdits(m: Module; classes, finals: HashSet[string]): seq[Edit] =
       if not inType: literal(n)
       for c in n: walk(c, inType)
     of nkStmtListExpr:
-      if not inType and n.len == 1 and n[0].kind == nkForStmt: literal(n)
+      # (`(for x in xs: f(x))` is Nim's: a loop in parentheses, no
+      # generator of Python's)
       if not inType and n.len == 1 and
           n[0].kind in {nkIfExpr, nkIfStmt} and n[0].len > 1 and
           textAt(n, "("):

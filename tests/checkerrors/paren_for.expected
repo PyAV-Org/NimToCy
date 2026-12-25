@@ -1,0 +1,1 @@
+paren_for.nim(3, 63) Error: expression 'x' is of type 'PyDyn' and has to be used (or discarded)

@@ -432,3 +432,19 @@ proc pickedColor*(n: int; extra: bool): bool {.def.} =
 proc sizedIf*(extra: bool): int {.def.} =
   let xs = (if extra: @[1, 2] else: @[])
   xs.len
+
+# A loop in parentheses, `(for x in xs: f(x))`: Nim's statement, no
+# generator expression of Python's.
+proc parenLoop*(n: int): int {.def.} =
+  (for i in 0 ..< n: result += i)
+
+proc parenBlock*(xs: seq[int]): bool {.def.} =
+  (block: (var bare = true; (for x in xs:
+    if x > 2: bare = false); bare))
+
+proc parenCount*(k: int): int {.def.} =
+  7 + (block: (var xs: seq[string]; (for i in 0 ..< k: xs.add "it" & $i); xs.len))
+
+proc parenObjects*(xs: PyObject): PyObject {.def.} =
+  result = []
+  (for x in xs: result.append(x))

@@ -101,3 +101,8 @@ assert [m.pickedColor(0, False), m.pickedColor(1, False), m.pickedColor(1, True)
         m.pickedColor(2, True)] == [True, False, True, False]
 assert m.sizedIf(True) == 2 and m.sizedIf(False) == 0
 print("seqs: an empty branch of an `if` checked")
+assert m.parenLoop(5) == 10 and m.parenLoop(0) == 0
+assert m.parenBlock([1, 2]) and not m.parenBlock([1, 5])
+assert m.parenCount(3) == 10 and m.parenCount(0) == 7
+assert m.parenObjects((1, "a")) == [1, "a"]
+print("seqs: loops in parentheses checked")
