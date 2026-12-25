@@ -7720,16 +7720,23 @@ proc forStmt(e: var Emitter; n: PNode) =
     var vars: seq[PSym]
     for i in 0 ..< n.len - 2:
       if n[i].kind == nkSym: vars.add n[i].sym
-    if vars.len >= 2 and vars.len == n.len - 2 and call.kind in nkCallKinds and
-        call.len == 2 and call[0].kind == nkSym and call[0].sym.name.s == "items" and
+    # (`for (a, b) in xs`, one tuple of names: as `for a, b in xs`)
+    var flat = vars
+    if n.len == 3 and n[0].kind == nkVarTuple:
+      for i in 0 ..< n[0].len - 1:
+        if n[0][i].kind == nkSym: flat.add n[0][i].sym
+      if flat.len != n[0].len - 1: flat.setLen 0
+    if flat.len >= 2 and (vars.len == n.len - 2 or vars.len == 0) and
+        call.kind in nkCallKinds and
+        call.len == 2 and call[0].kind == nkSym and call[0].sym.name.s in ["items", "mitems"] and
         (fromSystem(call[0].sym) or e.fromLibrary(call[0].sym)) and call.typ != nil and
         not isPy(call[1].typ) and
         (let tt = call.typ.skipTypes({tyLent, tyVar, tyGenericInst, tyAlias});
-         tt.kind == tyTuple and tt.kidsLen == vars.len):
+         tt.kind == tyTuple and tt.kidsLen == flat.len):
       # (`for a, b in xs.items` of tuples: each item, its fields named)
-      let tv = newSym(skForVar, vars[0].name, unpackIds, vars[0].owner, n.info)
+      let tv = newSym(skForVar, flat[0].name, unpackIds, flat[0].owner, n.info)
       tv.typ = call.typ
-      e.fn.unpacked[tv.id] = vars
+      e.fn.unpacked[tv.id] = flat
       e.forStmt(newTreeI(nkForStmt, n.info, newSymNode(tv), call, n[^1]))
       if tv.id in e.fn.unpacked: e.fail(n, "a `for` that unpacks a `" &
         typeToString(call[1].typ) & "`'s items is not done yet")
@@ -7805,6 +7812,32 @@ proc forStmt(e: var Emitter; n: PNode) =
       var pats: seq[PNode]
       for i in 0 ..< n.len - 2: pats.add n[i]
       e.pyLoopPattern(call[1], pats, n[^1], n)
+      return
+  if n.len == 4 and n[0].kind == nkSym and n[1].kind == nkVarTuple and
+      n[2].kind in nkCallKinds and n[2].len == 2 and n[2][0].kind == nkSym and
+      n[2][0].sym.name.s in ["pairs", "mpairs"] and
+      (fromPrelude(n[2][0].sym) or e.homeFile(n[2][0].sym) != e.ownFile) and
+      not isPy(n[2][1].typ) and n[2].typ != nil and
+      (let pt = n[2].typ.skipTypes({tyGenericInst, tyAlias});
+       pt.kind == tyTuple and pt.kidsLen == 2):
+    # (`for i, (a, b) in xs` of tuples: each item, its fields named)
+    var names: seq[PSym]
+    for i in 0 ..< n[1].len - 1:
+      if n[1][i].kind == nkSym: names.add n[1][i].sym
+    var it = n[2].typ.skipTypes({tyGenericInst, tyAlias})[1]
+    if it.kind != tyVar and names.len > 0 and names.anyIt(it.typ.kind == tyVar):
+      # (`mpairs`: the item itself, as each of its names is)
+      let item = it
+      it = newType(tyVar, unpackIds, names[0].owner)
+      it.rawAddSon item
+    let tt = it.skipTypes({tyLent, tyVar, tyGenericInst, tyAlias})
+    if names.len == n[1].len - 1 and tt.kind == tyTuple and tt.kidsLen == names.len:
+      let tv = newSym(skForVar, names[0].name, unpackIds, names[0].owner, n.info)
+      tv.typ = it
+      e.fn.unpacked[tv.id] = names
+      e.pairsLoop(newTreeI(nkForStmt, n.info, n[0], newSymNode(tv), n[2], n[3]))
+      if tv.id in e.fn.unpacked: e.fail(n, "a `for` that unpacks a `" &
+        typeToString(n[2][1].typ) & "`'s items is not done yet")
       return
   if n.len == 4 and n[0].kind == nkSym and n[1].kind == nkSym and
       n[2].kind in nkCallKinds and n[2][0].kind == nkSym and

@@ -73,3 +73,4 @@ held = "x" * 50
 before = sys.getrefcount(held)
 assert m.keptName(held, 9) is held
 assert sys.getrefcount(held) == before
+assert m.bumped(5) == (2 * 10 + 1) + (7 * 10 + 2) + 2 + (1000 + 7) + 800000, m.bumped(5)

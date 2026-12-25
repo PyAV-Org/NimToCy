@@ -48,11 +48,20 @@ proc fnv1a(s: string): uint32 =
   for c in s:
     result = (result xor uint32(ord(c))) * 16777619'u32
 
+var supportPath: string   # (worked out once)
+
+proc supportRoot(): string =
+  ## The private temp dir of the embedded `prelude.nim` and stub modules: one
+  ## of each build of nimext, named by what they hold.
+  if supportPath.len == 0:
+    var content = preludeSource & pytypesSource & pyalgorithmSource & widestrsSource
+    for (_, source) in stubs: content.add source
+    supportPath = getTempDir() / ("nimext-check-" & toHex(fnv1a(content)))
+  supportPath
+
 proc supportDir(): string =
-  ## Writes the embedded `prelude.nim` and stub modules to a private temp dir.
-  var content = preludeSource & pytypesSource & pyalgorithmSource & widestrsSource
-  for (_, source) in stubs: content.add source
-  result = getTempDir() / ("nimext-check-" & toHex(fnv1a(content)))
+  ## Writes the embedded `prelude.nim` and stub modules to their temp dir.
+  result = supportRoot()
   for (name, source) in @[("nimext/prelude", preludeSource), ("nimext/pytypes", pytypesSource),
                           ("nimext/pyalgorithm", pyalgorithmSource),
                           ("nimext/lib/widestrs", widestrsSource)] & @stubs:
@@ -224,7 +233,10 @@ proc rewritePyImports*(source: string): (string, bool) =
       let hashPos = code.find('#')
       let comment = if hashPos >= 0: code[hashPos .. ^1] else: ""
       if hashPos >= 0: code = code[0 ..< hashPos]
-      lines[stop] = code.strip(leading = false) & "; import nimext/pyalgorithm" &
+      # (by its whole path: a module's own search path may hold another
+      # `nimext/pyalgorithm`, as nimext's own source does)
+      lines[stop] = code.strip(leading = false) & "; import " &
+        (supportRoot() / "nimext" / "pyalgorithm").escape &
         (if comment.len > 0: " " & comment else: "")
       changed = true
     i = stop + 1
@@ -1209,6 +1221,8 @@ proc bytesLiteralEdits(m: var Module) =
 proc unpackEdits(m: var Module) =
   ## Python unpacks any object: `a, (b, c) = x`, `for a, (b, c) in xs`. Nim
   ## unpacks a tuple, so the checker has the object give one (see prelude.nim).
+  ## (What a loop is over is known only to Nim: `pyEachOf` leaves what is not
+  ## Python's as it is.)
   var edits: seq[Edit]
   let lines = m.lines
   var literals: HashSet[string]   # the names of `let T = Literal[...]`
@@ -1263,7 +1277,7 @@ proc unpackEdits(m: var Module) =
       # outside a `{.def.}` proc, `for a, b, c in xs` too)
       if nested or n.len - 2 >= 3 and inDef:
         let one = n.len - 2 == 1
-        at(n[^2], "pyEach[" & (if one: "(" & shape(n, 1)[1 .. ^3] & ")"
+        at(n[^2], "pyEachOf[" & (if one: "(" & shape(n, 1)[1 .. ^3] & ")"
                               else: shape(n, n.len - 2)) & "] ")
     elif n.kind in {nkLetSection, nkVarSection}:
       for def in n:
@@ -2046,7 +2060,7 @@ proc apply(lines: var seq[string]; edits: seq[Edit]) =
     elif e.text == classSuffix or e.text == "pyDotOf(": 1
     elif e.text.endsWith("; "): 4   # (a statement before the line's own)
     elif e.text == "result = ": 3   # (before what wraps the value)
-    elif e.text.startsWith("pyUnpack[") or e.text.startsWith("pyEach["):
+    elif e.text.startsWith("pyUnpack[") or e.text.startsWith("pyEachOf["):
       3   # (it takes the whole value: `@~{...}`)
     else: 2
   sorted.sort(proc (a, b: Edit): int =

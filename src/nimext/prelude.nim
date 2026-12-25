@@ -1727,11 +1727,18 @@ proc `[]`*[T](a: PyListOf[T] | PyTupleOf[T]; i: BackwardsIndex): T = discard
 iterator pairs*(a: PyObject): (PyDyn, PyDyn) = discard
 
 # Python unpacks any object: `a, (b, c) = x`, `for a, (b, c) in xs`. Where a
-# module does, the checker writes `pyUnpack[S] x` and `pyEach[S] xs`, `S` the
+# module does, the checker writes `pyUnpack[S] x` and `pyEachOf[S] xs`, `S` the
 # tuple of the names (each a `PyObject`).
 iterator pyEach*[S](xs: auto): S =
   var none: S
   if false: yield none
+proc pyIsPython*(x: PyObject) = discard
+proc pyIsPython*[T: PyObject](x: openArray[T]) = discard
+template pyEachOf*[S](xs: untyped): untyped =
+  ## What the checker writes: `pyEach` of a Python object, or of a seq of
+  ## them, and what is Nim's (`xs.mitems`, a seq of tuples) as it is.
+  when compiles(pyIsPython(xs)): pyEach[S](xs)
+  else: xs
 proc pyUnpack*[S](x: PyObject): S = discard
 template pyUnpack*[S](x: tuple): untyped = x   ## (a tuple is Nim's to unpack)
 iterator pairs*[T](a: PyListOf[T]): (int, T) = discard

@@ -148,3 +148,21 @@ proc keptName*(o: PyStr; n: int): PyStr {.def.} =
   ms.setLen(n div 2)
   ns.delete(0)
   ns[^1].name
+
+type Counted = object
+  n: int
+
+proc bumped*(k: int): int {.def.} =
+  ## `for (a, b) in s.mitems`, and `for (a, b) in s`: Nim's, of a seq of
+  ## tuples, each item's fields named (and the first loop's, the items
+  ## themselves).
+  var cs = @[("a", Counted(n: 1)), ("bc", Counted(n: k))]
+  for (name, c) in cs.mitems:
+    c.n += name.len
+  for (name, c) in cs:
+    result += c.n * 10 + name.len
+  for i, (name, c) in cs:
+    result += i * 1000 + c.n
+  for i, (name, c) in cs.mpairs:
+    c.n += i
+  result += cs[1][1].n * 100000
