@@ -2087,7 +2087,7 @@ proc yieldFrom*[T](source: T) = discard
   ## tree, nimext, sees)
   ## `yield from source`
 
-proc b*(s: string): PyBytes {.error: "`b\"...\"` is Python's bytes literal, which Nim has not: write the string literal alone where bytes are expected (a `PyBytes`, a bytes method's argument, a `char *`), else `PyBytes(\"...\")`".} = discard
+proc pyBytesLiteral*(s: string): PyBytes {.error: "`b\"...\"` is Python's bytes literal, which Nim has not: write the string literal alone where bytes are expected (a `PyBytes`, a bytes method's argument, a `char *`), else `PyBytes(\"...\")`".} = discard
 
 let `=name`*: PyStr = nil
   ## The module's `__name__`. (``x.`=name``` is `x.pyDunderName`, which the

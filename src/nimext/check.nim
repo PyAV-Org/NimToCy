@@ -1179,6 +1179,24 @@ proc sharedMembers(mods: var seq[Module]; root: string) =
   writeFile(root / "nimext_shared.nim", text)
   for m in mods.mitems: m.shared = true
 
+proc bytesLiteralEdits(m: var Module) =
+  ## `b"..."` is Python's bytes literal, which Nim reads as a call of `b`:
+  ## the checker names prelude.nim's proc that says so. (A proc named `b`
+  ## there would be every module's `b`: what a template's `b` then means.)
+  ## Not where the module has a routine `b` of its own.
+  for n in m.tree:
+    if n.kind in routineDefs and declName(n[namePos]) == "b": return
+  var edits: seq[Edit]
+  let lines = m.lines
+  proc walk(n: PNode) =
+    if n.kind == nkCallStrLit and n[0].kind == nkIdent and n[0].ident.s == "b":
+      let (l, c) = (lineOf(n[0]), colOf(n[0]) - 1)
+      if l in 1 .. lines.len and lines[l - 1].continuesWith("b", c):
+        edits.add (l, c, 1, "pyBytesLiteral")
+    for i in 0 ..< n.safeLen: walk(n[i])
+  walk(m.tree)
+  m.edits.add edits
+
 proc unpackEdits(m: var Module) =
   ## Python unpacks any object: `a, (b, c) = x`, `for a, (b, c) in xs`. Nim
   ## unpacks a tuple, so the checker has the object give one (see prelude.nim).
@@ -2980,6 +2998,7 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
     mods.add prepare(f, sources[i])
     mods[^1].topLevelProcs = topLevelProcs
     fstringEdits(mods[^1])
+    bytesLiteralEdits(mods[^1])
     unpackEdits(mods[^1])
     genericDotEdits(mods[^1])
   block:

@@ -21,6 +21,11 @@ converter toCint(b: bool): cint = (if b: 1 else: 0)
 type Pair[T] = object
   first, second: T
 
+template sameLen(): bool = a.len == b.len
+  ## (`a` and `b` are the caller's: no name of nimext's own is `b`)
+
+proc lensMatch*(a, b: PyList): bool {.def.} = sameLen()
+
 proc expanded*(a, b: cint): PyTuple {.def.} =
   var x = a
   var y = b

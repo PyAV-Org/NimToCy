@@ -1,6 +1,7 @@
 import decls as m
 
 assert m.expanded(2, 5) == (4, 15, 5, 2), m.expanded(2, 5)
+assert m.lensMatch([1], [2]) is True and m.lensMatch([1], []) is False
 assert m.converted(True) == 11 and m.converted(False) == 10
 assert m.paired(3, 1.5) == (8, 3.0), m.paired(3, 1.5)
 assert m.local(4) == 15, m.local(4)
