@@ -66,8 +66,11 @@ proc supportDir(): string =
                           ("nimext/pyalgorithm", pyalgorithmSource),
                           ("nimext/lib/widestrs", widestrsSource)] & @stubs:
     let file = result / name & ".nim"
-    # (a stub names prelude.nim's types: see `preludeImport`)
-    let text = if name in ["nimext/prelude", "nimext/pytypes"]: source
+    # (a stub names prelude.nim's types: see `preludeImport`. Not
+    # `std/widestrs`, which `system` imports: prelude.nim's converters
+    # would be every module's, through it.)
+    let text = if name in ["nimext/prelude", "nimext/pytypes",
+                           "nimext/lib/widestrs"]: source
                else: "import " & (result / "nimext" / "prelude").escape & "; " & source
     if not fileExists(file) or readFile(file) != text:
       createDir(file.parentDir)

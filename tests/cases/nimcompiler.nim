@@ -1,6 +1,6 @@
 ## Modules of Nim's compiler, which nimext compiles from their Nim as it
 ## does Nim's library: by Nim's rules, with none of Python's.
-import compiler/[int128, nodekinds]
+import compiler/[int128, nodekinds, plainpick]
 
 proc cube(x: int): PyStr {.def.} =
   ## A product past 64 bits, as text.
@@ -12,3 +12,8 @@ proc third(x: int): int {.def.} =
 
 proc compared(a, b: int): int {.def.} =
   cmp(toInt128(a), toInt128(b))
+
+proc pickedOf(x: int32): int {.def.} =
+  ## (of compiler/plainpick.nim, beside this file: Nim's overload, the
+  ## integer's)
+  picked(x)
