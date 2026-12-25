@@ -111,7 +111,7 @@ block nimextStep:
     "features", "fastpaths", "enumsets", "asciicase", "algorithms", "compiletime", "seqs",
     "cursors", "objtuples", "varparams", "calldefaults", "exprs", "decls",
     "leeway", "nimstrings", "openarrays", "speeds", "generics", "systems", "monotime", "strseqs", "arrays_out", "seqalgos", "strutilsmod", "nimlits", "objseqs", "cpus", "anystr", "classfields", "defaults", "codegendecl",
-    "ospaths", "ossys", "nimtables", "nimtimes", "nimstrutils", "nimsequtils", "nimalgorithm", "nimcolors", "nimmath", "nimbitops", "nimstrformat", "nimhashes", "nimsets", "nimosproc"]
+    "ospaths", "ossys", "nimtables", "nimtimes", "nimstrutils", "nimsequtils", "nimalgorithm", "nimcolors", "nimmath", "nimbitops", "nimstrformat", "nimhashes", "nimsets", "nimosproc", "nimcompiler"]
   const nimextGroups = [@["mods_base", "mods_use"], @["ring_a", "ring_b"],
     @["shapes", "tiles", "shapes_use"], @["cnums", "cnums_use"],
     @["ways", "ways_use"], @["kin_sub", "kin_base", "kin_more"],
@@ -153,11 +153,14 @@ block nimextStep:
     nimextCmds.add env & quoteShell(nimextExe) &
       " -d:nimextTest -p:" & quoteShell(examples) & " --outdir:" &
       quoteShell(nbuild / "examples") & " " & quoteShell(examples / ex & ".nim")
+  # (Nim's compiler's sources, which `nimcompiler` imports)
+  let compilerPath = " -p:" & quoteShell(if compiler.len > 0: compiler else: nimRoot)
   for group in groups:
     var srcs = ""
     for name in group:
       srcs.add " " & quoteShell(root / "tests/cases" / name & ".nim")
     nimextCmds.add env & quoteShell(nimextExe) &
+      (if group == @["nimcompiler"]: compilerPath else: "") &
       " -d:nimextTest --outdir:" & quoteShell(nbuild / "out") & srcs
   let nimextRuns = runAll(nimextCmds)
   for i, ex in exampleNames:

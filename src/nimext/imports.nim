@@ -41,7 +41,7 @@ proc moduleImports*(): Imports =
 
 proc findModule(s: Scan; dir: string; path: seq[string]): string =
   ## The `.nim` file of a module the project has, or "".
-  if path.len == 0 or path[0] in ["std", "nimext", "py"] or
+  if path.len == 0 or path[0] in ["std", "nimext", "py", "compiler"] or
       path == @["cython"]:
     return ""
   let rel = path.join($DirSep) & ".nim"

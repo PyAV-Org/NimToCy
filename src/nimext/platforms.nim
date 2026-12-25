@@ -72,6 +72,16 @@ proc condition(t: Target): string =
   if t.cpu.len > 0: parts.add cpuCondition(t.cpu)
   if parts.len == 1: parts[0] else: "(" & parts.join(" && ") & ")"
 
+proc importsCompiler(text: string): bool =
+  ## Whether a module imports one of Nim's compiler's (`compiler/ast`),
+  ## which nimext compiles from its Nim: what tests the system and the
+  ## processor, so the module's C is each one's.
+  for line in text.splitLines:
+    let l = line.strip
+    if (l.startsWith("import ") or l.startsWith("from ")) and
+        "compiler/" in l.replace(" ", ""):
+      return true
+
 const cpuNames = ["amd64", "x8664", "i386", "x86", "arm", "arm64", "aarch64",
                   "cpu16", "cpu32", "cpu64", "powerpc", "powerpc64", "powerpc64el",
                   "riscv32", "riscv64", "mips", "mipsel", "mips64", "mips64el",
@@ -81,6 +91,7 @@ proc dependsOnCpu*(text: string): bool =
   ## Whether a module's Nim tests the processor it is compiled for (a
   ## `when` of `sizeof(int)`, `defined(amd64)`, `hostCPU`, `high(int)`):
   ## then its C is each processor's.
+  if importsCompiler(text): return true
   let flat = text.multiReplace((" ", ""), ("\t", ""))
   for form in ["sizeof(int)", "sizeof(uint)", "sizeof(pointer)", "sizeof(ByteAddress)",
                "sizeof(csize_t)", "int.sizeof", "uint.sizeof", "pointer.sizeof",
@@ -128,6 +139,7 @@ proc dependsOnSystem*(text: string): bool =
         (at == 0 or text[at - 1] notin IdentChars):
       return true
     at = text.find("defined(", at + 1)
+  if importsCompiler(text): return true
   for line in text.splitLines:
     # (an import of one of `libModules`)
     let l = line.strip

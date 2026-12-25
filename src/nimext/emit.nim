@@ -551,6 +551,16 @@ proc osErrorMsgOf(s: PSym): PSym =
 proc moduleOf(s: PSym): PSym =
   result = s.owner
   while result != nil and result.kind != skModule: result = result.owner
+proc nimSourced(e: Emitter; m: PSym): bool =
+  ## Whether nimext compiles the module `m`'s procs from their Nim, as the
+  ## module's own that uses them: one of `libModules` or `plainLibModules`,
+  ## or a module that is neither of Nim's library nor one the checker
+  ## wrote (Nim's compiler's, `import compiler/ast`, and what those import).
+  if m.name.s in libModules or m.name.s in plainLibModules: return true
+  let path = toFullPath(e.conf, m.info.fileIndex)
+  "nimext-check-" notin path and e.conf.libpath.string.len > 0 and
+    not path.startsWith(e.conf.libpath.string)
+
 proc objChain(t: PType): seq[PType] =
   ## An object type and those it inherits from, the first of them first
   ## (`FileStreamObj`: `RootObj`, `StreamObj`, itself). Its struct has the
@@ -584,7 +594,7 @@ proc structName(e: var Emitter; t: PType; n: PNode): string =
   let home = if t.sym != nil: e.homeFile(t.sym) else: ""
   let lib = if t.sym != nil: moduleOf(t.sym) else: nil
   let owner = if home in e.run.modules: e.run.modules[home]
-              elif lib != nil and (lib.name.s in libModules or lib.name.s in plainLibModules): "std." & lib.name.s
+              elif lib != nil and e.nimSourced(lib): "std." & lib.name.s
                 # (one of Nim's library's, which each module defines alike)
               else: e.modName
   let plain = "__ntc_t_" & mangle(owner) & "_" &
@@ -5888,8 +5898,7 @@ proc exprRaw(e: var Emitter; n: PNode): string =
             e.importInits.add "  if (!" & v & ") return -1;"
           return "(*" & e.imported[s.id] & ")"
         if sfImportc notin s.flags and home != e.ownFile and home notin e.run.modules and
-            moduleOf(s) != nil and (moduleOf(s).name.s in libModules or
-            moduleOf(s).name.s in plainLibModules) and e.pushedHeader(s).len == 0:
+            moduleOf(s) != nil and e.nimSourced(moduleOf(s)) and e.pushedHeader(s).len == 0:
           # (one of Nim's library's that nimext compiles, `std/cmdline`'s
           # `ownArgv`: this module's own, zeroed, as Nim's default is)
           let name = e.globalName(s)
@@ -7599,7 +7608,7 @@ proc libIterator(e: Emitter; s: PSym): bool =
   ## `plainLibModules`, of a body: nimext inlines it, as Nim does.
   let m = moduleOf(s)
   s.kind == skIterator and m != nil and
-    (m.name.s in libModules or m.name.s in plainLibModules) and
+    e.nimSourced(m) and
     s.typ != nil and s.typ.callConv != ccClosure and
     e.homeFile(s) notin e.run.modules and
     s.ast != nil and s.ast.len > bodyPos and s.ast[bodyPos].kind != nkEmpty
@@ -10349,7 +10358,7 @@ proc libGeneric(e: Emitter; g: PSym): bool =
   while m != nil and m.kind != skModule: m = m.owner
   g.magic == mNone and m != nil and
     (g.name.s in libGenerics and m.name.s in ["system", "math", "sequtils", "algorithm", "objectdollar", "dollars"] or
-     m.name.s in libModules or m.name.s in plainLibModules) and
+     e.nimSourced(m)) and
     e.homeFile(g) notin e.run.modules and
     g.ast != nil and g.ast.len > bodyPos and g.ast[bodyPos].kind != nkEmpty
 
@@ -10357,7 +10366,7 @@ proc libProc(e: Emitter; s: PSym): bool =
   ## Whether `s` is a proc of `libModules`, of a body, not generic.
   let m = moduleOf(s)
   s.kind in {skProc, skFunc, skConverter} and not isNewOSError(s) and m != nil and
-    (m.name.s in libModules or m.name.s in plainLibModules or
+    (e.nimSourced(m) or
      m.name.s == "math" and s.name.s in ["nextPowerOfTwo", "isPowerOfTwo"] or
      m.name.s == "system" and s.name.s in ["addEscapedChar", "toFloat", "toBiggestFloat", "toInt",
        "toBiggestInt"] or
@@ -10426,8 +10435,7 @@ proc findInstances(e: var Emitter; roots: seq[PNode]) =
         if not e.libGeneric(g): bad = ""
         elif g.name.s in ["addQuoted", "==", "$", "collectionToString", "<", "<=", "contains", "cmp", "len"] or
             g.name.s in ["min", "max"] and s.typ.n.len == 2 or   # (of an `openArray`)
-            moduleOf(g) != nil and (moduleOf(g).name.s in libModules or
-            moduleOf(g).name.s in plainLibModules):
+            moduleOf(g) != nil and e.nimSourced(moduleOf(g)):
           # (a module's that nimext compiles whole, `std/tables`: of strings
           # and seqs too, as the run's own)
           bad = ""

@@ -57,9 +57,12 @@ proc supportDir(): string =
                           ("nimext/pyalgorithm", pyalgorithmSource),
                           ("nimext/lib/widestrs", widestrsSource)] & @stubs:
     let file = result / name & ".nim"
-    if not fileExists(file) or readFile(file) != source:
+    # (a stub names prelude.nim's types: see `preludeImport`)
+    let text = if name in ["nimext/prelude", "nimext/pytypes"]: source
+               else: "import " & (result / "nimext" / "prelude").escape & "; " & source
+    if not fileExists(file) or readFile(file) != text:
       createDir(file.parentDir)
-      writeFile(file, source)
+      writeFile(file, text)
 
 proc validModule(m: string): bool =
   m.len > 0 and m.allCharsInSet(IdentChars + {'/', '`'})
@@ -287,6 +290,12 @@ proc nimExe(): string =
 
 const reorder = "{.experimental: \"codeReordering\".}; " &
   "{.experimental: \"dotOperators\".}"
+
+proc preludeImport(root: string): string =
+  ## The import of prelude.nim, which each module the checker writes
+  ## starts with: not Nim's `--import`, which is every module's that is
+  ## not of Nim's library, one of Nim's compiler too.
+  "import " & (root.parentDir / "nimext" / "prelude").escape
 
 type
   CheckRunner* = proc (nim: string; args: seq[string]): (string, int)
@@ -1164,7 +1173,7 @@ proc sharedMembers(mods: var seq[Module]; root: string) =
     if classes.len > 1: names.add name
   if names.len == 0: return
   names.sort()
-  var text = ""
+  var text = preludeImport(root) & "\n"
   for name in names:
     # (not one that prelude.nim has of such a value already: `len`)
     text.add "when not compiles(" & written(name) & "(PyDyn())):\n" &
@@ -2535,7 +2544,7 @@ proc cycleImport(n: PNode; file, root: string; members: seq[string];
   var changed = false
   proc target(path: seq[string]; line: int): string =
     ## The project's file a path names, as the scan of `file` found it.
-    if path.len == 0 or path[0] in ["std", "nimext", "py"] or
+    if path.len == 0 or path[0] in ["std", "nimext", "py", "compiler"] or
         path == @["cython"]:
       return ""
     let beside = normalizedPath(dir / (path.join($DirSep) & ".nim"))
@@ -2929,7 +2938,7 @@ proc layOut(members: seq[Module]; imports: Imports;
   # declared before it: a base class's go first, whichever member has it.
   methods.sort(proc (a, b: (int, (string, Origin))): int = cmp(a[0], b[0]))
   for (_, decl) in methods: forward.add decl
-  var text = @[reorder]
+  var text = @[reorder & "; " & preludeImport(root)]
   origins = @[("", 0, 0, 0)]
   for part in [head, late, early, @[("type", ("", 0, 0, 0))], types, values,
                forward, iters, rest]:
@@ -3054,8 +3063,7 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
     "--warning:InheritFromException:off",
     "--warning:ImplicitDefaultValue:off",
     # (a `method` here is one of a Cython class, not of Nim's dispatch)
-    "--warning:UseBase:off",
-    "--import:" & (support / "nimext" / "prelude.nim")]
+    "--warning:UseBase:off"]
   # A module is looked for where the translator looks: beside the files,
   # then in the search paths. The copies come first.
   var dirs: seq[string]
