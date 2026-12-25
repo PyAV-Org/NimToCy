@@ -47,14 +47,15 @@ proc callsValue(n: PNode): bool =
 
 proc ownSyms(x: PNode; acc: var seq[PNode]) =
   ## The symbols that `x` names, a proc's body: not those of the procs
-  ## defined in it, but each of them, by its name.
+  ## defined in it, but each lambda in it, a value where it stands. (A proc
+  ## defined by a name is named where it is used.)
   if x == nil: return
   case x.kind
   of nkSym: acc.add x
-  of nkProcDef, nkFuncDef, nkLambda, nkDo:
+  of nkLambda, nkDo:
     if x[namePos].kind == nkSym: acc.add x[namePos]
-  of nkIteratorDef, nkMethodDef, nkConverterDef, nkTemplateDef, nkMacroDef,
-     nkTypeSection: discard
+  of nkProcDef, nkFuncDef, nkIteratorDef, nkMethodDef, nkConverterDef, nkTemplateDef,
+     nkMacroDef, nkTypeSection: discard
   else:
     for i in 0 ..< x.safeLen: ownSyms(x[i], acc)
 
@@ -73,16 +74,16 @@ proc findInner(e: var Emitter; outer: PSym) =
     e.innerOf[n.id] = outer
     e.findInner(n)
 
-proc listInner(e: var Emitter; outer, top: PSym) =
-  ## `top`'s nested procs, of any depth: each after the proc it is in, whose
-  ## env's names it reads.
+proc listInner(e: var Emitter; outer, top: PSym; live: HashSet[int]) =
+  ## `top`'s nested procs that are used, of any depth: each after the proc
+  ## it is in, whose env's names it reads.
   var defs: seq[PNode]
   routineDefs(outer.ast[bodyPos], defs)
   for d in defs:
     let n = d[namePos].sym
-    if n.id notin e.innerOf or e.innerOf[n.id].id != outer.id: continue
+    if n.id notin live or e.innerOf[n.id].id != outer.id: continue
     e.nested.mgetOrPut(top.id, @[]).add n
-    e.listInner(n, top)
+    e.listInner(n, top, live)
 
 proc depthIn(e: Emitter; s: PSym): int =
   ## How many procs `s` is in.
@@ -103,10 +104,27 @@ proc findClosures(e: var Emitter; procs: seq[PSym]) =
   ## the variables of each proc that the procs in it use. (Not in a
   ## generator.)
   for p in procs: e.findInner(p)
+  # A nested proc that nothing uses is no code, as in Nim, which neither
+  # checks what it captures: `live`, those that a proc names, or a nested
+  # proc that is used itself.
+  var named: Table[int, seq[PNode]]
+  var live: HashSet[int]
+  var todo: seq[PSym]
+  for p in procs:
+    if p.id notin e.innerOf: todo.add p
+  while todo.len > 0:
+    let p = todo.pop
+    var acc: seq[PNode]
+    ownSyms(p.ast[bodyPos], acc)
+    named[p.id] = acc
+    for x in acc:
+      if x.sym.id in e.innerOf and x.sym.id notin live:
+        live.incl x.sym.id
+        todo.add x.sym
   var all: seq[PSym]
   for p in procs:
     if p.id in e.innerOf or p.id in e.nested: continue
-    e.listInner(p, p)
+    e.listInner(p, p, live)
     all.add e.nested.getOrDefault(p.id)
   # A closure is a proc that uses a variable of a proc around it, or a proc
   # that is given such a proc's env: a closure defined around it or beside
@@ -114,12 +132,8 @@ proc findClosures(e: var Emitter; procs: seq[PSym]) =
   # proc is whose env a nested proc needs (none: `high(int)`). Nim's `sem`
   # marks only the first kind, and those around them; the rest are its
   # lambda lifting's, which nimext does not run.
-  var named: Table[int, seq[PNode]]
   var reach: Table[int, int]
   for n in all:
-    var acc: seq[PNode]
-    ownSyms(n.ast[bodyPos], acc)
-    named[n.id] = acc
     reach[n.id] = if n.typ.callConv == ccClosure: e.depthIn(n) - 1 else: high(int)
   proc shared(e: Emitter; s, user: PSym): bool =
     s.kind in shareable and s.owner != nil and s.owner.id != user.id and
@@ -165,8 +179,13 @@ proc findClosures(e: var Emitter; procs: seq[PSym]) =
     for x in named[n.id]:
       let s = x.sym
       if not e.shared(s, n): continue
-      if s.kind in {skForVar, skResult}:
-        e.fail(x, "a closure's use of a loop's variable or of `result` is not done yet")
+      if s.kind == skResult or classifyViewType(s.typ) != noView:
+        # (Nim's own error, of its lambda lifting: `result`, and what is
+        # lent, a loop's variable over a seq's items)
+        e.fail(x, "'" & s.name.s & "' is of type <" & typeToString(s.typ.skipTypes({tyVar})) &
+          "> which cannot be captured as it would violate memory safety, declared here: " &
+          e.where(newSymNode(s, s.info)).strip & "; using '-d:nimNoLentIterators' helps " &
+          "in some cases. Consider using a <ref T> which can be captured.")
       if not e.envVars.getOrDefault(s.owner.id).anyIt(it.id == s.id):
         e.envVars.mgetOrPut(s.owner.id, @[]).add s
   for p in procs:

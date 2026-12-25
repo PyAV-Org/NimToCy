@@ -1,6 +1,6 @@
 ## Generators and Nim closures: Stage 4 of nimext.
 
-import std/[algorithm, strutils]
+import std/[algorithm, strutils, tables]
 
 iterator countTo*(n: cint): Iterator[PyInt] {.def.} =
   ## Counts from 0.
@@ -317,3 +317,91 @@ proc closureResult*(k: int): int {.def.} =
   proc make2(): (proc (a: int): int) =
     result = proc (a: int): int = a + k
   make()(1) * 100 + make2()(1)
+
+# A loop's variable that a closure shares: one variable of the proc's, as
+# Nim has it, which each turn of the loop gives its value.
+
+proc ranged*(): seq[int] {.def.} =
+  var fs: seq[proc(): int]
+  var got: seq[int]
+  for i in 0 .. 2:
+    let f = proc(): int = i * 10
+    got.add f()
+    fs.add f
+  for f in fs: got.add f()
+  got
+
+proc paired*(): seq[string] {.def.} =
+  var fs: seq[proc(): string]
+  var got: seq[string]
+  let names = @["x", "yy", "zzz"]
+  for i, s in names:
+    proc show(): string = s & $i
+    got.add show()
+    fs.add show
+  for f in fs: got.add f()
+  got
+
+proc tabled*(): seq[string] {.def.} =
+  var got: seq[string]
+  let tb = {"a": 1}.toTable
+  for k, v in tb:
+    let f = proc(): string = k & $v
+    got.add f()
+  for ch in "xy":
+    let f = proc(): string = $ch & "!"
+    got.add f()
+  got
+
+proc objects*(xs: PyList): PyList {.def.} =
+  ## Python's items, each the env's own while its turn lasts (and the last
+  ## one's after)
+  var fs: seq[proc(): PyObject]
+  let got = PyList()
+  for x in xs:
+    let f = proc(): PyObject = x
+    got.add f()
+    fs.add f
+  for f in fs: got.add f()
+  got
+
+proc marked*(mods: seq[string]): seq[string] {.def.} =
+  var others = newSeq[seq[string]](mods.len)
+  for i, m in mods:
+    proc other(name: string) =
+      if name.len > 0: others[i].add name & m
+    other "a"
+    other ""
+    other "b"
+  for o in others: result.add o.join("+")
+
+proc heldByName*(k: int): int {.def.} =
+  ## a closure given by its name where an object is kept
+  var fs: seq[proc(): int]
+  proc show(): int = k + 1
+  fs.add show
+  fs[0]()
+
+proc pair(): (int, string) = (3, "ab")
+
+proc unpacked*(o: PyObject): PyList {.def.} =
+  let (n, s) = pair()
+  var (a, b) = (o, 2)
+  let f = proc (): string = s & $n
+  let g = proc (): PyObject =
+    b += 1
+    a
+  result = PyList()
+  result.add f()
+  result.add g()
+  result.add b
+
+proc unusedNested*(x: int): int {.def.} =
+  ## a nested proc that nothing uses is no code: Nim does not check it
+  result = x
+  proc unused(k: int) =
+    result += k
+  proc inner(): int =
+    proc alsoUnused() = discard inner()
+    x + 1
+  result += inner()

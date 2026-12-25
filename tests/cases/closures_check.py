@@ -73,4 +73,20 @@ for bad in (5, 9):
     else:
         raise AssertionError("no ValueError")
 assert m.closureResult(4) == 205
+
+# a loop's variable that a closure shares
+assert m.ranged() == [0, 10, 20, 20, 20, 20], m.ranged()
+assert m.paired() == ["x0", "yy1", "zzz2", "zzz2", "zzz2", "zzz2"], m.paired()
+assert m.tabled() == ["a1", "x!", "y!"], m.tabled()
+a, b = object(), object()
+ra, rb = sys.getrefcount(a), sys.getrefcount(b)
+r = m.objects([a, b])
+assert r == [a, b, b, b], r
+del r
+gc.collect()
+assert (sys.getrefcount(a), sys.getrefcount(b)) == (ra, rb)
+assert m.marked(["p", "q"]) == ["ap+bp", "aq+bq"], m.marked(["p", "q"])
+assert m.heldByName(4) == 5
+assert m.unpacked("o") == ["ab3", "o", 3]
+assert m.unusedNested(3) == 7
 print("closures: all checks passed")

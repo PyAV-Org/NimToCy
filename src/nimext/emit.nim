@@ -2,7 +2,8 @@
 ## runtime (runtime.h).
 
 import std/[os, strutils, tables, sets, algorithm, sequtils]
-import compiler/[ast, options, renderer, types, msgs, int128, lineinfos, platform]
+import compiler/[ast, options, renderer, types, msgs, int128, lineinfos, platform,
+                 typeallowed]
 import ./check
 import ./stdfuncs
 from ./platforms import libModules, plainLibModules
@@ -1489,6 +1490,7 @@ proc capture(e: var Emitter; body: proc (e: var Emitter): string):
 
 proc expr(e: var Emitter; n: PNode): string
 proc exprRaw(e: var Emitter; n: PNode): string
+proc closureValue(e: var Emitter; s: PSym; n: PNode): string
 proc stmt(e: var Emitter; n: PNode)
 proc seqVar(e: var Emitter): string
 proc strLit(e: var Emitter; text: string): string
@@ -1824,6 +1826,8 @@ proc obj(e: var Emitter; n: PNode): string =
       lit.sym.name.s == "cmp" and fromSystem(lit.sym):
     # (Nim's own `cmp`, as a value: a function of the runtime's)
     return e.objTmp("__ntc_cmp_func()", n)
+  if lit.kind == nkSym and lit.sym.kind in {skProc, skFunc} and lit.sym.id in e.nestedOf:
+    return e.closureValue(lit.sym, n)   # (a closure, by its name: see closures.nim)
   if lit.kind == nkSym and lit.sym.kind in {skProc, skFunc} and
       sfImportc notin lit.sym.flags:
     # (a `def` proc as a value: the module's function, as Python looks it up)
@@ -7726,6 +7730,36 @@ proc forStmt(e: var Emitter; n: PNode) =
   ## A `for` over system's iterators of numbers and of an array's items, or
   ## over a Python object (`items`, `pairs` and prelude.nim's `pyEach` of one:
   ## each item, unpacked into the names).
+  block:
+    # (a loop's variable that a closure shares, its env's: the loop has one
+    # of the function's own, which the env's is given as each turn starts)
+    var given: seq[(PSym, PSym)]
+    var loop = newNodeI(nkForStmt, n.info)
+    for i in 0 ..< n.len - 2:
+      var names = n[i]
+      if names.kind == nkVarTuple: names = copyNode(names)
+      for k in 0 ..< (if n[i].kind == nkVarTuple: n[i].len else: 1):
+        let x = if n[i].kind == nkVarTuple: n[i][k] else: n[i]
+        var mine = x
+        if x.kind == nkSym and x.sym.id in e.envField:
+          let own = newSym(skForVar, x.sym.name, unpackIds, x.sym.owner, x.info)
+          own.typ = x.sym.typ
+          given.add (x.sym, own)
+          mine = newSymNode(own, x.info)
+        if n[i].kind == nkVarTuple: names.add mine
+        else: names = mine
+      loop.add names
+    if given.len > 0:
+      var body = newNodeI(nkStmtList, n[^1].info)
+      for (shared, own) in given:
+        body.add newTreeI(nkLetSection, n[^1].info, newTreeI(nkIdentDefs, n[^1].info,
+          newSymNode(shared, n[^1].info), newNodeI(nkEmpty, n[^1].info),
+          newSymNode(own, n[^1].info)))
+      body.add n[^1]
+      loop.add n[^2]
+      loop.add body
+      e.forStmt(loop)
+      return
   block:
     let call = n[^2]
     if call.kind in nkCallKinds and call[0].kind == nkSym and e.libIterator(call[0].sym):

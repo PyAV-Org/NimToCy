@@ -1,0 +1,1 @@
+closure_lent.nim(7, 26) Error: nimext: 'it' is of type <lent int> which cannot be captured as it would violate memory safety, declared here: closure_lent.nim(6, 7); using '-d:nimNoLentIterators' helps in some cases. Consider using a <ref T> which can be captured.

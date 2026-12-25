@@ -1,0 +1,1 @@
+closure_result.nim(6, 29) Error: nimext: 'result' is of type <int> which cannot be captured as it would violate memory safety, declared here: closure_result.nim(4, 1); using '-d:nimNoLentIterators' helps in some cases. Consider using a <ref T> which can be captured.
