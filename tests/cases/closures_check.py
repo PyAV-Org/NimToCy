@@ -27,4 +27,50 @@ except ValueError as e:
     assert str(e) == "too big"
 else:
     raise AssertionError("no ValueError")
+
+# closures in closures
+import gc
+import sys
+
+assert m.adderOf(5) == (5 + 20 + 1) * 1000 + (5 + 30 + 1), m.adderOf(5)
+assert m.counters(3) == 14 * 10000 + 101 * 10 + (2 + 5), m.counters(3)
+assert m.threeDeep(1) == 25 and m.passes(7) == 192 and m.sibling(1) == 7
+assert m.texts("!") == "xa1,xb2,ya1,yb2!"
+o = object()
+before = sys.getrefcount(o)
+assert m.held(o) == [o, 1, o, 2]
+gc.collect()
+assert sys.getrefcount(o) == before, (sys.getrefcount(o), before)
+assert m.recursive(3) == 609, m.recursive(3)
+assert m.guardedDeep(3) == 3 + 3 + 4 + 3
+for bad in (5, 9):
+    try:
+        m.guardedDeep(bad)
+    except ValueError as e:
+        assert str(e) == "too deep"
+    else:
+        raise AssertionError("no ValueError")
+assert m.Holder(1000).viaMethod(5) == (1000 + 10 + 1 + 5) + (1000 + 10 + 2 + 5)
+assert m.generic(2) == 18
+assert m.shadowed(1) == 1 + 10 + 101
+s = "ab" * 30
+before = sys.getrefcount(s)
+assert m.paramsKept(2, s) == s + "x!!" + s + "y!!!"
+gc.collect()
+assert sys.getrefcount(s) == before
+
+# nested procs that are no closures
+assert m.viaSibling(1) == 35, m.viaSibling(1)
+assert m.plainOnes(2) == 231, m.plainOnes(2)
+assert m.plainWithInner(5) == 18, m.plainWithInner(5)
+assert m.sortedBy([3, 1, 2]) == [3, 2, 1]
+assert m.plainRaises(1) == 1
+for bad in (5, 9):
+    try:
+        m.plainRaises(bad)
+    except ValueError as e:
+        assert str(e) == "plain too big"
+    else:
+        raise AssertionError("no ValueError")
+assert m.closureResult(4) == 205
 print("closures: all checks passed")

@@ -1,0 +1,1 @@
+closure_cdecl.nim(10, 43) Error: nimext: illegal capture 'bump' because 'viaCdecl' has the calling convention: <cdecl>

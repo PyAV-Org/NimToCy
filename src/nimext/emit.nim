@@ -210,8 +210,12 @@ type
     orNone: HashSet[(int, string)]   ## its `OrNone[T]` parameters: see `findOrNone`
     sourceLines: Table[string, seq[string]]   ## (see `pushedHeader`)
     docs: Table[int, string]        ## each proc's doc comment, by its line
-    nestedOf: Table[int, PSym]      ## a nested proc's (a closure's) proc
-    nested: Table[int, seq[PSym]]   ## and each proc's nested procs
+    innerOf: Table[int, PSym]       ## the proc a nested one is defined in
+    nestedOf: Table[int, PSym]      ## and of a closure, which takes its env
+                                    ## (see closures.nim)
+    nested: Table[int, seq[PSym]]   ## each proc's nested procs, of any
+                                    ## depth, each after the one it is in
+    plainNested: seq[PSym]          ## the nested procs that are no closures
     envVars: Table[int, seq[PSym]]  ## each proc's variables that its
                                     ## closures share (see closures.nim)
     envField: Table[int, string]    ## each one's C name, its env's field
@@ -5661,10 +5665,9 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
     e.fail(n, "Nim's `" & s.name.s & "` (of " & m.name.s & ") has no C yet")
   var args = e.callArgs(n)
   if s.id in e.nestedOf:
-    # (see closures.nim: the caller's env, if it has one)
-    let env = if e.fn.sym != nil and (e.fn.sym.id in e.envVars or e.fn.sym.id in e.nestedOf):
-                "__ntc_env" else: "NULL"
-    args = (if args.len > 0: args & ", " else: "") & env
+    # (see closures.nim: the env of the proc it is in)
+    args = (if args.len > 0: args & ", " else: "") &
+      e.envOf(e.fn.sym, e.nestedOf[s.id], n)
   e.resultOf(e.procName(s) & "(" & args & ")", s, n)
 
 proc resultOf(e: var Emitter; call: string; s: PSym; n: PNode): string =
@@ -6439,11 +6442,22 @@ proc expr(e: var Emitter; n: PNode): string =
   ## The C of `n`; of a Nim string, a `__ntc_seq`, converted where what
   ## makes it is Python's (see `objMade`).
   if n.kind in {nkHiddenStdConv, nkHiddenSubConv, nkConv} and n.len == 2 and
-      n[1].kind == nkSym and n[1].sym.kind in {skProc, skFunc} and
-      n[1].sym.id notin e.nestedOf and n.typ != nil and
-      n.typ.skipTypes(abstractInst).kind == tyProc and
+      n.typ != nil and n.typ.skipTypes(abstractInst).kind == tyProc and
       n.typ.skipTypes(abstractInst).callConv == ccClosure:
-    return e.procAsClosure(n[1].sym, n.typ.skipTypes(abstractInst), n)
+    # (a proc that is no closure, or a lambda that is none, where one is
+    # expected)
+    let given =
+      if n[1].kind == nkSym and n[1].sym.kind in {skProc, skFunc}: n[1].sym
+      elif n[1].kind in {nkLambda, nkDo} and n[1][namePos].kind == nkSym and
+          n[1][namePos].sym.id in e.innerOf: n[1][namePos].sym
+      else: nil
+    if given != nil and given.id notin e.nestedOf:
+      return e.procAsClosure(given, n.typ.skipTypes(abstractInst), n)
+    if given == nil and n[1].typ != nil and n[1].kind != nkNilLit and
+        (let ft = n[1].typ.skipTypes(abstractInst);
+         ft.kind == tyProc and ft.callConv != ccClosure):
+      # (a variable of such a proc: its function pointer)
+      return e.pointerAsClosure(n[1], n.typ.skipTypes(abstractInst), n)
   if isNStr(n.typ) and n.typ.kind != tyVar and e.objMade(n):
     return e.strOf(e.exprRaw(n), n)
   e.exprRaw(n)
@@ -8939,7 +8953,7 @@ proc signature(e: var Emitter; s: PSym; name: string; names = true): string =
       continue
     params.add noAlias(p, e.decl(p.typ, pn, t.n[i]).strip, pn)
   if s.id in e.nestedOf:
-    params.add(if names: "PyObject *__ntc_env" else: "PyObject *")   # (closures.nim)
+    params.add(if names: "PyObject *__ntc_up" else: "PyObject *")   # (closures.nim)
   if e.run.isCpdef(s):
     # (1 where it is called as Python's: no subclass's is looked for)
     params.add(if names: "int __ntc_skip" else: "int")
@@ -10600,7 +10614,7 @@ proc analyze*(e: var Emitter) =
   ## them: the module's closures, and what its procs call.
   e.classes.sort(proc (a, b: ClassInfo): int = cmp(depth(a), depth(b)))
   e.findClosures(e.procs)
-  e.findFallible(e.procs & e.inlineIters, @[])
+  e.findFallible(e.procs & e.plainNested & e.inlineIters, @[])
 
 proc finish*(e: var Emitter): string =
   ## The C of a module that `prepare` read, once the run is `settle`d.
@@ -10704,7 +10718,7 @@ proc finish*(e: var Emitter): string =
       e.emitWrapper(s, register = false)   # (what the type's slots call)
   for s in e.instances:
     # (the instances of generic procs it uses: see `findInstances`)
-    if s.id in e.nestedOf: continue   # (a proc inside one: with it, below)
+    if s.id in e.innerOf: continue   # (a proc inside one: with it, below)
     e.emitProc(s)
     for n in e.nested.getOrDefault(s.id): e.emitProc(n)
   for c in e.classes: e.emitClass(c)
