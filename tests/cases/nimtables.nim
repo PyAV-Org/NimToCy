@@ -204,3 +204,22 @@ proc tally*(self: Counted; k: string; o: PyObject): int {.def.} =
   self.u.inc k
   self.u[k] + self.t.len
 proc isSet*(self: Counted): bool {.def.} = not self.t.isNil
+
+# A table's value that is an object holding a string: `t[key]`, which
+# Nim's `[]` lends, gives a copy of its own (the table keeps its string).
+type Held = object
+  text: string
+  flag: bool
+
+proc heldRuntime*(name: string): bool {.def.} =
+  var t = initTable[string, Held]()
+  t["x"] = Held(text: "P", flag: true)
+  t["yy"] = Held(text: "Q")
+  name in t and t[name].flag
+
+proc heldArray*(name: string): PyStr {.def.} =
+  var arr: array[2, (string, Held)]
+  arr[0] = ("x", Held(text: "long enough to be allocated", flag: true))
+  arr[1] = ("yy", Held(text: "Q"))
+  let t = arr.toTable
+  if name in t: t[name].text & "!" else: "?"

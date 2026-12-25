@@ -9,7 +9,7 @@ import std/[strutils, sequtils]
 const libModules* = ["monotimes", "times", "winlean", "os", "ospaths2", "osseps",
   "pathnorm", "oscommon", "envvars", "osappdirs", "oserrors", "osfiles", "osdirs",
   "ossymlinks", "widestrs", "posix", "win_setenv", "syncio", "cmdline",
-  "osproc", "streams", "strtabs", "cpuinfo", "streamwrapper"]
+  "osproc", "streams", "strtabs", "cpuinfo", "streamwrapper", "parseopt"]
   ## Modules of Nim's library whose procs, generic or not, nimext compiles
   ## from their Nim, as the module's own, where it uses them (see emit.nim's
   ## `libProc`). Each tests the system: a module that imports one is each

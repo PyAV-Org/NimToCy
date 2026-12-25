@@ -39,3 +39,30 @@ assert objtuples.shownSeqs(3, [1]) == [
     "@[1, 2, 3]", "@[\"a\", \"b\\n\"]", "@[]", "@[1, 255]", "@[@[1], @[2, 3]]",
     "@['x', 'y']", "@[(1, \"a\")]", "[1.5, 2.0]", "@[true, false]",
     "@[[1], [1]]", "1 .. 3", "[1, 2]"], objtuples.shownSeqs(3, [1])
+
+# unpacking the value of an `if`, a `case`, a block
+import sys
+
+assert (objtuples.viaIf(2), objtuples.viaIf(0), objtuples.viaIf(1)) == ("n2true", "false", "n1false")
+assert [objtuples.viaCase(n, (1, 2), [5, 6]) for n in (0, 1, 9, 3)] == [3, 11, 3, 11]
+assert objtuples.viaBlock((9, 4)) == 5
+
+
+class Adds:
+    def __add__(self, other):
+        return 1
+
+
+x, y = Adds(), Adds()
+before = sys.getrefcount(x)
+for n in (0, 1, 3, 9):
+    for _ in range(50):
+        objtuples.viaCase(n, (x, y), [x, y])
+assert sys.getrefcount(x) == before, (sys.getrefcount(x), before)
+try:
+    objtuples.viaCase(0, (1, 2, 3), None)
+except ValueError as e:
+    assert "too many values to unpack" in str(e)
+else:
+    raise AssertionError("no ValueError")
+print("objtuples: unpacked branches checked")

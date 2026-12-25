@@ -2,7 +2,7 @@
 ## that `--check` prepares (see check.nim), so that what it typed stays in
 ## memory for the back end.
 
-import std/[os, parseopt, strtabs, strutils, tables]
+import std/[exitprocs, os, parseopt, strtabs, strutils, tables]
 import compiler/[ast, commands, condsyms, idents, lineinfos,
   modulegraphs, options, pathutils, pipelines, cmdlinehelper, msgs, parser]
 import ./check
@@ -21,6 +21,14 @@ proc nimRoot(nim: string): string =
   if existsEnv("NIMROOT"): getEnv("NIMROOT")
   else: nim.expandFilename.parentDir.parentDir
 
+var unsaid = ""
+  ## What Nim has said of a run that has not ended: an error that Nim
+  ## can't go on from ends the process where it is, with that to say.
+var watched = false
+
+proc sayUnsaid() {.noconv.} =
+  if unsaid.len > 0: stderr.write unsaid
+
 proc runner*(typed: Typed): CheckRunner =
   ## A `CheckRunner` that runs `sem` here, as `nim check` would, and keeps
   ## the module graph in `typed`.
@@ -28,9 +36,16 @@ proc runner*(typed: Typed): CheckRunner =
     var output = ""
     let cache = newIdentCache()
     let conf = newConfigRef()
+    if not watched:
+      watched = true
+      addExitProc(sayUnsaid)
+    unsaid = ""
+    defer: unsaid = ""   # (said by the caller, with each line's own place)
     conf.writelnHook = proc (s: string) =
       # (as Nim writes them: not inside `compiles`, which silences them)
-      if eStdErr in conf.m.errorOutputs: output.add s & "\n"
+      if eStdErr in conf.m.errorOutputs:
+        output.add s & "\n"
+        {.cast(gcsafe).}: unsaid.add s & "\n"
     proc processCmdLine(pass: TCmdLinePass; cmd: string; conf: ConfigRef) =
       var p = initOptParser(args)
       var n = 0

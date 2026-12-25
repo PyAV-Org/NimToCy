@@ -581,13 +581,28 @@ macro pyListAs*(T: typedesc; lit: untyped): untyped =
     when `T` is PyList: `made`
     else: `lit`
 
+proc pyNimOnly*[T](t: typedesc[T]): bool {.compileTime.} =
+  ## Whether a `T` holds a Nim object (a `Table` is one), of which Python
+  ## has none: a literal of such is Nim's own, an array, where Python's
+  ## could not be made.
+  when T is object: true
+  elif T is tuple:
+    var x: T
+    for f in fields(x):
+      when pyNimOnly(typeof(f)): return true
+    false
+  elif T is seq | array | openArray:
+    pyNimOnly(typeof(block: (var x: T; x[x.low])))
+  else: false
+
 macro `@~`*(lit: untyped): untyped =
   ## A Python literal. The checker writes `@~` before each `[...]`, `{...}`
   ## and comprehension: `[for x in xs: e]`, `{for k, v in d: {k: v}}`,
   ## `(for x in xs: e)`, and before a `{.def.}` proc's `let t = (a, b)`,
   ## a `PyTuple`. A list of like C values stays Nim's own array, and
   ## of like Python values it is a `PyListOf` them; of unlike values it is
-  ## a `PyList`. A set that is not Nim's own is a `PySet`.
+  ## a `PyList`. A set that is not Nim's own is a `PySet`. A list or a dict
+  ## of what holds a Nim object stays Nim's own too: see `pyNimOnly`.
   # (Written for Nim's VM to run few steps. A node that is made here is
   # said to be where the node whose kind was last asked is: the order of
   # those questions is part of what this makes.)
@@ -651,7 +666,15 @@ macro `@~`*(lit: untyped): untyped =
         x = lit[i][1]
       inc i
     python = pyLitMade(made, items)
-  if comp or count == 0 or lit.kind in {nnkTableConstr, nnkTupleConstr}:
+  if kind == nnkTableConstr and count > 0:
+    # (`{k: v}`: Python's dict; Nim's own pairs where it could be none)
+    let other = copyNimTree(python)
+    result = quote do:
+      when compiles(typeof(`lit`)):
+        when pyNimOnly(typeof(`lit`)): `lit`
+        else: `python`
+      else: `other`
+  elif comp or count == 0 or lit.kind in {nnkTableConstr, nnkTupleConstr}:
     result = python
   elif lit.kind == nnkBracket:
     let first = lit[0]
@@ -662,7 +685,10 @@ macro `@~`*(lit: untyped): untyped =
       elif typeof(`first`) is (ref object | string):
         `listOf`
       elif typeof(`first`) is tuple:
-        `python`   # (Python's list of tuples: a `PyListOf` holds objects)
+        # (Python's list of tuples: a `PyListOf` holds objects; Nim's own
+        # array of what Python has no object for)
+        when pyNimOnly(typeof(`first`)): `lit`
+        else: `python`
       else: `lit`
   else:
     let first = lit[0]
@@ -909,7 +935,7 @@ template pyEmpty*(T: typedesc): untyped =
   ## `[]` where a `T` is expected, as the checker writes it: an empty list
   ## of what the list holds (a `PyList` is not a `PyListOf[Stream]`).
   when T is PyList: default(T)
-  elif T is ref: PyList()
+  elif T is ref: default(PyList)
   else: PyEmptyList()   # (no list is a number, a pointer or a `str`)
 let Ellipsis*: PyObject = nil   ## Python's `...`
 
@@ -1230,6 +1256,14 @@ macro pyIfDyn*(e: untyped): untyped =
       cond[^1].kind notin {nnkElse, nnkElseExpr}:
     return
   let count = cond.len
+  var b = 0
+  while b < count:
+    # (an empty `{}` or `[]`, Nim's, has its type from the other branch,
+    # and none alone: the `if` is Nim's own)
+    var v = cond[b][cond[b].len - 1]
+    while v.kind in {nnkPar, nnkStmtList, nnkStmtListExpr} and v.len == 1: v = v[0]
+    if v.kind in {nnkCurly, nnkBracket} and v.len == 0: return
+    inc b
   # Each branch's type, read in a block of its own and from a copy: a
   # branch may declare a name, and Nim reads a tree once.
   # (Nim's VM runs this for each such `if`: what is made once for the
@@ -1739,6 +1773,11 @@ template pyEachOf*[S](xs: untyped): untyped =
   ## them, and what is Nim's (`xs.mitems`, a seq of tuples) as it is.
   when compiles(pyIsPython(xs)): pyEach[S](xs)
   else: xs
+template pyItemsOf*(xs: untyped): untyped = items(xs)
+  ## `for x in items`, of a variable named `items`, which hides the
+  ## iterator where Nim looks it up (an object's name is a call of it):
+  ## the iterator as it is named here, Python's or Nim's by the type.
+template pyPairsOf*(xs: untyped): untyped = pairs(xs)
 proc pyUnpack*[S](x: PyObject): S = discard
 template pyUnpack*[S](x: tuple): untyped = x   ## (a tuple is Nim's to unpack)
 iterator pairs*[T](a: PyListOf[T]): (int, T) = discard

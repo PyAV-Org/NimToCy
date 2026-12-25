@@ -4491,7 +4491,15 @@ proc cMember(e: var Emitter; n: PNode): string =
   "(" & conds.join(" || ") & ")"
 
 proc cRange(e: var Emitter; key: PNode): (string, string)
+proc unpackTo(e: var Emitter; name: string; typ: PType; value: PNode; n: PNode)
 proc preludeCall(e: var Emitter; n: PNode; s: PSym): string =
+  if s.name.s == "pyUnpack" and n.len == 2 and fromPrelude(s) and n.typ != nil and
+      n.typ.skipTypes({tyGenericInst, tyAlias, tySink}).kind == tyTuple:
+    # (an object unpacked where it is not a declaration's whole value, a
+    # branch of the `if` that is: into a tuple of the function's)
+    let name = e.tmp
+    e.unpackTo(name, n.typ, n, n)
+    return name
   if s.name.s == "addInt" and n.len == 3 and isNStr(n[1].typ) and fromPrelude(s) and
       not e.objMade(seqArg(n[1])):
     # (prelude.nim's, of a small unsigned: its digits, after the string's)
@@ -5342,6 +5350,17 @@ proc callProc(e: var Emitter; n: PNode; s: PSym): string =
     # (the two halves of a 128-bit product, xor'ed: Nim's is C it emits
     # for each compiler; runtime.h's, the same on each)
     return "__ntc_hixorlo(" & e.callArgs(n) & ")"
+  if m != nil and fromSystem(s) and s.name.s == "quit" and n.len in {2, 3}:
+    # (the process ends, as Nim's does: by `Py_Exit`, which ends Python
+    # first, so that what it has yet to write is written and what it runs
+    # as it exits is run. With a message, on C's `stderr`, as Nim writes it.)
+    if n.len == 3:
+      let text = e.cVar("__ntc_seq")
+      e.ln text & " = " & e.expr(n[1]) & ";"
+      e.ln "fwrite(__NTC_CSTR(" & text & "), 1, (size_t)" & text & ".len, stderr);"
+      e.ln "fputc('\\n', stderr);"
+    e.ln "Py_Exit((int)(" & e.expr(n[^1]) & "));"
+    return ""
   if m != nil and fromSystem(s) and s.name.s == "rawDataImpl" and n.len == 3:
     # (`readRawData(s, start)`: the string's bytes from `start`)
     var x = n[1]
@@ -6222,6 +6241,13 @@ proc exprRaw(e: var Emitter; n: PNode): string =
     var items: seq[string]
     for it in n:
       let v = if it.kind == nkExprColonExpr: it[1] else: it
+      let lit = v.skipConv
+      if lit.kind == nkBracket and lit.typ != nil and
+          lit.typ.skipTypes({tyGenericInst, tyAlias}).kind == tySequence and
+          lit.len > 0 and not isPyItem(lit.typ.skipTypes({tyGenericInst, tyAlias}).elementType):
+        # (what Nim made when compiling, `("a", @[1, 2])` of a const: its
+        # items are C's literal, which is no seq)
+        e.fail(v, "a constant seq in a constant tuple is not done yet")
       let c = if isPy(v.typ): e.stored(v, nil) else: e.expr(v)
       # (lent: a variable that holds the tuple takes references of its own;
       # a seq read into it is copied, as Nim's is)
@@ -6437,7 +6463,10 @@ proc exprRaw(e: var Emitter; n: PNode): string =
       e.assignInto(t, n.typ, n)
       return t
     let t = e.tmp
-    e.ln e.hoist(e.decl(n.typ, t, n), "")
+    # (one that holds objects or seqs: the function's, zeroed first, which
+    # each branch gives its own and the function's end releases)
+    if e.ownsItems(n.typ): e.tupleLocal(t, n.typ, n)
+    else: e.ln e.hoist(e.decl(n.typ, t, n), "")
     e.assignInto(t, n.typ, n)
     t
   else: e.fail(n, "no C yet for " & $n.kind)
@@ -6609,6 +6638,33 @@ proc rebinds(n: PNode; s: PSym): bool =
   for i in 0 ..< n.safeLen:
     if rebinds(n[i], s): return true
 
+proc unpackTo(e: var Emitter; name: string; typ: PType; value: PNode; n: PNode) =
+  ## `name`, a tuple of the function's, given the items of the object that
+  ## `value` unpacks, prelude.nim's `pyUnpack[S](obj)`: of exactly as many,
+  ## each held by the tuple to the end.
+  let t = typ.skipTypes({tyGenericInst, tyAlias, tySink})
+  let k = t.kidsLen
+  if e.ownsItems(t): e.tupleLocal(name, typ, n)
+  elif name notin e.fn.seqDecl:
+    e.fn.seqDecl.incl name
+    e.fn.decls.add e.cType(t, n) & " " & name & " = {0};"
+  inc e.fn.tmps
+  let u = "__ntc_u" & $e.fn.tmps
+  e.ln "{ PyObject *" & u & "[" & $k & "];"
+  inc e.fn.ind
+  e.push
+  e.chk("__ntc_unpack(" & e.obj(value[1]) & ", " & $k & ", " & u & ") < 0", n)
+  e.pop
+  for i in 0 ..< k:
+    let f = name & ".f" & $i
+    if isPy(t[i]): e.ln "__NTC_SET(" & f & ", " & u & "[" & $i & "]);"
+    else:
+      # (a C item: converted, its object given back)
+      e.ln "{ int __r = 0; " & e.unboxTuple(t[i], u & "[" & $i & "]", f, "__r = -1", n) &
+        " Py_DECREF(" & u & "[" & $i & "]); if (__r < 0) " & e.failGoto(n) & " }"
+  dec e.fn.ind
+  e.ln "}"
+
 proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
   if isPyClassOf(s.typ) and s.kind == skLet and s.name.s.endsWith("PyClass") and
       s.name.s[0 ..< ^7] in e.localPyImports:
@@ -6622,27 +6678,7 @@ proc declareLocal(e: var Emitter; s: PSym; value: PNode; n: PNode) =
   if value != nil and preludeName(value) == "pyUnpack" and t.kind == tyTuple:
     # (`let (a, b) = obj`, which Nim reads from a tuple: Python's unpacking,
     # of exactly as many items, each held by the tuple to the end)
-    let k = t.kidsLen
-    if e.ownsItems(t): e.tupleLocal(name, s.typ, n)
-    elif name notin e.fn.seqDecl:
-      e.fn.seqDecl.incl name
-      e.fn.decls.add e.cType(t, n) & " " & name & " = {0};"
-    inc e.fn.tmps
-    let u = "__ntc_u" & $e.fn.tmps
-    e.ln "{ PyObject *" & u & "[" & $k & "];"
-    inc e.fn.ind
-    e.push
-    e.chk("__ntc_unpack(" & e.obj(value[1]) & ", " & $k & ", " & u & ") < 0", n)
-    e.pop
-    for i in 0 ..< k:
-      let f = name & ".f" & $i
-      if isPy(t[i]): e.ln "__NTC_SET(" & f & ", " & u & "[" & $i & "]);"
-      else:
-        # (a C item: converted, its object given back)
-        e.ln "{ int __r = 0; " & e.unboxTuple(t[i], u & "[" & $i & "]", f, "__r = -1", n) &
-          " Py_DECREF(" & u & "[" & $i & "]); if (__r < 0) " & e.failGoto(n) & " }"
-    dec e.fn.ind
-    e.ln "}"
+    e.unpackTo(name, s.typ, value, n)
     return
   if value != nil and isPy(s.typ) and s.kind in {skVar, skLet} and sfGlobal notin s.flags:
     # (`x` inside `if x of C:`, as the checker writes it, `var x =
@@ -8740,6 +8776,10 @@ proc stmt0(e: var Emitter; n: PNode) =
     if e.fn.sym != nil and e.fn.sym.id in unlented and n[0].kind == nkSym and
         n[0].sym.kind == skResult and n[1].kind in {nkHiddenAddr, nkAddr} and n[1].len == 1:
       n[1] = n[1][0]   # (its `lent T` is given as a `T`: see `unlent`)
+      if n[0].typ != nil and n[0].typ.kind == tyLent:
+        # (and a `T` of its own: a copy of the strings an object holds)
+        n[0] = copyNode(n[0])
+        n[0].typ = n[0].typ.elementType
     # (`a[f()] = g()`: the index first, as Nim's order is; C's is the
     # compiler's)
     var chain: seq[PNode]
@@ -9438,7 +9478,8 @@ proc pruneOnce(lines: seq[string]): seq[string] =
     if k >= 0: last = u[k + 1 .. ^1].strip
     if last.startsWith("{"): last = last[1 .. ^1].strip
     (last.startsWith("goto ") and last.endsWith(";")) or
-      last.startsWith("return ") or last in ["return;", "break;", "continue;"]
+      last.startsWith("return ") or last in ["return;", "break;", "continue;"] or
+      last.startsWith("Py_Exit(")   # (`quit`, which does not return)
   proc declares(t: string): bool =
     ## A declaration, which later code may use.
     if not t.endsWith(";") or t.startsWith("return") or t.startsWith("goto"): return false
@@ -10496,9 +10537,13 @@ proc findInstances(e: var Emitter; roots: seq[PNode]) =
             moduleOf(g).name.s == "dollars") and (s.typ.n.len < 2 or
             s.typ.n[1].typ.skipTypes(abstractInst + {tyAlias}).kind notin {tyTuple, tyObject}) and
             not (g.name.s == "$" and s.typ.n.len == 2 and
-                 s.typ.n[1].typ.skipTypes(abstractInst + {tyAlias}).kind != tySet):
+                 s.typ.n[1].typ.skipTypes(abstractInst + {tyAlias}).kind != tySet) and
+            not (g.name.s == "contains" and s.typ.n.len == 3 and
+                 s.typ.n[1].typ.skipTypes(abstractInst + {tyAlias}).kind == tyOpenArray and
+                 not holdsPy(s.typ.n[1].typ)):
           # (system's `==` of tuples and objects only: a seq's is C's here;
-          # and its `$` of all but a set, whose text is runtime.h's)
+          # and its `$` of all but a set, whose text is runtime.h's; but
+          # its `contains` of an array's or a seq's C values, `x in xs`)
           return
         var bad = ""
         var py = holdsPy(s.typ.returnType)
@@ -10514,7 +10559,7 @@ proc findInstances(e: var Emitter; roots: seq[PNode]) =
         # (the run's own, of any types: an instance is a proc like another,
         # of Python objects, strings and seqs too)
         if not e.libGeneric(g): bad = ""
-        elif g.name.s in ["addQuoted", "==", "$", "collectionToString", "<", "<=", "contains", "cmp", "len"] or
+        elif g.name.s in ["addQuoted", "==", "$", "collectionToString", "<", "<=", "contains", "find", "cmp", "len"] or
             g.name.s in ["min", "max"] and s.typ.n.len == 2 or   # (of an `openArray`)
             moduleOf(g) != nil and e.nimSourced(moduleOf(g)):
           # (a module's that nimext compiles whole, `std/tables`: of strings

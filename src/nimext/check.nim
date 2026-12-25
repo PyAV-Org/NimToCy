@@ -406,9 +406,10 @@ proc mentions(n: PNode; names: openArray[string]): bool =
   for i in 0 ..< n.safeLen:
     if mentions(n[i], names): return true
 
-proc forwardDecl(n: PNode): string =
+proc forwardDecl(n: PNode; declared: PNode = nil): string =
   ## `proc f(x: T): R {.pragmas.}` for the proc `n`, or "" where Nim takes
-  ## no forward declaration (a generic proc) or `n` is one already.
+  ## no forward declaration (a generic proc) or `n` is one already. With
+  ## the pragmas of `declared` too, the source's own declaration of it.
   if n.kind notin {nkProcDef, nkFuncDef, nkMethodDef} or
       n[bodyPos].kind == nkEmpty or n[genericParamsPos].kind != nkEmpty or
       mentions(n[paramsPos], ["untyped", "typed", "static"]) or
@@ -416,6 +417,12 @@ proc forwardDecl(n: PNode): string =
     return ""
   let decl = copyTree(n)
   decl[bodyPos] = newNode(nkEmpty)
+  if declared != nil and declared[pragmasPos].kind == nkPragma:
+    if decl[pragmasPos].kind != nkPragma: decl[pragmasPos] = newNode(nkPragma)
+    var has: seq[string]
+    for p in decl[pragmasPos]: has.add renderTree(p, {renderNoComments})
+    for p in declared[pragmasPos]:
+      if renderTree(p, {renderNoComments}) notin has: decl[pragmasPos].add copyTree(p)
   renderTree(decl, {renderNoComments}).replace("\n", " ")
 
 # --- classes as values ------------------------------------------------------
@@ -665,9 +672,13 @@ proc prepare(file, source: string): Module =
         section[0].kind == nkInfix and section[0].len == 3 and
         section[0][0].kind == nkIdent and section[0][0].ident.s == "as":
       # `import m as name`: the module's names are `name.x`, and do not
-      # clash with the names that a `from ... import` gives.
+      # clash with the names that a `from ... import` gives. (One of Nim's
+      # library or its compiler is Nim's: its names too, as Nim has them.)
+      var head = section[0][1]
+      while head.kind in {nkInfix, nkPrefix} and head.len >= 2: head = head[1]
+      let nims = head.kind == nkIdent and head.ident.s in ["std", "compiler", "pkg"]
       let (l, c) = (lineOf(section), colOf(section) - 1)
-      if l in 1 .. result.lines.len and '#' notin result.lines[l - 1] and
+      if not nims and l in 1 .. result.lines.len and '#' notin result.lines[l - 1] and
           result.lines[l - 1].continuesWith("import ", c):
         result.edits.add (l, c, 6, "from")
         result.edits.add (l, result.lines[l - 1].len, 0, " import nil")
@@ -1268,13 +1279,15 @@ proc unpackEdits(m: var Module) =
           source[0][1].ident.s == "items":
         nested = true
       # (`for x in items`, of a variable named `items`, which hides the
-      # iterator Nim calls for it: prelude.nim's, by its module's name)
+      # iterator Nim calls for it: prelude.nim's, by its module's name,
+      # of an object; see `pyItemsOf`)
       if not nested and source.kind == nkIdent and
           source.ident.s in ["items", "pairs"] and
           lineOf(source) in 1 .. lines.len and
           lines[lineOf(source) - 1].continuesWith(source.ident.s, colOf(source) - 1):
         let it = (if n.len - 2 == 2: "pairs" else: "items")
-        edits.add (lineOf(source), colOf(source) - 1, 0, "prelude." & it & "(")
+        edits.add (lineOf(source), colOf(source) - 1, 0,
+          (if it == "pairs": "pyPairsOf(" else: "pyItemsOf("))
         edits.add (lineOf(source), colOf(source) - 1 + source.ident.s.len, 0, ")")
       # (`for a in xs` and `for a, b in xs` are Nim's own, of any type; and
       # outside a `{.def.}` proc, `for a, b, c in xs` too)
@@ -1358,9 +1371,20 @@ proc unpackEdits(m: var Module) =
               if stop[0] == l:
                 edits.add (l, c, 0, "pyNilOf(")
                 edits.add (l, stop[1] + 1, 0, ")")
-        if def.kind == nkVarTuple and def.len >= 3 and
-            def[^1].kind notin {nkEmpty, nkTupleConstr, nkPar}:
-          at(def[^1], "pyUnpack[" & shape(def, def.len - 2) & "] ")
+        if def.kind == nkVarTuple and def.len >= 3:
+          # (the value; of an `if` or a `case`, each branch's, which a
+          # command before the whole would not take)
+          let text = "pyUnpack[" & shape(def, def.len - 2) & "] "
+          proc unpacked(v: PNode) =
+            case v.kind
+            of nkEmpty, nkTupleConstr, nkPar: discard
+            of nkIfExpr, nkIfStmt, nkWhenStmt, nkCaseStmt:
+              for i in (if v.kind == nkCaseStmt: 1 else: 0) ..< v.len:
+                if v[i].len > 0: unpacked(v[i][^1])
+            of nkStmtList, nkStmtListExpr, nkBlockExpr, nkBlockStmt:
+              if v.len > 0: unpacked(v[^1])
+            else: at(v, text)
+          unpacked(def[^1])
     for i in 0 ..< n.safeLen: walk(n[i])
   proc walk(n: PNode) =
     if n.kind in {nkProcDef, nkFuncDef, nkMethodDef, nkIteratorDef, nkConverterDef}:
@@ -2635,6 +2659,22 @@ proc layOut(members: seq[Module]; imports: Imports;
   ## where each of its lines is from.
   var head, late, early, types, values, forward, iters, rest:
     seq[(string, Origin)]
+  # A proc that the source declares before its body: Nim takes one
+  # declaration, the one each proc is given here.
+  const routines = {nkProcDef, nkFuncDef, nkMethodDef}
+  proc signature(n: PNode): string =
+    ## A proc's name and parameters, as written.
+    declName(n[namePos]) & renderTree(n[paramsPos], {renderNoComments})
+  var bodied: HashSet[string]
+  var forwarded: Table[string, PNode]
+  for m in members:
+    for n in m.tree:
+      if n.kind in routines and forwardDecl(n).len > 0: bodied.incl signature(n)
+  for m in members:
+    for n in m.tree:
+      if n.kind in routines and n[bodyPos].kind == nkEmpty and
+          signature(n) in bodied:
+        forwarded[signature(n)] = n
   var taken: HashSet[string]   # the members' variables, types and imports
   for m in members:
     for n in m.tree:
@@ -2831,10 +2871,15 @@ proc layOut(members: seq[Module]; imports: Imports;
         values.add ("macro `.=`*(self: " & written(name) & "; field: untyped; " &
           "value: untyped): " & call & "nil, value" & names & "2)",
           (file, line, 0, 0))
+    var begun = false   # (past the imports: a declaration was read)
     for i, n in m.tree:
       let first = starts[i]
       let last = if i + 1 < starts.len: starts[i + 1] - 1 else: lines.len
       let line = lines[first - 1]
+      defer:
+        if n.kind in {nkTypeSection, nkProcDef, nkFuncDef, nkMethodDef,
+                      nkIteratorDef, nkTemplateDef, nkMacroDef, nkConverterDef}:
+          begun = true
       if "= pyImport(" in line or "PyClass = PyClassOf[" in line:
         # (`import py/sys`, rewritten, which may be several statements on
         # its line: once for the whole module)
@@ -2868,6 +2913,10 @@ proc layOut(members: seq[Module]; imports: Imports;
         if changed:
           if text.len > 0 and first notin m.drop:
             head.add (text, (file, first, 0, 0))
+        elif n.kind == nkIncludeStmt and begun:
+          # (a file included after what it is written for, the module's
+          # types and procs: where it stands)
+          put(rest, first, last)
         elif first notin inside: put(head, first, last)
       of nkExportStmt:
         # (What a member declares is the module's own, not to re-export.)
@@ -2934,7 +2983,14 @@ proc layOut(members: seq[Module]; imports: Imports;
             rest.add ("  " & text, (o.file, o.line, o.shift + 2,
                                     (if o.mark > 0: o.mark + 2 else: 0)))
           continue
-        let decl = forwardDecl(n)
+        if n.kind in routines and n[bodyPos].kind == nkEmpty and
+            signature(n) in bodied:
+          # (the source's own forward declaration: its proc is given one
+          # with the others, of this one's pragmas too)
+          continue
+        let decl = if n.kind in routines:
+                     forwardDecl(n, forwarded.getOrDefault(signature(n)))
+                   else: ""
         if decl.len > 0 and n.kind == nkMethodDef:
           methods.add (depthOf(n), (decl, (file, lineOf(n), 0, 0)))
         elif decl.len > 0: forward.add (decl, (file, lineOf(n), 0, 0))

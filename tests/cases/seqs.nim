@@ -370,3 +370,65 @@ proc mutated*(): (seq[int], seq[string], seq[float]) {.def.} =
   var f = @[1.5, 2.5]
   for i, x in mpairs(f): x += float(i)
   (a, s, f)
+
+# `x in xs` of an array or a seq of C values: system's `contains`, and the
+# `find` it calls, compiled from their Nim.
+const systemNames = ["windows", "macosx", "linux"]
+const smallPrimes = [3, 5, 7]
+
+proc knownSystem*(os: string): bool {.def.} =
+  os in systemNames
+
+proc otherSystem*(os: string): bool {.def.} =
+  os.len > 0 and os notin systemNames
+
+proc isSmallPrime*(n: int): bool {.def.} =
+  n in smallPrimes
+
+proc inStrings*(s: string; xs: seq[string]): bool {.def.} =
+  s in xs
+
+proc inFloats*(x: float; xs: seq[float]): bool {.def.} =
+  x in xs and 0.5 notin xs
+
+proc whereIn*(s: string; xs: seq[string]): int {.def.} =
+  find(xs, s)
+
+proc inFixed*(s: string): bool {.def.} =
+  var arr: array[2, string]
+  arr[0] = "x"
+  arr[1] = s
+  "y" in arr
+
+# A variable named `items` or `pairs`, which hides the iterator of that
+# name where Nim looks it up: Nim's of what is Nim's (a string's bytes),
+# Python's of an object.
+proc namedItems*(items: seq[string]): int {.def.} =
+  for item in items: result += item.len
+
+proc namedItemsStr*(items: string): int {.def.} =
+  for c in items: result += 1
+
+proc namedItemsObj*(items: PyObject): PyObject {.def.} =
+  result = []
+  for item in items: result.append(item)
+
+proc namedItemsPyStr*(items: PyStr): int {.def.} =
+  for c in items: result += 1
+
+proc namedPairs*(pairs: seq[int]): int {.def.} =
+  for i, x in pairs: result += i * x
+
+proc namedPairsObj*(pairs: PyObject): PyObject {.def.} =
+  result = []
+  for a, b in pairs: result.append(b)
+
+# An `if` whose branch is an empty `{}` or `@[]`, which has its type from
+# the other branch: Nim's own.
+proc pickedColor*(n: int; extra: bool): bool {.def.} =
+  let c = Color(n)
+  c in {red} + (if extra: {green} else: {})
+
+proc sizedIf*(extra: bool): int {.def.} =
+  let xs = (if extra: @[1, 2] else: @[])
+  xs.len

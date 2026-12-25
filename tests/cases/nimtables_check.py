@@ -395,3 +395,10 @@ o.c = c
 del o, c
 gc.collect()
 assert w() is None
+
+# a table's object value that holds a string, read many times
+for _ in range(50):
+    assert m.heldRuntime("x") and not m.heldRuntime("yy")
+    assert m.heldArray("x") == "long enough to be allocated!"
+    assert m.heldArray("yy") == "Q!" and m.heldArray("n") == "?"
+print("nimtables: object values checked")

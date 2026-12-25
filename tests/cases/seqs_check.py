@@ -82,3 +82,22 @@ m.tallyClear(); assert m.tallySeen() == []
 assert m.hear("a") == 1 and m.hear("b") == 2
 assert m.mutated() == ([10, 20, 30], ["a0", "b1"], [1.5, 3.5]), m.mutated()
 print("seqs: mitems and mpairs checked")
+assert m.knownSystem("linux") and not m.knownSystem("plan9") and not m.knownSystem("")
+assert m.otherSystem("plan9") and not m.otherSystem("macosx") and not m.otherSystem("")
+assert m.isSmallPrime(5) and not m.isSmallPrime(4)
+assert m.inStrings("b", ["a", "b"]) and not m.inStrings("c", ["a", "b"])
+assert not m.inStrings("c", [])
+assert m.inFloats(1.5, [1.5, 2.0]) and not m.inFloats(1.5, [1.5, 0.5])
+assert m.whereIn("b", ["a", "b", "b"]) == 1 and m.whereIn("z", ["a"]) == -1
+assert m.inFixed("y") and not m.inFixed("z")
+print("seqs: `in` of arrays and seqs checked")
+assert m.namedItems(["ab", "c"]) == 3
+assert m.namedItemsStr("h\u00e9llo") == 6 and m.namedItemsPyStr("h\u00e9llo") == 5
+assert m.namedItemsObj((1, 2)) == [1, 2] and m.namedItemsObj("ab") == ["a", "b"]
+assert m.namedPairs([5, 6, 7]) == 20
+assert m.namedPairsObj([(1, 2), (3, 4)]) == [2, 4]
+print("seqs: variables named `items` and `pairs` checked")
+assert [m.pickedColor(0, False), m.pickedColor(1, False), m.pickedColor(1, True),
+        m.pickedColor(2, True)] == [True, False, True, False]
+assert m.sizedIf(True) == 2 and m.sizedIf(False) == 0
+print("seqs: an empty branch of an `if` checked")

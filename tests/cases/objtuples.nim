@@ -189,3 +189,30 @@ proc shownSeqs*(n: int; o: PyObject): seq[string] {.def.} =
   result.add $os
   result.add $(1 .. n)
   result.add $a.toOpenArray(0, 1)
+
+# `let (a, b) = value` of a value that an `if`, a `case` or a block makes:
+# each branch's is unpacked, Python's object as Nim's tuple.
+
+proc pickedPair(n: int): (string, bool) = ("n" & $n, n > 1)
+
+proc viaIf*(n: int): PyStr {.def.} =
+  let (text, changed) =
+    if n > 0: pickedPair(n)
+    else: ("", false)
+  text & $changed
+
+proc viaCase*(n: int; o, p: PyObject): PyObject {.def.} =
+  let (a, b) =
+    case n
+    of 0: o
+    of 1: p
+    else:
+      if n > 5: o
+      else: p
+  a + b
+
+proc viaBlock*(o: PyObject): PyObject {.def.} =
+  var (a, b) = block:
+    let twice = o
+    twice
+  a - b
