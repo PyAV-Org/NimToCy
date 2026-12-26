@@ -7,6 +7,7 @@ import compiler/[ast, options, renderer, types, msgs, int128, lineinfos, platfor
 import ./check
 import ./stdfuncs
 from ./platforms import libModules, plainLibModules
+from ./parse import parseNim, NimSyntaxError
 
 const runtimeH = staticRead("runtime.h")
 
@@ -211,6 +212,7 @@ type
     pyValued: Table[string, seq[PNode]]   ## its Python classes' valued attributes
     orNone: HashSet[(int, string)]   ## its `OrNone[T]` parameters: see `findOrNone`
     sourceLines: Table[string, seq[string]]   ## (see `pushedHeader`)
+    verbatims: Table[(string, int), string]   ## a push's C code: see `verbatimOf`
     docs: Table[int, string]        ## each proc's doc comment, by its line
     innerOf: Table[int, PSym]       ## the proc a nested one is defined in
     nestedOf: Table[int, PSym]      ## and of a closure, which takes its env
@@ -359,10 +361,47 @@ proc fieldName(s: PSym): string =
 
 proc decl(e: var Emitter; t: PType; name: string; n: PNode = nil): string
 
+proc verbatimOf(e: var Emitter; path: string; at: int): string =
+  ## The C code of the `{.push importc, verbatim: """...""".}` whose line
+  ## (from 0) of `path` is `at`: its string, as Nim reads it.
+  let key = (path, at)
+  if key in e.verbatims: return e.verbatims[key]
+  let lines = e.sourceLines[path]
+  # (the pragma's lines: to the `.}` after its string, which may be of many)
+  var last = at
+  var after = lines[at].find("verbatim:")
+  let open = lines[at].find("\"\"\"", after)
+  if open >= 0:
+    after = lines[at].find("\"\"\"", open + 3)
+    while after < 0 and last + 1 < lines.len:
+      inc last
+      after = lines[last].find("\"\"\"")
+  while after >= 0 and lines[last].find(".}", after) < 0 and last + 1 < lines.len:
+    inc last
+    after = 0
+  proc text(n: PNode): (bool, string) =
+    if n.kind == nkExprColonExpr and n[0].kind == nkIdent and
+        n[0].ident.s == "verbatim" and n[1].kind in {nkStrLit .. nkTripleStrLit}:
+      return (true, n[1].strVal)
+    for i in 0 ..< n.safeLen:
+      let r = text(n[i])
+      if r[0]: return r
+    (false, "")
+  result = ""
+  try:
+    result = text(parseNim(lines[at .. last].join("\n").strip(trailing = false),
+      path).tree)[1]
+  except NimSyntaxError: discard
+  result = result.dedent.strip(chars = {'\n', '\r'})
+  e.verbatims[key] = result
+
 proc pushedHeader(e: var Emitter; s: PSym): string =
   ## The header of a `{.push header: "h", importc.}` that `s` is declared
   ## in, or "": Nim's `push` marks procs, not types, but a type there is C's.
-  ## (A file the check did not read, as the check read it: one of Nim's.)
+  ## One with `verbatim: "code"` has its C code too, after a '\1': what
+  ## Cython's `cdef extern from *` has in its string, with or without a
+  ## header. (A file the check did not read, as the check read it: one of
+  ## Nim's.)
   var path = toFullPath(e.conf, s.info.fileIndex)
   var line = s.info.line.int
   if path in e.lines and line in 1 .. e.lines[path].len:
@@ -374,10 +413,17 @@ proc pushedHeader(e: var Emitter; s: PSym): string =
   while i >= 0:
     let l = lines[i].strip
     if l.startsWith("{.pop") : return ""
-    if l.startsWith("{.push") and "header:" in l and "importc" in l:
-      let a = l.find('"', l.find("header:"))
-      let b = if a >= 0: l.find('"', a + 1) else: -1
-      return if b > a: l[a + 1 ..< b] else: ""
+    if l.startsWith("{.push") and "importc" in l and
+        ("header:" in l or "verbatim:" in l):
+      let code = l.find("verbatim:")
+      # (a header named before the code, not a word of the code)
+      let named = l.find("header:")
+      if named >= 0 and (code < 0 or named < code):
+        let a = l.find('"', named)
+        let b = if a >= 0: l.find('"', a + 1) else: -1
+        if b > a: result = l[a + 1 ..< b]
+      if code >= 0: result.add "\1" & e.verbatimOf(path, i)
+      return
     dec i
   ""
 
@@ -487,7 +533,18 @@ proc addHeader(e: var Emitter; s: PSym) =
   if h.len == 0 and s.loc.snippet in ["sysctl", "sysctlbyname"]:
     # (`std/cpuinfo`'s, whose headers it names in an `emit`: in this order)
     h = "#include <sys/types.h>\n#include <sys/param.h>\n#include <sys/sysctl.h>"
-  if h.len == 0: return
+  # (a `verbatim` push's C code: after its header, as Cython has it; kept
+  # among the headers, in the order the module first uses them)
+  var code = ""
+  var cut = h.find('\1')
+  if cut < 0 and h.len > 0 and (s.annex == nil or s.annex.kind != libDynamic):
+    # (one that Nim gave its push's header: the push's code)
+    let pushed = e.pushedHeader(s)
+    cut = pushed.find('\1')
+    if cut >= 0: code = pushed[cut .. ^1]
+  elif cut >= 0:
+    code = h[cut .. ^1]
+    h = h[0 ..< cut]
   if h.strip.startsWith("#include"):
     # (C's own lines, as Nim takes a header too: each of them)
     for line in h.splitLines:
@@ -495,9 +552,10 @@ proc addHeader(e: var Emitter; s: PSym) =
       if inc.startsWith("#include"):
         let name = inc["#include".len .. ^1].strip
         if name notin e.headers: e.headers.add name
-    return
-  let inc = if h[0] in {'"', '<'}: h else: "\"" & h & "\""
-  if inc notin e.headers: e.headers.add inc
+  elif h.len > 0 and h != "*":
+    let inc = if h[0] in {'"', '<'}: h else: "\"" & h & "\""
+    if inc notin e.headers: e.headers.add inc
+  if code.len > 1 and code notin e.headers: e.headers.add code
 
 proc fnRaises(t: PType): bool =
   ## Whether a call through the C function pointer type `t` may raise: one
@@ -11117,7 +11175,9 @@ proc finish*(e: var Emitter): string =
   var o: seq[string]
   o.add "/* Generated by nimext from " & file & "; do not edit. */"
   o.add runtimeH
-  for h in e.headers: o.add "#include " & h
+  for h in e.headers:
+    # (a header, or the C code of a `verbatim` push: see `addHeader`)
+    o.add (if h[0] == '\1': h[1 .. ^1] else: "#include " & h)
   if e.bundleNames.len > 0:
     o.add "#ifdef NIMEXT_BUNDLE"
     o.add e.bundleNames

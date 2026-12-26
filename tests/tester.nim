@@ -116,7 +116,7 @@ block nimextStep:
     @["shapes", "tiles", "shapes_use"], @["cnums", "cnums_use"],
     @["ways", "ways_use"], @["kin_sub", "kin_base", "kin_more"],
     @["generics_base", "generics_use"], @["quiet_base", "quiet_use"],
-    @["rel_base", "rel_more", "rel_use"]]
+    @["rel_base", "rel_more", "rel_use"], @["verbatims", "verbatims_use"]]
   let nbuild = getTempDir() / "nimext_build"
   removeDir(nbuild)
   createDir(nbuild / "out")
