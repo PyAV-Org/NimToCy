@@ -17,3 +17,10 @@ proc pickedOf(x: int32): int {.def.} =
   ## (of compiler/plainpick.nim, beside this file: Nim's overload, the
   ## integer's)
   picked(x)
+
+proc steppedBy(k: int): int {.def.} =
+  ## (a variable of that module's, given a value there: this module's own)
+  stepped(k)
+
+proc scaledMark(k: int): string {.def.} =
+  $scaled(k) & marked()

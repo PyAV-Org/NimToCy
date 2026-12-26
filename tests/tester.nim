@@ -111,7 +111,7 @@ block nimextStep:
     "features", "fastpaths", "enumsets", "asciicase", "algorithms", "compiletime", "seqs",
     "cursors", "objtuples", "varparams", "calldefaults", "exprs", "decls",
     "leeway", "nimstrings", "openarrays", "speeds", "generics", "systems", "monotime", "strseqs", "arrays_out", "seqalgos", "strutilsmod", "nimlits", "objseqs", "cpus", "anystr", "classfields", "defaults", "codegendecl",
-    "ospaths", "ossys", "nimtables", "nimtimes", "nimstrutils", "nimsequtils", "nimalgorithm", "nimcolors", "nimmath", "nimbitops", "nimstrformat", "nimhashes", "nimsets", "nimosproc", "nimcompiler", "nimparseopt", "quits", "forwards", "nimpairs"]
+    "ospaths", "ossys", "nimtables", "nimtimes", "nimstrutils", "nimsequtils", "nimalgorithm", "nimcolors", "nimmath", "nimbitops", "nimstrformat", "nimhashes", "nimsets", "nimosproc", "nimcompiler", "nimparseopt", "quits", "forwards", "nimpairs", "constseqs", "variants", "nimterminal"]
   const nimextGroups = [@["mods_base", "mods_use"], @["ring_a", "ring_b"],
     @["shapes", "tiles", "shapes_use"], @["cnums", "cnums_use"],
     @["ways", "ways_use"], @["kin_sub", "kin_base", "kin_more"],

@@ -402,3 +402,11 @@ for _ in range(50):
     assert m.heldArray("x") == "long enough to be allocated!"
     assert m.heldArray("yy") == "Q!" and m.heldArray("n") == "?"
 print("nimtables: object values checked")
+
+# a `try` that is an argument or an item's value; a `for` over an enum's type
+for _ in range(100):
+    assert m.enumNames() == "tcRed;tcGreen;tcBlue;024", m.enumNames()
+    assert (m.enumCount(0), m.enumCount(5)) == (11, 21)
+    assert (m.tryArg("7", "5"), m.tryArg("", "x"), m.tryArg("2", "")) == (775, 288, 318)
+    assert m.tryLines("a\nb") == ["a", "b"] and m.tryLines("") == []
+print("nimtables: try values checked")

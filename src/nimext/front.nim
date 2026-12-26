@@ -113,10 +113,19 @@ proc cycleModules*(typed: Typed): seq[PSym] =
 
 proc homeFile*(typed: Typed; lines: Table[string, seq[(string, int)]];
                s: PSym): string =
-  ## The source file (an absolute path) that `s` is declared in.
+  ## The source file (an absolute path) that `s` is declared in: of a
+  ## file that its module includes, the module's.
   let path = toFullPath(typed.conf, s.info.fileIndex)
   let line = s.info.line.int
   if path in lines and line in 1 .. lines[path].len:
+    var m = s.owner
+    while m != nil and m.kind != skModule: m = m.owner
+    if m != nil:
+      let whole = toFullPath(typed.conf, m.info.fileIndex)
+      if whole != path and whole in lines:
+        for (file, _) in lines[whole]:
+          # (the first line that is the module's own, not the checker's)
+          if file.len > 0 and file[0] != '\1': return absPath(file)
     return absPath(lines[path][line - 1][0])
   path
 

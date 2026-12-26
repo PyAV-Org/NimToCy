@@ -16,3 +16,20 @@ proc leaveQuietly*() {.def.} =
 proc maybe*(x: int): int {.def.} =
   if x < 0: quit "negative", 4
   x + 1
+
+# `addExitProc`: what runs as the process ends, the last added first, by
+# Python's `atexit` (while Python still runs): a closure, and a C function.
+import std/exitprocs
+
+var exitCount = 0
+
+proc exitNoconv() {.noconv.} =
+  echo "noconv ", exitCount
+
+proc atExit*(k: int) {.def.} =
+  exitCount = k
+  addExitProc(exitNoconv)
+  let label = "closure " & $k
+  addExitProc(proc () =
+    exitCount += 1
+    echo label, " ", exitCount)

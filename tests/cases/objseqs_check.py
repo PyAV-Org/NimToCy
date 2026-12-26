@@ -74,3 +74,15 @@ before = sys.getrefcount(held)
 assert m.keptName(held, 9) is held
 assert sys.getrefcount(held) == before
 assert m.bumped(5) == (2 * 10 + 1) + (7 * 10 + 2) + 2 + (1000 + 7) + 800000, m.bumped(5)
+
+# `xs[^1]` of a seq of objects
+for _ in range(100):
+    assert m.lastTwo(4) == 32 and m.lastLeaf(4) == 97
+    assert m.lastViaParam(3) == 2 and m.swapEnds(3) == 203
+print("objseqs: backwards indices checked")
+
+# a seq's literal of objects and tuples that hold strings and seqs
+for _ in range(100):
+    assert m.plains(4) == "c:4:0;r:2:2;r2:2:3;", m.plains(4)
+    assert m.pairsLit(1) == "a!1b2c0", m.pairsLit(1)
+print("objseqs: literals of holders checked")

@@ -370,9 +370,7 @@ proc findClasses(e: var Emitter; symbols: seq[PSym]; source: PNode) =
     if e.sourceName(s.name.s) in pyNames:
       let c = PyClassInfo(obj: obj, name: e.sourceName(s.name.s),
         tyVar: "__ntc_pc_" & mangle(e.modName) & "_" & mangle(s.name.s))
-      if obj.n != nil:
-        for f in obj.n:
-          if f.kind == nkSym: c.fields.add f.sym
+      c.fields.add recFields(obj.n)
       e.pyClassByObj[obj.id] = c
       pyFound.add c
       continue
@@ -387,11 +385,10 @@ proc findClasses(e: var Emitter; symbols: seq[PSym]; source: PNode) =
     c.final = "final" in pragmas.getOrDefault(s.name.s)
     c.noGcClear = "noGcClear" in pragmas.getOrDefault(s.name.s)
     c.noPythonNew = "noPythonNew" in pragmas.getOrDefault(s.name.s)
-    if obj.n != nil:
-      for f in obj.n:
-        if f.kind == nkSym:
-          c.fields.add f.sym
-          c.vis.add pragmas.getOrDefault(s.name.s & "." & f.sym.name.s)
+    # (those of an object's `case` too, each in its own place)
+    for f in recFields(obj.n):
+      c.fields.add f
+      c.vis.add pragmas.getOrDefault(s.name.s & "." & f.name.s)
     e.run.classByObj[obj.id] = c
     e.run.classes.add c
     found.add c

@@ -459,6 +459,10 @@ type
     topLevelProcs: bool             ## (see `checkFiles`)
     shared: bool                    ## `nimext_shared.nim` is written
     cycleClasses: HashSet[string]   ## the classes of its import cycle
+    declaredBy, bodiedBy: HashSet[string]
+      ## the procs of an included file that the module which includes it
+      ## declares before, and those it has the bodies of: see
+      ## `includedForwards`
     problems: seq[(int, int, string)]
       ## what the checker itself reports: a line, a column, the message
     finals: HashSet[string]       ## its classes that are `{.final.}`
@@ -2649,6 +2653,52 @@ proc cycleImport(n: PNode; file, root: string; members: seq[string];
   else: discard
   result.changed = changed
 
+const routines = {nkProcDef, nkFuncDef, nkMethodDef}
+
+proc signature(n: PNode): string =
+  ## A proc's name and parameters, as written.
+  declName(n[namePos]) & renderTree(n[paramsPos], {renderNoComments})
+
+proc includedForwards(mods: var seq[Module]) =
+  ## A module that declares a proc and then includes the file with its
+  ## body, `proc f(x: T): R` before `include parts`: the file, which the
+  ## checker lays out alone, gives that proc no declaration of its own.
+  ## And a file that declares a proc of the module's, whose body comes
+  ## after the `include`: the module's declaration of it, with the
+  ## others, is the one.
+  var changed = true
+  while changed:   # (a file that an included file includes)
+    changed = false
+    for i in 0 ..< mods.len:
+      var files: seq[string]
+      for n in mods[i].tree:
+        if n.kind == nkIncludeStmt:
+          for it in n:
+            let path = importPath(it)
+            if path.len > 0:
+              files.add normalizedPath(mods[i].file.parentDir /
+                (path.join($DirSep) & ".nim"))
+      if files.len == 0: continue
+      var declared = mods[i].declaredBy
+      var bodied = mods[i].bodiedBy
+      for n in mods[i].tree:
+        if n.kind in routines and n[bodyPos].kind == nkEmpty and
+            not mentions(n[pragmasPos], ["importc", "importcpp", "importjs",
+              "magic", "error", "borrow", "header", "dynlib"]):
+          declared.incl signature(n)
+        elif n.kind in routines and forwardDecl(n).len > 0:
+          bodied.incl signature(n)
+      for j in 0 ..< mods.len:
+        if j == i or normalizedPath(mods[j].file) notin files: continue
+        for d in declared:
+          if d notin mods[j].declaredBy:
+            mods[j].declaredBy.incl d
+            changed = true
+        for d in bodied:
+          if d notin mods[j].bodiedBy:
+            mods[j].bodiedBy.incl d
+            changed = true
+
 proc layOut(members: seq[Module]; imports: Imports;
             origins: var seq[Origin]; wanted: HashSet[string];
             root: string): string =
@@ -2662,10 +2712,6 @@ proc layOut(members: seq[Module]; imports: Imports;
     seq[(string, Origin)]
   # A proc that the source declares before its body: Nim takes one
   # declaration, the one each proc is given here.
-  const routines = {nkProcDef, nkFuncDef, nkMethodDef}
-  proc signature(n: PNode): string =
-    ## A proc's name and parameters, as written.
-    declName(n[namePos]) & renderTree(n[paramsPos], {renderNoComments})
   var bodied: HashSet[string]
   var forwarded: Table[string, PNode]
   for m in members:
@@ -2985,11 +3031,14 @@ proc layOut(members: seq[Module]; imports: Imports;
                                     (if o.mark > 0: o.mark + 2 else: 0)))
           continue
         if n.kind in routines and n[bodyPos].kind == nkEmpty and
-            signature(n) in bodied:
+            (signature(n) in bodied or signature(n) in m.bodiedBy):
           # (the source's own forward declaration: its proc is given one
-          # with the others, of this one's pragmas too)
+          # with the others, of this one's pragmas too; so is a proc of
+          # the module that includes this file)
           continue
-        let decl = if n.kind in routines:
+        # (none of a proc that the module which includes this file has
+        # declared: that declaration is the one)
+        let decl = if n.kind in routines and signature(n) notin m.declaredBy:
                      forwardDecl(n, forwarded.getOrDefault(signature(n)))
                    else: ""
         if decl.len > 0 and n.kind == nkMethodDef:
@@ -3100,6 +3149,7 @@ proc checkFiles*(files: seq[string]; modules: seq[string] = @[];
   kwargsEdits(mods)
   classesAsValues(mods, imports, root)
   let wanted = containerTypes(mods)
+  includedForwards(mods)
   for c, members in cycles(all, imports):
     let path = root / ("nimext_cycle" & $c & ".nim")
     var where: seq[Origin]

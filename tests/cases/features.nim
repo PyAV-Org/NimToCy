@@ -1282,3 +1282,27 @@ proc firstTwice(x: (PyObject, PyObject)): PyObject {.def.} =
     discard t[1]
   discard a
   b
+
+# `getCurrentExceptionMsg()`: the message of the exception being handled
+# (of the inner `except` while it runs, the outer's after it; "" of none).
+proc caughtMsg*(k: int): string {.def.} =
+  try:
+    if k == 0: raise newException(ValueError, "zero")
+    if k == 1: raise newException(OSError, "one")
+    "none" & getCurrentExceptionMsg()
+  except ValueError, OSError:
+    "caught " & getCurrentExceptionMsg()
+
+proc nestedMsg*(): string {.def.} =
+  try:
+    raise newException(ValueError, "outer")
+  except ValueError:
+    var inner = ""
+    try:
+      raise newException(IOError, "inner")
+    except IOError:
+      inner = getCurrentExceptionMsg()
+    inner & "/" & getCurrentExceptionMsg()
+
+# `getStackTrace()`: Nim's, compiled without its stack traces.
+proc traced*(): string {.def.} = getStackTrace()

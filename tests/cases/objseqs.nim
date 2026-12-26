@@ -166,3 +166,64 @@ proc bumped*(k: int): int {.def.} =
   for i, (name, c) in cs.mpairs:
     c.n += i
   result += cs[1][1].n * 100000
+
+# `xs[^1]` of a seq of objects: the seq's own item, read and assigned (not
+# of a list converted from it).
+type
+  BackNode = ref object
+    n: int
+  BackLeaf = ref object of RootObj
+    n: int
+
+proc lastTwo*(k: int): int {.def.} =
+  var path: seq[BackNode]
+  for i in 0 ..< k: path.add BackNode(n: i)
+  path[^1].n * 10 + path[^2].n
+
+proc lastLeaf*(k: int): int {.def.} =
+  var path: seq[BackLeaf]
+  for i in 0 ..< k: path.add BackLeaf(n: i)
+  path[^1] = BackLeaf(n: 9)
+  path[^2].n += 5
+  path[^1].n * 10 + path[^2].n
+
+proc lastOfParam(path: seq[BackNode]): int = path[^1].n
+proc lastViaParam*(k: int): int {.def.} =
+  var path: seq[BackNode]
+  for i in 0 ..< k: path.add BackNode(n: i)
+  lastOfParam(path)
+
+proc swapEnds*(k: int): int {.def.} =
+  var path: seq[BackLeaf]
+  for i in 0 ..< k: path.add BackLeaf(n: i)
+  let last = path[^1]
+  path[^1] = path[0]
+  path[0] = last
+  path[0].n * 100 + path[^1].n * 10 + path.len
+
+# A seq's literal of objects that hold strings and seqs: the seq's own
+# copies of them, which it frees (and a variable's copy of an item, its).
+type Plain = object
+  name: string
+  w: float
+  tags: seq[string]
+
+proc plains*(k: int): string {.def.} =
+  var all = @[Plain(name: "c", w: float(k)),
+              Plain(name: "r", w: 2.0, tags: @["a", "b"])]
+  var copy = all[1]
+  copy.tags.add "c"
+  copy.name.add "2"
+  all.add copy
+  var s = ""
+  for sh in all:
+    s.add sh.name & ":" & $int(sh.w) & ":" & $sh.tags.len & ";"
+  s
+
+proc pairsLit*(k: int): string {.def.} =
+  var all = @[("a", @[k]), ("b", @[k, k + 1])]
+  all[0][0].add "!"
+  all.add ("c", @[])
+  var s = ""
+  for (name, xs) in all: s.add name & $xs.len
+  s

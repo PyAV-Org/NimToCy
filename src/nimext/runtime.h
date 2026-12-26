@@ -2803,6 +2803,18 @@ static Py_ssize_t __ntc_seq_pop(__ntc_seq *s) {
 #define __NTC_LIT(name, n) ((__ntc_seq){n, &name.h})
 #define __NTC_CSTR(s) ((s).p ? __NTC_ITEMS(char, s) : (char *)"")
 
+/* Nim's `getCurrentExceptionMsg()`: Python's `str` of the exception being
+   handled, "" where there is none. */
+static PyObject *__ntc_handled_msg(void) {
+  PyObject *exc = PyErr_GetHandledException(), *r;
+  if (!exc || exc == Py_None) {
+    Py_XDECREF(exc);
+    return PyUnicode_FromStringAndSize("", 0);
+  }
+  r = PyObject_Str(exc);
+  Py_DECREF(exc);
+  return r;
+}
 /* A str of `s`'s bytes, UTF-8, of "surrogateescape": a byte no UTF-8
    decodes is the lone surrogate U+DC80 + it. */
 static PyObject *__ntc_nstr_box(__ntc_seq s) {
@@ -3354,6 +3366,46 @@ static PyObject *__ntc_nclo_new(void *fn, PyObject *env) {
   PyObject *o = __ntc_box_new(sizeof(__ntc_nclo), __ntc_nclo_tr, __ntc_nclo_cl);
   if (o) { __NTC_NCLO(o)->fn = fn; __NTC_NCLO(o)->env = Py_XNewRef(env); }
   return o;
+}
+/* Nim's `addExitProc(p)`: `p` called as the process ends, by Python's
+   `atexit` (the last added first, as Nim's are), while Python still runs.
+   Of a closure, its box; of a C function (`{.noconv.}`), its address. */
+static PyObject *__ntc_exitproc_call(PyObject *self, PyObject *unused) {
+  __ntc_nclo *f = __NTC_NCLO(self);
+  (void)unused;
+  if (((int (*)(PyObject *))f->fn)(f->env) < 0) return NULL;
+  Py_RETURN_NONE;
+}
+static PyObject *__ntc_exitfn_call(PyObject *self, PyObject *unused) {
+  void *fn = PyCapsule_GetPointer(self, NULL);
+  (void)unused;
+  if (!fn) return NULL;
+  ((void (*)(void))fn)();
+  if (PyErr_Occurred()) return NULL;
+  Py_RETURN_NONE;
+}
+static PyMethodDef __ntc_exitproc_def = {"exitproc", __ntc_exitproc_call, METH_NOARGS, NULL};
+static PyMethodDef __ntc_exitfn_def = {"exitproc", __ntc_exitfn_call, METH_NOARGS, NULL};
+static int __ntc_at_exit(PyObject *f) {   /* (`f` is taken over) */
+  PyObject *m, *r;
+  if (!f) return -1;
+  m = PyImport_ImportModule("atexit");
+  r = m ? PyObject_CallMethod(m, "register", "O", f) : NULL;
+  Py_XDECREF(m);
+  Py_DECREF(f);
+  if (!r) return -1;
+  Py_DECREF(r);
+  return 0;
+}
+static int __ntc_add_exitproc(PyObject *clo) {
+  return __ntc_at_exit(PyCFunction_New(&__ntc_exitproc_def, clo));
+}
+static int __ntc_add_exitfn(void *fn) {
+  PyObject *cap = PyCapsule_New(fn, NULL, NULL), *f;
+  if (!cap) return -1;
+  f = PyCFunction_New(&__ntc_exitfn_def, cap);
+  Py_DECREF(cap);
+  return __ntc_at_exit(f);
 }
 
 /* ---- std/algorithm's procs of a comparison (see pyalgorithm.nim) ------- */

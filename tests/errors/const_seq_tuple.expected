@@ -1,1 +1,0 @@
-const_seq_tuple.nim(4, 20) Error: nimext: a constant seq in a constant tuple is not done yet

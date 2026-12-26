@@ -223,3 +223,47 @@ proc heldArray*(name: string): PyStr {.def.} =
   arr[1] = ("yy", Held(text: "Q"))
   let t = arr.toTable
   if name in t: t[name].text & "!" else: "?"
+
+# `(try: a except E: b)` where it is an argument or what a table's item is
+# given, and `for c in Color`, over an enum's type: each of its values.
+type
+  TryColor = enum tcRed, tcGreen, tcBlue
+
+proc enumNames*(): string {.def.} =
+  var s = ""
+  for c in TryColor: s.add $c & ";"
+  var hits: array[TryColor, int]
+  for c in TryColor:
+    hits[c] = ord(c) * 2
+  for c in TryColor: s.add $hits[c]
+  s
+
+proc enumCount*(k: int): int {.def.} =
+  var t = 0
+  for c in TryColor:
+    if ord(c) == k: continue
+    t = t * 10 + ord(c) + 1
+    if c == tcGreen: break
+  for a in TryColor:
+    for b in TryColor: t += ord(a) * ord(b)
+  t
+
+proc parsed(s: string): int =
+  if s.len == 0: raise newException(ValueError, "empty")
+  parseInt(s)
+
+proc tryArg*(a, b: string): int {.def.} =
+  # (a `try` that is an argument, and one that a table's item is given)
+  var t: Table[string, int]
+  t[a] = (try: parsed(a) except ValueError: -1)
+  t[b] = (try: parsed(b) except ValueError: -2)
+  max((try: parsed(a) except ValueError: 0), 3) * 100 + t[a] * 10 + t[b]
+
+proc linesOf(text: string): seq[string] =
+  if text.len == 0: raise newException(IOError, "none")
+  text.splitLines
+
+proc tryLines*(text: string): seq[string] {.def.} =
+  var held: Table[string, seq[string]]
+  held["k"] = (try: linesOf(text) except IOError: @[])
+  held["k"]

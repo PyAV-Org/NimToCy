@@ -432,3 +432,14 @@ for _ in range(100):
     assert f.pairSwap([_o1, _o2]) == (_o2, _o1)
     assert f.firstTwice((_o1, _o2)) is _o1
 assert (sys.getrefcount(_o1), sys.getrefcount(_o2)) == (_r1, _r2)
+
+# `getCurrentExceptionMsg()`
+assert f.caughtMsg(0) == "caught zero" and f.caughtMsg(1) == "caught one"
+assert f.caughtMsg(2) == "none"
+assert f.nestedMsg() == "inner/outer", f.nestedMsg()
+try:
+    raise KeyError("held")
+except KeyError:
+    # (the caller's handled exception is not this proc's own to lose)
+    assert f.caughtMsg(0) == "caught zero"
+assert f.traced() == "No stack traceback available\n", f.traced()

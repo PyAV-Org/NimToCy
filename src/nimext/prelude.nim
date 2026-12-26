@@ -1056,6 +1056,11 @@ template `.()`*(o: PyObject; field: untyped; args: varargs[untyped]): PyDyn =
   pyAttr(o, field, 2, args)
 template `()`*(o: PyObject; args: varargs[untyped]): PyDyn = pyOp(3, o, _, args)
   ## a call of a Python object
+macro `()`*(o: string | SomeNumber | bool | tuple | PyStr;
+            args: varargs[untyped]): untyped = newEmptyNode()
+  ## What is no object to call, a `string` or a number (each converts to
+  ## one) or a `str`: nothing, so that Nim calls the proc of that name, as
+  ## it does where a variable hides one: `e.expr(n)` with a local `expr`.
 template `.()`*(s: string; field: untyped; args: varargs[untyped]): PyDyn =
   ## a `str`'s methods: `s.upper()`
   pyOp(2, s, field, args)
@@ -1791,6 +1796,11 @@ template `&`*[T: ref object](a, b: seq[T]): seq[T] = system.`&`(a, b)
 template `&`*[T: ref object](a: seq[T]; b: T): seq[T] = system.`&`(a, b)
 template `&`*[T: ref object](a: T; b: seq[T]): seq[T] = system.`&`(a, b)
 template contains*[T: ref object](a: seq[T]; x: T): bool = system.contains(a, x)
+template `[]`*[T: ref object](a: seq[T]; i: BackwardsIndex): untyped = system.`[]`(a, i)
+  ## (`xs[^1]` of a seq of objects: the seq's own, not of a list converted
+  ## from it)
+template `[]=`*[T: ref object](a: seq[T]; i: BackwardsIndex; x: T) =
+  system.`[]=`(a, i, x)
 template add*[T: not ref](a: var seq[PyObject]; x: T) =
   ## `xs.add 0` of a seq of objects: into the seq itself, the value boxed
   ## (not into a list converted from it)
